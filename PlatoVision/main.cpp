@@ -1018,10 +1018,12 @@ int main(int argc, char* argv[])
 {
     if (argc > 1 && std::string_view(argv[1]) == "--validate-trajectories")
     {
-        if (argc == 4)
-            return TrajectoryValidator::compareCsv(argv[2], argv[3]);
+        if (argc == 4 || argc == 6)
+            return TrajectoryValidator::compareCsv(argv[2], argv[3],
+                argc == 6 ? argv[4] : nullptr, argc == 6 ? argv[5] : nullptr);
 
-        std::cerr << "Usage: PlatoVision --validate-trajectories predicted.csv observed.csv\n";
+        std::cerr << "Usage: PlatoVision --validate-trajectories predicted.csv observed.csv"
+            " [max_endpoint_error_px max_direction_error_deg]\n";
         return 2;
     }
 
