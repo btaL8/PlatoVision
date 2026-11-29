@@ -1,0 +1,547 @@
+#include "LivePhysicsCalibrator.h"
+
+#include "TrajectoryValidator.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <exception>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <locale>
+#include <mutex>
+#include <random>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <utility>
+
+namespace
+{
+    constexpr auto schema = "plato-live-v1";
+    constexpr float degrees = 57.2957795f;
+
+    int wallIndex(cv::Point2f normal)
+    {
+        if (normal.x == 1.0f && normal.y == 0.0f) return 0;
+        if (normal.x == -1.0f && normal.y == 0.0f) return 1;
+        if (normal.x == 0.0f && normal.y == 1.0f) return 2;
+        if (normal.x == 0.0f && normal.y == -1.0f) return 3;
+        return -1;
+    }
+
+    bool inRange(float value, float minimum, float maximum)
+    {
+        return std::isfinite(value) && value >= minimum && value <= maximum;
+    }
+
+    double angleFromNormal(cv::Point2f velocity, cv::Point2f normal)
+    {
+        const cv::Point2f tangent(std::abs(normal.y), std::abs(normal.x));
+        return std::atan2(velocity.dot(tangent), std::abs(velocity.dot(normal))) * degrees;
+    }
+
+    double distanceToSegment(cv::Point2f point, cv::Point2f a, cv::Point2f b)
+    {
+        const auto segment = b - a;
+        const float squared = segment.dot(segment);
+        const float part = squared > 0.0f
+            ? std::clamp((point - a).dot(segment) / squared, 0.0f, 1.0f) : 0.0f;
+        return cv::norm(point - (a + segment * part));
+    }
+
+    bool safeInterval(const TableModel& table, std::span<const DetectedBall> obstacles,
+        cv::Point2f a, cv::Point2f b)
+    {
+        for (const auto& ball : obstacles)
+            if (!ball.isCueBall && distanceToSegment(ball.center, a, b) <
+                    ball.radius + 1.15 * table.ballRadius)
+                return false;
+        for (const auto& pocket : table.pockets)
+            if (distanceToSegment(pocket.center, a, b) < pocket.radius + 0.5 * table.ballRadius)
+                return false;
+        return true;
+    }
+
+    struct Launch
+    {
+        cv::Rect rect;
+        TableModel table;
+        DetectedBall cue;
+        cv::Point2f stationaryCenter;
+        DetectedAim aim;
+        std::optional<float> power;
+        double powerTime = 0.0;
+        std::vector<DetectedBall> obstacles;
+        double timestamp = 0.0;
+    };
+
+    struct Shot
+    {
+        Launch launch;
+        double lastMoved = 0.0;
+        std::vector<MotionSample> samples;
+        std::vector<ObservedCushionContact> contacts;
+    };
+
+    bool sameLayout(const cv::Rect& a, const cv::Rect& b)
+    {
+        return std::abs(a.x - b.x) <= 2 && std::abs(a.y - b.y) <= 2 &&
+            std::abs(a.width - b.width) <= 2 && std::abs(a.height - b.height) <= 2;
+    }
+
+    std::string sessionId()
+    {
+        const auto time = std::chrono::system_clock::now().time_since_epoch();
+        return std::to_string(std::chrono::duration_cast<std::chrono::microseconds>(time).count()) +
+            "-" + std::to_string(std::random_device{}());
+    }
+
+    bool writeShot(const std::filesystem::path& path, const Shot& shot)
+    {
+        const auto& launch = shot.launch;
+        const auto& rect = launch.rect;
+        const auto& bounds = launch.table.bounds;
+        const auto& cue = launch.cue;
+        const auto start = launch.stationaryCenter;
+        const auto firstEndpoint = shot.contacts.empty() ? shot.samples.back().position :
+            shot.contacts.front().sample.impactPosition;
+        const auto axis = firstEndpoint - start;
+        const auto expected = launch.aim.direction;
+        const auto temp = std::filesystem::path(path).concat(".tmp");
+        std::ofstream out(temp);
+        out.imbue(std::locale::classic());
+        out << std::setprecision(12) << schema << '\n';
+        out << "shot," << rect.x << ',' << rect.y << ',' << rect.width << ',' << rect.height
+            << ',' << cue.radius << ',' << cue.center.x << ',' << cue.center.y
+            << ',' << start.x << ',' << start.y << ',' << expected.x << ',' << expected.y
+            << ',' << launch.power.value_or(-1.0f) << ',' << launch.timestamp
+            << ',' << TrajectoryValidator::signedDirectionError(expected, axis) << '\n';
+        out << "bounds," << bounds.x << ',' << bounds.y << ',' << bounds.width << ','
+            << bounds.height << '\n';
+        for (const auto& pocket : launch.table.pockets)
+            out << "pocket," << pocket.center.x << ',' << pocket.center.y << ','
+                << pocket.radius << '\n';
+        for (const auto& contact : shot.contacts)
+        {
+            const auto& q = contact.sample;
+            out << "contact," << contact.timestamp << ',' << wallIndex(q.cushionNormal)
+                << ',' << q.impactPosition.x << ',' << q.impactPosition.y << ','
+                << q.incomingVelocity.x << ',' << q.incomingVelocity.y
+                << ',' << q.outgoingVelocity.x << ',' << q.outgoingVelocity.y
+                << ',' << angleFromNormal(q.incomingVelocity, q.cushionNormal)
+                << ',' << angleFromNormal(q.outgoingVelocity, q.cushionNormal) << '\n';
+        }
+        for (const auto& sample : shot.samples)
+            out << "point," << sample.timestamp << ',' << sample.position.x << ',' << sample.position.y << '\n';
+        out.close();
+        if (!out)
+            return false;
+        std::error_code error;
+        std::filesystem::rename(temp, path, error);
+        return !error;
+    }
+
+    // Validate observed contact order and exclude tracks which turn between rails.
+    void validatePrefix(Shot& shot)
+    {
+        const auto radius = shot.launch.table.ballRadius;
+        auto start = shot.launch.stationaryCenter;
+        double startTime = shot.launch.timestamp;
+        std::size_t clean = 0;
+        for (const auto& contact : shot.contacts)
+        {
+            const auto end = contact.sample.impactPosition;
+            const auto ray = end - start;
+            if (cv::norm(ray) < 4.0 * radius ||
+                !safeInterval(shot.launch.table, shot.launch.obstacles, start, end))
+                break;
+            if (std::abs(TrajectoryValidator::signedDirectionError(
+                    ray, contact.sample.incomingVelocity)) > 3.0)
+                break;
+
+            int support = 0;
+            bool straight = true;
+            for (const auto& sample : shot.samples)
+            {
+                if (sample.timestamp <= startTime + 0.025 ||
+                    sample.timestamp >= contact.timestamp - 0.025)
+                    continue;
+                ++support;
+                if (distanceToSegment(sample.position, start, end) > 0.35 * radius)
+                {
+                    straight = false;
+                    break;
+                }
+            }
+            if (!straight || support < 3)
+                break;
+
+            ++clean;
+            start = end;
+            startTime = contact.timestamp;
+        }
+        if (clean < shot.contacts.size())
+        {
+            shot.contacts.resize(clean);
+            // Keep just the certified prefix if the later path is ambiguous.
+            std::erase_if(shot.samples, [&](const MotionSample& point)
+                { return point.timestamp > startTime; });
+        }
+
+        if (shot.contacts.empty())
+        {
+            if (shot.samples.size() < 3)
+                return;
+            const auto end = shot.samples.back().position;
+            if (cv::norm(end - start) < 4.0 * radius ||
+                !safeInterval(shot.launch.table, shot.launch.obstacles, start, end) ||
+                std::any_of(shot.samples.begin(), shot.samples.end(), [&](const MotionSample& point)
+                    { return distanceToSegment(point.position, start, end) > 0.35 * radius; }))
+                shot.samples.clear();
+        }
+    }
+}
+
+std::shared_ptr<const LivePhysicsProfile> LivePhysicsProfile::load(const std::filesystem::path& path)
+{
+    std::ifstream file(path);
+    file.imbue(std::locale::classic());
+    std::string tag;
+    auto profile = std::make_shared<LivePhysicsProfile>();
+    if (!(file >> tag >> profile->aspect_ >> profile->radiusFraction_) || tag != schema ||
+        !inRange(profile->aspect_, 1.75f, 2.15f) ||
+        !inRange(profile->radiusFraction_, 0.01f, 0.06f))
+        return {};
+
+    for (auto& offset : profile->offsets_)
+        if (!(file >> offset) || !inRange(offset, -0.01f, 0.01f))
+            return {};
+
+    while (file >> tag)
+    {
+        Rule r{};
+        if (tag != "bounce" || profile->rules_.size() >= 72 ||
+            !(file >> r.ordinal >> r.previous >> r.wall >> r.restitution >> r.tangential >>
+                r.minAngle >> r.maxAngle >> r.minPower >> r.maxPower) ||
+            r.ordinal < 1 || r.ordinal > 3 || r.wall < 0 || r.wall >= 4 ||
+            (r.ordinal == 1 ? r.previous != -1 : r.previous < 0 || r.previous >= 4) ||
+            !inRange(r.restitution, 0.05f, 1.0f) || !inRange(r.tangential, 0.05f, 1.0f) ||
+            !inRange(r.minAngle, 0.0f, 89.0f) || !inRange(r.maxAngle, r.minAngle, 89.0f) ||
+            ((r.minPower != -1.0f || r.maxPower != -1.0f) &&
+                (!inRange(r.minPower, 0.0f, 1.0f) || !inRange(r.maxPower, r.minPower, 1.0f))))
+            return {};
+        profile->rules_.push_back(r);
+    }
+    return file.eof() && (!profile->rules_.empty() ||
+        std::any_of(profile->offsets_.begin(), profile->offsets_.end(), [](float v) { return v != 0; }))
+        ? profile : nullptr;
+}
+
+bool LivePhysicsProfile::matches(const cv::Rect& table, float radius) const
+{
+    if (table.empty())
+        return false;
+    const auto w = static_cast<float>(table.width);
+    return std::abs(static_cast<float>(table.height) / w - aspect_) <= 0.02f * aspect_ &&
+        std::abs(radius / w - radiusFraction_) <= 0.15f * radiusFraction_;
+}
+
+cv::Rect2f LivePhysicsProfile::adjustBounds(const cv::Rect2f& bounds, const cv::Rect& table) const
+{
+    const float w = static_cast<float>(table.width), h = static_cast<float>(table.height);
+    return {bounds.x + offsets_[0] * w, bounds.y + offsets_[2] * h,
+        bounds.width + (offsets_[1] - offsets_[0]) * w,
+        bounds.height + (offsets_[3] - offsets_[2]) * h};
+}
+
+std::optional<cv::Point2f> LivePhysicsProfile::rebound(const cv::Point2f& reflected,
+    const cv::Point2f& normal, int ordinal, const cv::Point2f& previousNormal,
+    std::optional<float> power) const
+{
+    const auto wall = wallIndex(normal), previous = wallIndex(previousNormal);
+    const auto angle = static_cast<float>(std::abs(angleFromNormal(reflected, normal)));
+    for (const auto& r : rules_)
+    {
+        if (ordinal != r.ordinal || wall != r.wall || previous != r.previous ||
+            !inRange(angle, r.minAngle, r.maxAngle) ||
+            (power ? !inRange(*power, r.minPower, r.maxPower) : r.minPower != -1.0f))
+            continue;
+
+        const auto alongNormal = normal * reflected.dot(normal);
+        const auto tangent = reflected - alongNormal;
+        const auto adjusted = alongNormal * r.restitution + tangent * r.tangential;
+        const auto length = cv::norm(adjusted);
+        if (length > 0.0)
+            return adjusted * static_cast<float>(1.0 / length);
+    }
+    return std::nullopt;
+}
+
+struct LivePhysicsCalibrator::State
+{
+    explicit State(std::filesystem::path dir)
+        : directory(std::move(dir)), session(directory / "sessions" / sessionId()),
+          worker([this](std::stop_token stop) { run(stop); })
+    {
+    }
+
+    ~State()
+    {
+        {
+            std::lock_guard lock(mutex);
+            worker.request_stop();
+        }
+        ready.notify_all();
+        worker.join();
+    }
+
+    void run(std::stop_token stop)
+    {
+        try
+        {
+            std::filesystem::create_directories(session);
+            const auto approved = directory / "approved.profile";
+            std::filesystem::file_time_type lastProfileTime{};
+            auto nextReload = std::chrono::steady_clock::now();
+            std::uint64_t count = 0;
+            for (;;)
+            {
+                std::optional<Shot> item;
+                {
+                    std::unique_lock lock(mutex);
+                    ready.wait_until(lock, nextReload, [&] { return stop.stop_requested() || !pending.empty(); });
+                    if (!pending.empty())
+                    {
+                        item = std::move(pending.front());
+                        pending.pop_front();
+                    }
+                    else if (stop.stop_requested())
+                        break;
+                }
+                if (item)
+                {
+                    validatePrefix(*item);
+                    if (!item->contacts.empty() || item->samples.size() >= 3)
+                    {
+                        const auto path = session / (std::to_string(++count) + ".csv");
+                        if (!writeShot(path, *item))
+                            std::cerr << "Live calibration could not save shot " << count << '\n';
+                    }
+                }
+                if (std::chrono::steady_clock::now() >= nextReload)
+                {
+                    std::error_code error;
+                    const auto when = std::filesystem::last_write_time(approved, error);
+                    if (!error && when != lastProfileTime)
+                    {
+                        if (auto loaded = LivePhysicsProfile::load(approved))
+                        {
+                            activeProfile.store(std::move(loaded));
+                            lastProfileTime = when;
+                        }
+                    }
+                    else if (error == std::errc::no_such_file_or_directory)
+                    {
+                        activeProfile.store(nullptr);
+                        lastProfileTime = {};
+                    }
+                    nextReload = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+                }
+            }
+        }
+        catch (const std::exception& e)
+        {
+            std::cerr << "Live calibration worker: " << e.what() << '\n';
+        }
+    }
+
+    void finish(bool flush = false)
+    {
+        if (!shot)
+            return;
+        if (!shot->contacts.empty() || shot->samples.size() >= 3)
+        {
+            // Bound the queue during analysis and flush the final shot at shutdown.
+            std::unique_lock lock(mutex, std::defer_lock);
+            if (flush)
+                lock.lock();
+            if ((flush || lock.try_lock()) && (flush || pending.size() < 8))
+            {
+                pending.push_back(std::move(*shot));
+                ready.notify_one();
+            }
+        }
+        shot.reset();
+    }
+
+    std::filesystem::path directory, session;
+    std::optional<Launch> armed;
+    std::optional<MotionSample> last;
+    std::optional<MotionSample> firstMovement;
+    std::optional<double> lastAtLaunch;
+    std::optional<double> stationarySince;
+    std::optional<Shot> shot;
+    bool waitingForRest = false;
+    std::mutex mutex;
+    std::condition_variable ready;
+    std::deque<Shot> pending;
+    std::atomic<std::shared_ptr<const LivePhysicsProfile>> activeProfile;
+    std::jthread worker;
+};
+
+LivePhysicsCalibrator::LivePhysicsCalibrator(std::filesystem::path dir)
+    : state_(std::make_unique<State>(std::move(dir)))
+{
+}
+
+LivePhysicsCalibrator::~LivePhysicsCalibrator()
+{
+    state_->finish(true);
+}
+
+void LivePhysicsCalibrator::interrupt()
+{
+    auto& s = *state_;
+    s.finish();
+    s.last.reset();
+    s.armed.reset();
+    s.firstMovement.reset();
+    s.lastAtLaunch.reset();
+    s.stationarySince.reset();
+    s.waitingForRest = false;
+}
+
+std::shared_ptr<const LivePhysicsProfile> LivePhysicsCalibrator::profile() const
+{
+    return state_->activeProfile.load();
+}
+
+void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, const TableModel& table,
+    const DetectedBall& cue, cv::Point2f position, std::span<const DetectedBall> balls,
+    const DetectedAim& aim, std::optional<float> power, const TimedCueMotion& motion)
+{
+    auto& s = *state_;
+    if (!std::isfinite(timestamp) || !std::isfinite(position.x) || !std::isfinite(position.y) ||
+        !table.valid || cue.radius <= 0.0f)
+        return;
+    if (s.last && timestamp <= s.last->timestamp)
+        return;
+    if (s.last && timestamp - s.last->timestamp > 0.20)
+        interrupt();
+
+    const MotionSample now{position, timestamp};
+    const auto previous = std::exchange(s.last, now);
+    const auto radius = cue.radius;
+    const bool changed = previous && cv::norm(now.position - previous->position) > 0.16 * radius;
+
+    if (s.shot)
+    {
+        auto& shot = *s.shot;
+        if (motion.contact && wallIndex(motion.contact->sample.cushionNormal) >= 0 &&
+            motion.contact->timestamp > shot.launch.timestamp &&
+            (shot.contacts.empty() || motion.contact->timestamp > shot.contacts.back().timestamp))
+        {
+            shot.contacts.push_back(*motion.contact);
+            if (shot.contacts.size() == 3)
+            {
+                s.finish();
+                s.waitingForRest = true;
+                return;
+            }
+        }
+        if (!sameLayout(rect, shot.launch.rect) || shot.samples.size() >= 720 ||
+            (previous && !safeInterval(shot.launch.table, shot.launch.obstacles, previous->position, position)))
+        {
+            // A ball or pocket interaction terminates the cue-only track.
+            if (!shot.contacts.empty())
+            {
+                const double end = shot.contacts.back().timestamp;
+                std::erase_if(shot.samples, [&](const MotionSample& p) { return p.timestamp > end; });
+            }
+            s.finish();
+            s.waitingForRest = true;
+            return;
+        }
+
+        if (changed || motion.moving)
+            shot.lastMoved = timestamp;
+        if (shot.samples.empty() || cv::norm(shot.samples.back().position - position) > 0.04 * radius)
+            shot.samples.push_back(now);
+        if (timestamp - shot.lastMoved >= 0.30)
+        {
+            s.finish();
+            s.stationarySince = timestamp;
+        }
+        return;
+    }
+
+    if (s.armed && (timestamp - s.armed->timestamp > 0.38 || !sameLayout(rect, s.armed->rect)))
+    {
+        s.armed.reset();
+        s.firstMovement.reset();
+        s.lastAtLaunch.reset();
+    }
+    if (s.armed)
+    {
+        const auto travel = cv::norm(position - s.armed->stationaryCenter);
+        if (travel <= 0.16 * radius)
+        {
+            s.lastAtLaunch = timestamp;
+            s.firstMovement.reset();
+        }
+        else if (!s.firstMovement && travel > 0.22 * radius)
+            s.firstMovement = now;
+    }
+    if (!s.waitingForRest && s.armed && motion.velocity &&
+        cv::norm(position - s.armed->stationaryCenter) > 0.45 * radius)
+    {
+        if (safeInterval(s.armed->table, s.armed->obstacles, s.armed->stationaryCenter, position))
+        {
+            const auto first = s.firstMovement.value_or(now);
+            s.armed->timestamp = 0.5 * (s.lastAtLaunch.value_or(s.armed->timestamp) + first.timestamp);
+            s.shot = Shot{std::move(*s.armed), timestamp, {first}, {}};
+            if (first.timestamp < timestamp)
+                s.shot->samples.push_back(now);
+            s.armed.reset();
+            s.firstMovement.reset();
+            s.lastAtLaunch.reset();
+            s.stationarySince.reset();
+            return;
+        }
+        s.armed.reset();
+        s.firstMovement.reset();
+        s.lastAtLaunch.reset();
+    }
+
+    if (changed || motion.moving)
+    {
+        s.stationarySince.reset();
+        return;
+    }
+    if (!s.stationarySince)
+        s.stationarySince = timestamp;
+    if (timestamp - *s.stationarySince < 0.08)
+        return;
+    s.waitingForRest = false;
+    if (aim.valid && aim.confidence >= 0.70f)
+    {
+        double powerTime = timestamp;
+        if (!power && s.armed && s.armed->power && timestamp - s.armed->powerTime < 0.12 &&
+            std::abs(TrajectoryValidator::signedDirectionError(s.armed->aim.direction,
+                aim.direction)) < 0.25)
+        {
+            power = s.armed->power;
+            powerTime = s.armed->powerTime;
+        }
+        s.armed = Launch{rect, table, cue, position, aim, power, powerTime,
+            {balls.begin(), balls.end()}, timestamp};
+        s.firstMovement.reset();
+        s.lastAtLaunch = timestamp;
+    }
+}

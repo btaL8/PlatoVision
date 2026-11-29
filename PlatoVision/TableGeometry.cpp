@@ -1,4 +1,5 @@
 #include "TableGeometry.h"
+#include "LivePhysicsCalibrator.h"
 #include "ReboundCalibration.h"
 #include <algorithm>
 #include <cmath>
@@ -7,7 +8,7 @@
 TableModel TableGeometry::build(
     const cv::Rect& tableRect,
     const std::vector<DetectedPocket>& pockets,
-    float ballRadius)
+    float ballRadius, const LivePhysicsProfile* profile)
 {
     TableModel model;
 
@@ -25,7 +26,8 @@ TableModel TableGeometry::build(
         return model;
 
     const auto bounds = ReboundCalibration::contactBounds(tableRect);
-    model.bounds = bounds.measured;
+    const bool useProfile = profile && profile->matches(tableRect, ballRadius);
+    model.bounds = useProfile ? profile->adjustBounds(bounds.measured, tableRect) : bounds.measured;
     model.powerReferenceBounds = bounds.reference;
 
     model.ballRadius = ballRadius;
@@ -105,6 +107,11 @@ TableModel TableGeometry::build(
     };
 
     buildCushions();
+    if (useProfile && model.cushions.size() != 6)
+    {
+        model.bounds = bounds.measured;
+        buildCushions();
+    }
     if (model.cushions.size() != 6)
     {
         model.bounds = model.powerReferenceBounds;

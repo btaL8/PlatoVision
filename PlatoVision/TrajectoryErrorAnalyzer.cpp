@@ -1,5 +1,6 @@
 #include "TrajectoryErrorAnalyzer.h"
 
+#include "LivePhysicsCalibrator.h"
 #include "ReboundCalibration.h"
 #include "TrajectoryPrecision.h"
 #include "TrajectoryValidator.h"
@@ -26,6 +27,9 @@ namespace
         "clip,partition,table_x,table_y,table_width,table_height,ball_radius,"
         "launch_x,launch_y,aim_dx,aim_dy,observed_x,observed_y,shot_power,"
         "wall1,x1,y1,in1_deg,out1_deg,wall2,x2,y2,in2_deg,out2_deg,wall3,x3,y3,in3_deg,out3_deg";
+    constexpr std::string_view pocketHeader =
+        ",p0_x,p0_y,p0_r,p1_x,p1_y,p1_r,p2_x,p2_y,p2_r,"
+        "p3_x,p3_y,p3_r,p4_x,p4_y,p4_r,p5_x,p5_y,p5_r";
     constexpr double degreesToRadians = 0.017453292519943295;
 
     struct Replay
@@ -38,6 +42,7 @@ namespace
         cv::Point2f observedStart;
         std::optional<float> power;
         std::vector<ObservedCushion> contacts;
+        std::vector<DetectedPocket> pockets;
     };
 
     template<class T>
@@ -77,13 +82,15 @@ namespace
             tangent * static_cast<float>(std::sin(radians));
     }
 
-    bool parseReplay(std::string_view line, Replay& replay)
+    bool parseReplay(std::string_view line, Replay& replay, bool livePockets)
     {
-        std::array<std::string_view, 29> fields;
-        for (std::size_t i = 0; i < fields.size(); ++i)
+        std::array<std::string_view, 47> fields;
+        constexpr std::size_t contactEnd = 29;
+        const auto count = livePockets ? fields.size() : contactEnd;
+        for (std::size_t i = 0; i < count; ++i)
         {
             const auto comma = line.find(',');
-            if ((i + 1 < fields.size()) != (comma != std::string_view::npos))
+            if ((i + 1 < count) != (comma != std::string_view::npos))
                 return false;
             fields[i] = line.substr(0, comma);
             if (comma != std::string_view::npos)
@@ -115,7 +122,7 @@ namespace
         }
 
         bool ended = false;
-        for (std::size_t j = 14; j < fields.size(); j += 5)
+        for (std::size_t j = 14; j < contactEnd; j += 5)
         {
             if (std::all_of(fields.begin() + j, fields.begin() + j + 5,
                 [](std::string_view field) { return field.empty(); }))
@@ -136,11 +143,23 @@ namespace
             replay.contacts.push_back({point, *normal, bearing(*normal, incoming, true),
                 bearing(*normal, outgoing, false)});
         }
+        for (std::size_t j = contactEnd; j < count; j += 3)
+        {
+            DetectedPocket pocket{};
+            if (!parse(fields[j], pocket.center.x) || !parse(fields[j + 1], pocket.center.y) ||
+                !parse(fields[j + 2], pocket.radius) || pocket.radius <= 0.0f)
+                return false;
+            pocket.confidence = 1.0f;
+            replay.pockets.push_back(pocket);
+        }
         return !replay.contacts.empty();
     }
 
-    TableModel buildReplayTable(const Replay& replay)
+    TableModel buildReplayTable(const Replay& replay, const LivePhysicsProfile* profile)
     {
+        if (!replay.pockets.empty())
+            return TableGeometry{}.build(replay.table, replay.pockets, replay.cue.radius, profile);
+
         // This format describes open-table clips using the six pocket anchors.
         // Replays with an observed pocket or object-ball contact are excluded upstream.
         const auto& rect = replay.table;
@@ -154,7 +173,7 @@ namespace
             {{x, y + h}, corner, 1}, {{x + w, y + h}, corner, 1},
             {vertical ? cv::Point2f(x, y + h / 2) : cv::Point2f(x + w / 2, y), middle, 1},
             {vertical ? cv::Point2f(x + w, y + h / 2) : cv::Point2f(x + w / 2, y + h), middle, 1}},
-            replay.cue.radius);
+            replay.cue.radius, profile);
     }
 
     std::string_view statusName(ContactStatus status)
@@ -179,13 +198,17 @@ namespace
         return (plane - measured.position).dot(n);
     }
 
-    void printDiagnostic(const Replay& replay)
+    void printDiagnostic(const Replay& replay, const LivePhysicsProfile* profile)
     {
-        const auto table = buildReplayTable(replay);
+        if (profile && !profile->matches(replay.table, replay.cue.radius))
+            profile = nullptr;
+        const auto table = buildReplayTable(replay, profile);
         PhysicsEngine engine;
         auto predict = [&](const DetectedBall& cue, const DetectedAim& aim)
         {
-            return engine.predict(table, {cue}, aim, replay.power, PredictionScope::CueCushions);
+            const auto scope = replay.pockets.empty() ? PredictionScope::CueCushions :
+                PredictionScope::CueAndObject;
+            return engine.predict(table, {cue}, aim, replay.power, scope, profile);
         };
 
         const auto predicted = predict(replay.cue, replay.aim);
@@ -215,9 +238,13 @@ namespace
             const auto& observed = replay.contacts[i];
             const auto reflected = observed.incoming -
                 observed.normal * (2.0f * observed.incoming.dot(observed.normal));
-            const auto isolated = ReboundCalibration::adjustDirection(
+            auto isolated = ReboundCalibration::adjustDirection(
                 reflected, observed.normal, static_cast<int>(i), &replay.contacts.front().normal,
                 replay.power, state);
+            if (profile)
+                if (auto adjusted = profile->rebound(reflected, observed.normal, static_cast<int>(i + 1),
+                    i == 0 ? cv::Point2f{} : replay.contacts[i - 1].normal, replay.power))
+                    isolated = *adjusted;
             const auto& check = checks[i];
             const auto printComparison = [](const ContactCheck& item)
             {
@@ -268,7 +295,7 @@ namespace
     }
 }
 
-int TrajectoryErrorAnalyzer::analyzeCsv(const char* path)
+int TrajectoryErrorAnalyzer::analyzeCsv(const char* path, const LivePhysicsProfile* profile)
 {
     std::ifstream input(path);
     std::string line;
@@ -279,7 +306,8 @@ int TrajectoryErrorAnalyzer::analyzeCsv(const char* path)
     }
     if (!line.empty() && line.back() == '\r')
         line.pop_back();
-    if (line != replayHeader)
+    const bool livePockets = line == std::string(replayHeader) + std::string(pocketHeader);
+    if (line != replayHeader && !livePockets)
     {
         std::cerr << "Expected replay CSV header\n" << replayHeader << '\n';
         return 2;
@@ -300,12 +328,12 @@ int TrajectoryErrorAnalyzer::analyzeCsv(const char* path)
         if (!line.empty() && line.back() == '\r')
             line.pop_back();
         Replay replay;
-        if (!parseReplay(line, replay))
+        if (!parseReplay(line, replay, livePockets))
         {
             std::cerr << "Invalid replay CSV at row " << row << '\n';
             return 2;
         }
-        printDiagnostic(replay);
+        printDiagnostic(replay, profile);
     }
     return input.eof() && row > 1 ? 0 : 2;
 }

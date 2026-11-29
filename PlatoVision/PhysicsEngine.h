@@ -61,6 +61,7 @@ public:
         const std::vector<DetectedBall>& balls,
         const DetectedAim& aim,
         std::optional<float> shotPower = std::nullopt,
-        PredictionScope scope = PredictionScope::Full
+        PredictionScope scope = PredictionScope::Full,
+        const LivePhysicsProfile* profile = nullptr
     );
 };

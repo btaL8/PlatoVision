@@ -8,6 +8,8 @@
 #include <optional>
 #include <span>
 
+class LivePhysicsCalibrator;
+
 struct LiveAnalysisStats
 {
     cv::Rect tableRect{};
@@ -25,6 +27,8 @@ class TrajectoryPipeline
 {
 public:
     using Clock = std::chrono::steady_clock;
+    explicit TrajectoryPipeline(LivePhysicsCalibrator* calibration = nullptr)
+        : calibration_(calibration) {}
 
     LiveAnalysisStats process(cv::Mat& frame, Clock::time_point captured = Clock::now(),
         std::optional<std::chrono::microseconds> mediaTime = std::nullopt);
@@ -46,7 +50,8 @@ private:
         const DetectedBall& cue,
         const DetectedAim& aim,
         std::optional<float> power,
-        Clock::time_point captured);
+        Clock::time_point captured,
+        const LivePhysicsProfile* profile = nullptr);
 
     bool drawPrediction(
         cv::Mat& frame,
@@ -67,6 +72,7 @@ private:
     AimDetector aimDetector_;
     PhysicsEngine physicsEngine_;
     MotionTracker motionTracker_;
+    LivePhysicsCalibrator* calibration_;
     cv::Rect motionTable_;
     std::optional<Sample> previous_;
     cv::Mat opacityMask_;

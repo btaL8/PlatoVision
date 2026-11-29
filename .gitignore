@@ -361,3 +361,7 @@ MigrationBackup/
 
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
+# Local live calibration data and Python environment
+/live-calibration-data/
+/.venv/
+__pycache__/

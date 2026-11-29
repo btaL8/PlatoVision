@@ -1,4 +1,5 @@
 #include "PhysicsEngine.h"
+#include "LivePhysicsCalibrator.h"
 #include "ReboundCalibration.h"
 
 #include <algorithm>
@@ -255,7 +256,8 @@ PhysicsResult PhysicsEngine::predict(
     const std::vector<DetectedBall>& balls,
     const DetectedAim& aim,
     std::optional<float> shotPower,
-    PredictionScope scope)
+    PredictionScope scope,
+    const LivePhysicsProfile* profile)
 {
     PhysicsResult result;
 
@@ -318,6 +320,7 @@ PhysicsResult PhysicsEngine::predict(
 
             cv::Point2f segmentStart = origin;
             ReboundCalibration::ReboundState reboundState;
+            cv::Point2f previousNormal{};
             std::optional<float> remainingTravelY;
 
             for (int bounce = 0; ; ++bounce)
@@ -427,6 +430,12 @@ PhysicsResult PhysicsEngine::predict(
                     dir = ReboundCalibration::adjustDirection(reflected, hit.normal, bounce,
                         firstHit != nullptr ? &firstHit->normal : nullptr,
                         shotPower, reboundState);
+
+                if (profile && firstHit != nullptr)
+                    if (auto adjusted = profile->rebound(reflected, hit.normal,
+                        cushionContacts, previousNormal, shotPower))
+                        dir = *adjusted;
+                previousNormal = hit.normal;
 
                 if (cv::norm(dir) <= EPS)
                     return hit;

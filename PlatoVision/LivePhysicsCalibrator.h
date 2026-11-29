@@ -1,0 +1,62 @@
+#pragma once
+
+#include "PhysicsEngine.h"
+#include "MotionTracker.h"
+
+#include <array>
+#include <filesystem>
+#include <memory>
+#include <span>
+
+class LivePhysicsProfile
+{
+public:
+    static std::shared_ptr<const LivePhysicsProfile> load(const std::filesystem::path& path);
+
+    bool matches(const cv::Rect& table, float ballRadius) const;
+    cv::Rect2f adjustBounds(const cv::Rect2f& bounds, const cv::Rect& table) const;
+
+    std::optional<cv::Point2f> rebound(const cv::Point2f& reflected, const cv::Point2f& normal,
+        int ordinal, const cv::Point2f& previousNormal, std::optional<float> power) const;
+
+private:
+    struct Rule
+    {
+        int ordinal;
+        int previous;
+        int wall;
+        float restitution;
+        float tangential;
+        float minAngle;
+        float maxAngle;
+        float minPower;
+        float maxPower;
+    };
+
+    float aspect_ = 0.0f;
+    float radiusFraction_ = 0.0f;
+    std::array<float, 4> offsets_{};
+    std::vector<Rule> rules_;
+};
+
+class LivePhysicsCalibrator
+{
+public:
+    explicit LivePhysicsCalibrator(std::filesystem::path output);
+    ~LivePhysicsCalibrator();
+
+    LivePhysicsCalibrator(const LivePhysicsCalibrator&) = delete;
+    LivePhysicsCalibrator& operator=(const LivePhysicsCalibrator&) = delete;
+
+    // Only the analysis thread feeds measurements. File I/O and profile
+    // loading are done by the worker.
+    void observe(double timestamp, const cv::Rect& rect, const TableModel& table,
+        const DetectedBall& cue, cv::Point2f position, std::span<const DetectedBall> balls,
+        const DetectedAim& aim, std::optional<float> power, const TimedCueMotion& motion);
+    void interrupt();
+    std::shared_ptr<const LivePhysicsProfile> profile() const;
+
+private:
+    struct State;
+    std::unique_ptr<State> state_;
+};

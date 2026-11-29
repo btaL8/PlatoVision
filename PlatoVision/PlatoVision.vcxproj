@@ -154,6 +154,7 @@
     <ClCompile Include="main.cpp" />
     <ClCompile Include="MotionTracker.cpp" />
     <ClCompile Include="PhysicsCalibrator.cpp" />
+    <ClCompile Include="LivePhysicsCalibrator.cpp" />
     <ClCompile Include="PocketDetector.cpp" />
     <ClCompile Include="TableGeometry.cpp" />
   </ItemGroup>
@@ -163,6 +164,7 @@
     <ClInclude Include="CueDetector.h" />
     <ClInclude Include="MotionTracker.h" />
     <ClInclude Include="PhysicsCalibrator.h" />
+    <ClInclude Include="LivePhysicsCalibrator.h" />
     <ClInclude Include="ReboundCalibration.h" />
     <ClInclude Include="TrajectoryValidator.h" />
     <ClInclude Include="TrajectoryErrorAnalyzer.h" />

@@ -1,4 +1,5 @@
 #include "TrajectoryPipeline.h"
+#include "LivePhysicsCalibrator.h"
 
 #include "TrajectoryPrecision.h"
 #include "TrajectoryValidator.h"
@@ -329,6 +330,8 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
         previous_.reset();
         motionTracker_.reset();
         motionTable_ = {};
+        if (calibration_)
+            calibration_->interrupt();
         // The detector can cache temporarily occluded mouths within a scene.
         pocketDetector_ = PocketDetector{};
         return stats;
@@ -352,6 +355,12 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     TrajectoryPrecision::refineCueCenter(frame, *cue, mediaTime ? &motionCenter : nullptr);
     const auto table = tableGeometry_.build(stats.tableRect, pockets, cue->radius);
     stats.geometryValid = table.valid;
+    const auto collect = [&](const DetectedAim& aim, std::optional<float> power)
+    {
+        if (calibration_ && mediaTime && table.valid)
+            calibration_->observe(std::chrono::duration<double>(*mediaTime).count(),
+                stats.tableRect, table, *cue, motionCenter, balls, aim, power, stats.motion);
+    };
 
     if (mediaTime && table.valid)
     {
@@ -367,6 +376,7 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
         stats.motion = motionTracker_.observeCue(motionCenter, seconds, table);
         if (stats.motion.moving)
         {
+            collect({}, std::nullopt);
             previous_.reset();
             return stats;
         }
@@ -377,6 +387,7 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     stats.aimConfidence = aim.confidence;
     if (!table.valid || !aim.valid)
     {
+        collect({}, std::nullopt);
         previous_.reset();
         return stats;
     }
@@ -384,11 +395,20 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     const auto refinedCue = *cue;
     std::erase_if(balls, [&](const DetectedBall& ball)
         { return isRailGuideRing(frame, table.bounds, aim, ball); });
+    const auto power = readShotPower(frame, table.powerReferenceBounds);
+    collect(aim, power);
+    auto profile = calibration_ ? calibration_->profile() : nullptr;
+    std::optional<TableModel> adjustedTable;
+    if (profile && profile->matches(stats.tableRect, refinedCue.radius))
+        adjustedTable = tableGeometry_.build(stats.tableRect, pockets, refinedCue.radius, profile.get());
+    if (!adjustedTable || !adjustedTable->valid)
+        profile.reset();
+    const auto& predictionTable = profile ? *adjustedTable : table;
     const auto sampleTime = mediaTime
         ? Clock::time_point(std::chrono::duration_cast<Clock::duration>(*mediaTime)) : captured;
-    const auto prediction = predictCue(stats.tableRect, table, balls, refinedCue, aim,
-        readShotPower(frame, table.powerReferenceBounds), sampleTime);
-    stats.predictionValid = drawPrediction(frame, stats.tableRect, table, prediction);
+    const auto prediction = predictCue(stats.tableRect, predictionTable, balls, refinedCue, aim,
+        power, sampleTime, profile.get());
+    stats.predictionValid = drawPrediction(frame, stats.tableRect, predictionTable, prediction);
     return stats;
 }
 
@@ -399,9 +419,10 @@ PhysicsResult TrajectoryPipeline::predictCue(
     const DetectedBall& cue,
     const DetectedAim& aim,
     std::optional<float> power,
-    Clock::time_point captured)
+    Clock::time_point captured,
+    const LivePhysicsProfile* profile)
 {
-    auto current = physicsEngine_.predict(table, balls, aim, power, PredictionScope::CueAndObject);
+    auto current = physicsEngine_.predict(table, balls, aim, power, PredictionScope::CueAndObject, profile);
     const auto prior = previous_;
     previous_.reset();
     if (!current.valid || hasBallOrPocketContact(current))
@@ -427,7 +448,7 @@ PhysicsResult TrajectoryPipeline::predictCue(
     DetectedAim stabilizedAim = aim;
     stabilizedAim.direction = aim.direction + prior->direction;
     auto stabilized = physicsEngine_.predict(
-        table, balls, stabilizedAim, power, PredictionScope::CueAndObject);
+        table, balls, stabilizedAim, power, PredictionScope::CueAndObject, profile);
     if (stabilized.valid && !hasBallOrPocketContact(stabilized) &&
         sameVisibleRoute(current, stabilized, table, tolerance))
         return stabilized;
