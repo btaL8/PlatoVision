@@ -13,7 +13,8 @@ enum class CollisionType
     None,
     Ball,
     Cushion,
-    Pocket
+    Pocket,
+    Rest
 };
 
 struct PhysicsCollision

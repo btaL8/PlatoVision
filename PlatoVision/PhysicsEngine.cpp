@@ -294,6 +294,9 @@ PhysicsResult PhysicsEngine::predict(
     const cv::Rect2f& powerReferenceBounds = table.powerReferenceBounds.height > 0.0f
         ? table.powerReferenceBounds
         : table.bounds;
+    auto cueTravel = scope == PredictionScope::CueAndObject
+        ? ReboundCalibration::shotTravelDistance(powerReferenceBounds, shotPower)
+        : std::nullopt;
 
     auto tracePath = [&](
         cv::Point2f origin,
@@ -304,6 +307,7 @@ PhysicsResult PhysicsEngine::predict(
         std::vector<TrajectorySegment>& path,
         PhysicsCollision* firstHit,
         int& cushionContacts,
+        std::optional<float>& remainingTravel,
         cv::Point2f* incomingAtBall = nullptr)
         -> PhysicsCollision
         {
@@ -316,7 +320,7 @@ PhysicsResult PhysicsEngine::predict(
             ReboundCalibration::ReboundState reboundState;
             std::optional<float> remainingTravelY;
 
-            for (int bounce = 0; cushionContacts < MAX_CUSHION_CONTACTS; ++bounce)
+            for (int bounce = 0; ; ++bounce)
             {
                 PhysicsCollision hit = findCollision(
                     table,
@@ -335,23 +339,31 @@ PhysicsResult PhysicsEngine::predict(
                     hit = findTableExit(table.bounds, origin, dir);
                 }
 
-                if (remainingTravelY)
+                if (remainingTravel || remainingTravelY)
                 {
                     const float travelY = std::abs(dir.y);
-                    const float distanceToStop = *remainingTravelY / travelY;
+                    const float distanceToStop = remainingTravelY
+                        ? *remainingTravelY / travelY : *remainingTravel;
                     const float collisionDistance = hit.valid
                         ? static_cast<float>(cv::norm(hit.position - segmentStart))
                         : std::numeric_limits<float>::infinity();
                     if (distanceToStop < collisionDistance)
                     {
                         if (distanceToStop > EPS)
-                            path.push_back({ segmentStart, segmentStart + dir * distanceToStop });
+                            path.push_back({segmentStart, segmentStart + dir * distanceToStop,
+                                scope == PredictionScope::CueAndObject
+                                    ? CollisionType::Rest : CollisionType::None});
                         return {};
                     }
-                    *remainingTravelY -= collisionDistance * travelY;
+                    if (remainingTravelY)
+                        *remainingTravelY -= collisionDistance * travelY;
+                    else
+                        *remainingTravel -= collisionDistance;
                 }
 
-                if (!hit.valid)
+                // At the preview limit, only show the travel after the third
+                // cushion if the ball is predicted to stop before another hit.
+                if (!hit.valid || cushionContacts == MAX_CUSHION_CONTACTS)
                     return {};
 
                 if (bounce == 0 && firstHit != nullptr && hit.type != CollisionType::None)
@@ -369,19 +381,38 @@ PhysicsResult PhysicsEngine::predict(
 
                 if (hit.type != CollisionType::Cushion)
                 {
-                    if (hit.type == CollisionType::Ball && incomingAtBall != nullptr)
-                        *incomingAtBall = dir;
+                    if (hit.type == CollisionType::Ball)
+                    {
+                        if (incomingAtBall != nullptr)
+                            *incomingAtBall = dir;
+                        if (remainingTravelY && scope == PredictionScope::CueAndObject)
+                            remainingTravel = *remainingTravelY / std::abs(dir.y);
+                    }
                     return hit;
                 }
 
-                if (++cushionContacts == MAX_CUSHION_CONTACTS)
+                ++cushionContacts;
+                if (cushionContacts == MAX_CUSHION_CONTACTS &&
+                    (scope != PredictionScope::CueAndObject || (!remainingTravel && !remainingTravelY)))
                     return hit;
 
                 if (bounce == 0 && firstHit != nullptr)
                 {
                     remainingTravelY = ReboundCalibration::remainingVerticalTravel(
                         segmentStart, dir, hit.normal, powerReferenceBounds, shotPower);
+                    if (remainingTravelY)
+                        remainingTravel.reset();
                 }
+
+                if (remainingTravelY && (hit.normal.x != 0.0f || std::abs(hit.normal.y) != 1.0f))
+                {
+                    if (scope == PredictionScope::CueAndObject)
+                        remainingTravel = *remainingTravelY / std::abs(dir.y);
+                    remainingTravelY.reset();
+                }
+
+                if (remainingTravel)
+                    *remainingTravel *= ReboundCalibration::cushionTravelRetention();
 
                 // Allow the cue to return to the struck ball after a rebound.
                 // The target trace ignores the cue's initial position because
@@ -396,9 +427,6 @@ PhysicsResult PhysicsEngine::predict(
                     dir = ReboundCalibration::adjustDirection(reflected, hit.normal, bounce,
                         firstHit != nullptr ? &firstHit->normal : nullptr,
                         shotPower, reboundState);
-
-                if (hit.normal.x != 0.0f || std::abs(hit.normal.y) != 1.0f)
-                    remainingTravelY.reset();
 
                 if (cv::norm(dir) <= EPS)
                     return hit;
@@ -422,6 +450,7 @@ PhysicsResult PhysicsEngine::predict(
         result.cuePath,
         &result.firstCollision,
         cueCushionContacts,
+        cueTravel,
         &incomingDirection
     );
 
@@ -456,9 +485,16 @@ PhysicsResult PhysicsEngine::predict(
 
         if (transfer > EPS)
         {
+            const auto remaining = incomingDirection - objectDirection * transfer;
+
             if (scope == PredictionScope::Full || scope == PredictionScope::CueAndObject)
             {
                 int objectCushionContacts = 0;
+                // Scale rolling distance by the kinetic energy transferred
+                // to each ball after an equal-mass impact.
+                auto targetTravel = cueTravel;
+                if (targetTravel)
+                    *targetTravel *= transfer * transfer;
                 tracePath(
                     target.center,
                     objectDirection,
@@ -467,28 +503,25 @@ PhysicsResult PhysicsEngine::predict(
                     cueIndex,
                     result.objectPath,
                     nullptr,
-                    objectCushionContacts
+                    objectCushionContacts,
+                    targetTravel
                 );
             }
 
-            cv::Point2f remaining =
-                incomingDirection -
-                objectDirection * transfer;
-
             if (cv::norm(remaining) > EPS)
             {
-                cv::Point2f cueDirection =
-                    normalize(remaining);
-
+                if (cueTravel)
+                    *cueTravel *= remaining.dot(remaining);
                 tracePath(
                     collision.position,
-                    cueDirection,
+                    normalize(remaining),
                     cueBall.radius,
                     cueIndex,
                     targetIndex,
                     result.cuePath,
                     nullptr,
-                    cueCushionContacts
+                    cueCushionContacts,
+                    cueTravel
                 );
             }
         }

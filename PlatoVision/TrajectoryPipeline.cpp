@@ -154,13 +154,16 @@ namespace
         // candidates at the guide tip and near a calibrated cushion.
         const float radius = ball.radius;
         const double tipDistance = cv::norm(ball.center - aim.end);
-        if (ball.isCueBall || ball.confidence > 0.33f ||
-            radius <= 0.0f || tipDistance > 4.25f * radius)
+        if (ball.isCueBall || ball.confidence > 0.33f || radius <= 0.0f)
             return false;
 
         const auto fromStart = ball.center - aim.start;
         const cv::Point2f across(-aim.direction.y, aim.direction.x);
-        if (fromStart.dot(aim.direction) <= 0.0f || std::abs(fromStart.dot(across)) > radius)
+        const float offset = std::abs(fromStart.dot(across));
+        if (fromStart.dot(aim.direction) <= 0.0f || offset > radius)
+            return false;
+        if (tipDistance > 4.25f * radius &&
+            ((ball.center - aim.end).dot(aim.direction) <= 0.0f || offset > 0.5f * radius))
             return false;
 
         const auto& c = ball.center;
@@ -442,9 +445,15 @@ bool TrajectoryPipeline::drawPath(
     constexpr std::array<int, 3> cueOpacity{220, 152, 124};
     constexpr std::array<int, 3> targetOpacity{255, 217, 190};
     const auto& opacity = target ? targetOpacity : cueOpacity;
-    for (std::size_t i = 0; i < legs.size(); ++i)
-        rasterizeStroke(opacityMask_, clip, legs[i], radius,
-            opacity[(std::min)(i, opacity.size() - 1)]);
+    std::size_t legIndex = 0;
+    for (const auto& leg : legs)
+    {
+        const auto alpha = opacity[(std::min)(legIndex, opacity.size() - 1)];
+        rasterizeStroke(opacityMask_, clip, leg, radius, alpha);
+        // Keep the white continuation readable even when the cue reaches
+        // the target after several cushions.
+        legIndex = !target && leg.endType == CollisionType::Ball ? 0 : legIndex + 1;
+    }
 
     constexpr std::array<int, 3> whiteBgr{240, 246, 248};
     constexpr std::array<int, 3> blackBgr{0, 0, 0};
