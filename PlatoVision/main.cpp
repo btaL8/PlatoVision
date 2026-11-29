@@ -105,6 +105,66 @@ static std::optional<float> readShotPower(
     return static_cast<float>(markerStart) / (barRows - 1);
 }
 
+static void drawPrediction(
+    cv::Mat& output,
+    const PhysicsResult& prediction,
+    float cueBallRadius)
+{
+    if (!prediction.valid)
+        return;
+
+    constexpr int coordinateShift = 4;
+    constexpr int coordinateScale = 1 << coordinateShift;
+    const auto pixel = [](const cv::Point2f& point)
+    {
+        return cv::Point(cvRound(point.x * coordinateScale),
+                         cvRound(point.y * coordinateScale));
+    };
+
+    const cv::Scalar outline(27, 39, 31);
+    const cv::Scalar cueColor(255, 249, 232);
+    const cv::Scalar objectColor(184, 255, 88);
+    const cv::Scalar contactColor(76, 198, 255);
+    const auto drawPath = [&](const std::vector<TrajectorySegment>& path,
+                              const cv::Scalar& color)
+    {
+        for (const auto& segment : path)
+            cv::line(output, pixel(segment.start), pixel(segment.end),
+                outline, 5, cv::LINE_AA, coordinateShift);
+
+        for (const auto& segment : path)
+            cv::line(output, pixel(segment.start), pixel(segment.end),
+                color, 2, cv::LINE_AA, coordinateShift);
+
+        for (std::size_t i = 1; i < path.size(); ++i)
+        {
+            cv::circle(output, pixel(path[i - 1].end), 4 * coordinateScale,
+                outline, cv::FILLED, cv::LINE_AA, coordinateShift);
+            cv::circle(output, pixel(path[i - 1].end), 3 * coordinateScale,
+                color, 1, cv::LINE_AA, coordinateShift);
+        }
+    };
+
+    drawPath(prediction.objectPath, objectColor);
+    drawPath(prediction.cuePath, cueColor);
+
+    if (prediction.firstCollision.valid &&
+        prediction.firstCollision.type != CollisionType::Ball)
+    {
+        cv::circle(output, pixel(prediction.firstCollision.position), 4 * coordinateScale,
+            contactColor, 1, cv::LINE_AA, coordinateShift);
+    }
+
+    if (prediction.ghostBallValid)
+    {
+        const int radius = cvRound(cueBallRadius * coordinateScale);
+        cv::circle(output, pixel(prediction.ghostBall), radius,
+            outline, 3, cv::LINE_AA, coordinateShift);
+        cv::circle(output, pixel(prediction.ghostBall), radius,
+            contactColor, 1, cv::LINE_AA, coordinateShift);
+    }
+}
+
 static LiveAnalysisStats analyzeLiveFrame(
     cv::Mat& output,
     BallDetector& ballDetector,
@@ -235,60 +295,7 @@ static LiveAnalysisStats analyzeLiveFrame(
         }
 
         stats.predictionValid = prediction.valid;
-        if (prediction.valid)
-        {
-            // Cue ball trajectory
-            for (const auto& segment : prediction.cuePath)
-            {
-                cv::line(
-                    output,
-                    segment.start,
-                    segment.end,
-                    cv::Scalar(255, 255, 255),
-                    2,
-                    cv::LINE_AA
-                );
-            }
-
-            // Object ball trajectory
-            for (const auto& segment : prediction.objectPath)
-            {
-                cv::line(
-                    output,
-                    segment.start,
-                    segment.end,
-                    cv::Scalar(0, 255, 0),
-                    2,
-                    cv::LINE_AA
-                );
-            }
-
-            // First collision position
-            if (prediction.firstCollision.valid)
-            {
-                cv::circle(
-                    output,
-                    prediction.firstCollision.position,
-                    4,
-                    cv::Scalar(0, 165, 255),
-                    -1,
-                    cv::LINE_AA
-                );
-            }
-
-            // Ghost ball
-            if (prediction.ghostBallValid)
-            {
-                cv::circle(
-                    output,
-                    prediction.ghostBall,
-                    cvRound(ballRadius),
-                    cv::Scalar(255, 0, 255),
-                    1,
-                    cv::LINE_AA
-                );
-            }
-        }
+        drawPrediction(output, prediction, ballRadius);
 
         for (const auto& pocket : pockets)
         {
@@ -1525,60 +1532,7 @@ int main()
                         );
                     }
 
-                    if (prediction.valid)
-                    {
-                        // Cue ball trajectory
-                        for (const auto& segment : prediction.cuePath)
-                        {
-                            cv::line(
-                                output,
-                                segment.start,
-                                segment.end,
-                                cv::Scalar(255, 255, 255),
-                                2,
-                                cv::LINE_AA
-                            );
-                        }
-
-                        // Object ball trajectory
-                        for (const auto& segment : prediction.objectPath)
-                        {
-                            cv::line(
-                                output,
-                                segment.start,
-                                segment.end,
-                                cv::Scalar(0, 255, 0),
-                                2,
-                                cv::LINE_AA
-                            );
-                        }
-
-                        // First collision position
-                        if (prediction.firstCollision.valid)
-                        {
-                            cv::circle(
-                                output,
-                                prediction.firstCollision.position,
-                                4,
-                                cv::Scalar(0, 165, 255),
-                                -1,
-                                cv::LINE_AA
-                            );
-                        }
-
-                        // Ghost ball
-                        if (prediction.ghostBallValid)
-                        {
-                            cv::circle(
-                                output,
-                                prediction.ghostBall,
-                                cvRound(ballRadius),
-                                cv::Scalar(255, 0, 255),
-                                1,
-                                cv::LINE_AA
-                            );
-                        }
-                    }
+                    drawPrediction(output, prediction, ballRadius);
 
                     for (const auto& pocket : pockets)
                     {
