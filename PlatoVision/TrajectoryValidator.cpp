@@ -140,8 +140,21 @@ namespace TrajectoryValidator
         return count;
     }
 
-    int compareCsv(const char* predictedPath, const char* observedPath)
+    int compareCsv(const char* predictedPath, const char* observedPath,
+        const char* maxEndpointError, const char* maxDirectionError)
     {
+        const bool checkLimits = maxEndpointError != nullptr && maxDirectionError != nullptr;
+        float maxPixels = 0.0f;
+        float maxDegrees = 0.0f;
+        if (checkLimits &&
+            (!parseCoordinate(maxEndpointError, maxPixels) || maxPixels < 0.0f ||
+             !parseCoordinate(maxDirectionError, maxDegrees) || maxDegrees < 0.0f ||
+             maxDegrees > 180.0f))
+        {
+            std::cerr << "Expected nonnegative pixel error and angle error from 0 to 180 degrees.\n";
+            return 2;
+        }
+
         std::vector<TrajectorySegment> predicted;
         std::vector<TrajectorySegment> observed;
         if (!readPath(predictedPath, predicted) || !readPath(observedPath, observed))
@@ -160,6 +173,20 @@ namespace TrajectoryValidator
         }
         std::cerr << "Unmatched predicted legs: " << result.unmatchedPredicted
             << ", unmatched observed legs: " << result.unmatchedObserved << '\n';
+        if (checkLimits)
+        {
+            const auto firstFail = std::find_if(
+                result.segments.begin(), result.segments.end(),
+                [&](const auto& error)
+                {
+                    return error.endpointPixels > maxPixels ||
+                        error.directionDegrees > maxDegrees;
+                });
+            const auto reliableLegs = firstFail - result.segments.begin();
+            std::cerr << "Consecutive legs within limits: " << reliableLegs << '\n';
+            if (firstFail != result.segments.end())
+                return 1;
+        }
         return result.complete ? 0 : 1;
     }
 }
