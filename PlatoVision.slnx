@@ -1,0 +1,7 @@
+<Solution>
+  <Configurations>
+    <Platform Name="x64" />
+    <Platform Name="x86" />
+  </Configurations>
+  <Project Path="PlatoVision/PlatoVision.vcxproj" Id="79f026fa-6cce-4287-a5ab-e3a1783640f0" />
+</Solution>

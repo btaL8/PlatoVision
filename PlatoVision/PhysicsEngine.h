@@ -1,0 +1,54 @@
+#pragma once
+
+#include <opencv2/opencv.hpp>
+#include <optional>
+#include <vector>
+
+#include "BallDetector.h"
+#include "TableGeometry.h"
+#include "AimDetector.h"
+
+enum class CollisionType
+{
+    None,
+    Ball,
+    Cushion,
+    Pocket
+};
+
+struct PhysicsCollision
+{
+    CollisionType type = CollisionType::None;
+    cv::Point2f position{};
+    cv::Point2f normal{};
+    float distance = 0.0f;
+    int objectIndex = -1;
+    bool valid = false;
+};
+
+struct TrajectorySegment
+{
+    cv::Point2f start{};
+    cv::Point2f end{};
+};
+
+struct PhysicsResult
+{
+    std::vector<TrajectorySegment> cuePath;
+    std::vector<TrajectorySegment> objectPath;
+    PhysicsCollision firstCollision;
+    cv::Point2f ghostBall{};
+    bool ghostBallValid = false;
+    bool valid = false;
+};
+
+class PhysicsEngine
+{
+public:
+    PhysicsResult predict(
+        const TableModel& table,
+        const std::vector<DetectedBall>& balls,
+        const DetectedAim& aim,
+        std::optional<float> shotPower = std::nullopt
+    );
+};
