@@ -121,47 +121,32 @@ static void drawPrediction(
                          cvRound(point.y * coordinateScale));
     };
 
-    const cv::Scalar outline(27, 39, 31);
     const cv::Scalar cueColor(255, 249, 232);
     const cv::Scalar objectColor(184, 255, 88);
-    const cv::Scalar contactColor(76, 198, 255);
-    const auto drawPath = [&](const std::vector<TrajectorySegment>& path,
-                              const cv::Scalar& color)
+    const auto drawSegment = [&](const TrajectorySegment& segment, const cv::Scalar& color)
     {
-        for (const auto& segment : path)
-            cv::line(output, pixel(segment.start), pixel(segment.end),
-                outline, 5, cv::LINE_AA, coordinateShift);
-
-        for (const auto& segment : path)
-            cv::line(output, pixel(segment.start), pixel(segment.end),
-                color, 2, cv::LINE_AA, coordinateShift);
-
-        for (std::size_t i = 1; i < path.size(); ++i)
-        {
-            cv::circle(output, pixel(path[i - 1].end), 4 * coordinateScale,
-                outline, cv::FILLED, cv::LINE_AA, coordinateShift);
-            cv::circle(output, pixel(path[i - 1].end), 3 * coordinateScale,
-                color, 1, cv::LINE_AA, coordinateShift);
-        }
+        cv::line(output, pixel(segment.start), pixel(segment.end),
+            color, 1, cv::LINE_AA, coordinateShift);
     };
 
-    drawPath(prediction.objectPath, objectColor);
-    drawPath(prediction.cuePath, cueColor);
+    if (!prediction.objectPath.empty())
+        drawSegment(prediction.objectPath.front(), objectColor);
 
-    if (prediction.firstCollision.valid &&
-        prediction.firstCollision.type != CollisionType::Ball)
+    for (const auto& segment : prediction.cuePath)
     {
-        cv::circle(output, pixel(prediction.firstCollision.position), 4 * coordinateScale,
-            contactColor, 1, cv::LINE_AA, coordinateShift);
+        drawSegment(segment, cueColor);
+
+        // Keep just the first outgoing segment after contact with the object ball.
+        if (prediction.ghostBallValid &&
+            cv::norm(segment.start - prediction.ghostBall) <= 0.01)
+            break;
     }
 
     if (prediction.ghostBallValid)
     {
-        const int radius = cvRound(cueBallRadius * coordinateScale);
-        cv::circle(output, pixel(prediction.ghostBall), radius,
-            outline, 3, cv::LINE_AA, coordinateShift);
-        cv::circle(output, pixel(prediction.ghostBall), radius,
-            contactColor, 1, cv::LINE_AA, coordinateShift);
+        cv::circle(output, pixel(prediction.ghostBall),
+            cvRound(cueBallRadius * coordinateScale), cueColor,
+            1, cv::LINE_AA, coordinateShift);
     }
 }
 
@@ -210,13 +195,7 @@ static LiveAnalysisStats analyzeLiveFrame(
 
     if (maxArea > 1000)
     {
-        const cv::Mat cleanFrame = output.clone();
-        cv::rectangle(
-            output,
-            tableRect,
-            cv::Scalar(0, 0, 255),
-            2
-        );
+        const cv::Mat& cleanFrame = output;
         auto balls = ballDetector.detect(cleanFrame, tableRect);
         auto pockets = pocketDetector.detect(cleanFrame, tableRect);
         stats.tableRect = tableRect;
@@ -260,17 +239,6 @@ static LiveAnalysisStats analyzeLiveFrame(
                 tableRect,
                 cueBallCenter,
                 ballRadius
-            );
-        }
-        if (aim.valid)
-        {
-            cv::line(
-                output,
-                aim.start,
-                aim.end,
-                cv::Scalar(0, 0, 255),
-                2,
-                cv::LINE_AA
             );
         }
         stats.aimValid = aim.valid;
@@ -1456,13 +1424,7 @@ int main()
 
                 if (maxArea > 1000)
                 {
-                    const cv::Mat cleanFrame = output.clone();
-                    cv::rectangle(
-                        output,
-                        tableRect,
-                        cv::Scalar(0, 0, 255),
-                        2
-                    );
+                    const cv::Mat& cleanFrame = output;
                     static cv::Rect lastRect;
 
                     auto balls = ballDetector.detect(cleanFrame, tableRect);
@@ -1491,17 +1453,6 @@ int main()
                             tableRect,
                             cueBallCenter,
                             ballRadius
-                        );
-                    }
-                    if (aim.valid)
-                    {
-                        cv::line(
-                            output,
-                            aim.start,
-                            aim.end,
-                            cv::Scalar(0, 0, 255),
-                            2,
-                            cv::LINE_AA
                         );
                     }
                     static int aimDebugCounter = 0;
