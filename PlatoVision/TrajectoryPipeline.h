@@ -1,0 +1,60 @@
+#pragma once
+
+#include "PhysicsEngine.h"
+
+#include <chrono>
+#include <cstddef>
+#include <optional>
+
+struct LiveAnalysisStats
+{
+    cv::Rect tableRect{};
+    std::size_t ballCount = 0;
+    std::size_t pocketCount = 0;
+    bool cueFound = false;
+    bool aimValid = false;
+    float aimConfidence = 0.0f;
+    bool geometryValid = false;
+    bool predictionValid = false;
+};
+
+class TrajectoryPipeline
+{
+public:
+    using Clock = std::chrono::steady_clock;
+
+    LiveAnalysisStats process(cv::Mat& frame, Clock::time_point captured = Clock::now());
+
+private:
+    struct Sample
+    {
+        cv::Rect tableRect;
+        cv::Point2f center;
+        cv::Point2f direction;
+        std::optional<float> power;
+        Clock::time_point time;
+    };
+
+    PhysicsResult predictCue(
+        const cv::Rect& tableRect,
+        const TableModel& table,
+        const std::vector<DetectedBall>& balls,
+        const DetectedBall& cue,
+        const DetectedAim& aim,
+        std::optional<float> power,
+        Clock::time_point captured);
+
+    bool drawCuePath(
+        cv::Mat& frame,
+        const cv::Rect& tableRect,
+        const TableModel& table,
+        const PhysicsResult& prediction);
+
+    BallDetector ballDetector_;
+    PocketDetector pocketDetector_;
+    TableGeometry tableGeometry_;
+    AimDetector aimDetector_;
+    PhysicsEngine physicsEngine_;
+    std::optional<Sample> previous_;
+    cv::Mat opacityMask_;
+};

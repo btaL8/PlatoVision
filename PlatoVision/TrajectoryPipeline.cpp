@@ -1,0 +1,310 @@
+#include "TrajectoryPipeline.h"
+
+#include "TrajectoryPrecision.h"
+#include "TrajectoryValidator.h"
+
+#include <algorithm>
+#include <cmath>
+#include <span>
+
+namespace
+{
+    std::optional<float> readShotPower(
+        const cv::Mat& frame,
+        const cv::Rect2f& bounds)
+    {
+        if (frame.type() != CV_8UC3 || bounds.width <= 0 || bounds.height <= 0)
+            return std::nullopt;
+
+        // Positions relative to the calibrated cushion bounds in the reference capture.
+        constexpr int barRows = 308;
+        const float centerX = bounds.x - 76.0f / 298.0f * bounds.width;
+        const float topY = bounds.y + 302.0f / 602.0f * bounds.height;
+        const float scaleY = bounds.height / 602.0f;
+        const float scaleX = bounds.width / 298.0f;
+        const int left = cvRound(centerX - 3.0f * scaleX);
+        const int right = cvRound(centerX + 3.0f * scaleX);
+        if (left < 0 || right >= frame.cols || cvRound(topY) < 0 ||
+            cvRound(topY + (barRows - 1) * scaleY) >= frame.rows)
+            return std::nullopt;
+
+        int litRows = 0;
+        int markerStart = -1;
+        int markerRun = 0;
+        for (int row = 0; row < barRows; ++row)
+        {
+            const auto* pixels = frame.ptr<cv::Vec3b>(cvRound(topY + row * scaleY));
+            int litPixels = 0;
+            bool markerPixel = false;
+            for (int x = left; x <= right; ++x)
+            {
+                const auto& pixel = pixels[x];
+                litPixels += pixel[2] > 170;
+                markerPixel |= pixel[0] > 120 && pixel[2] > 155;
+            }
+            litRows += litPixels * 2 >= right - left + 1;
+
+            markerRun = markerPixel && row >= 30 ? markerRun + 1 : 0;
+            if (markerRun == 3 && markerStart < 0)
+                markerStart = row - 2;
+        }
+
+        if (litRows < 190 || markerStart < 0)
+            return std::nullopt;
+
+        return static_cast<float>(markerStart) / (barRows - 1);
+    }
+
+    cv::Rect detectTableRect(const cv::Mat& frame)
+    {
+        cv::Mat hsv, greenMask;
+        cv::cvtColor(frame, hsv, cv::COLOR_BGR2HSV);
+        cv::inRange(hsv, cv::Scalar(35, 50, 40), cv::Scalar(90, 255, 255), greenMask);
+
+        std::vector<std::vector<cv::Point>> contours;
+        cv::findContours(greenMask, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+        cv::Rect tableRect;
+        double largestArea = 1000.0;
+        for (const auto& contour : contours)
+        {
+            const double area = cv::contourArea(contour);
+            if (area > largestArea)
+            {
+                largestArea = area;
+                tableRect = cv::boundingRect(contour);
+            }
+        }
+        return tableRect;
+    }
+
+    float tableShortSide(const cv::Rect& tableRect)
+    {
+        return static_cast<float>((std::min)(tableRect.width, tableRect.height));
+    }
+
+    bool hasTerminalContact(const PhysicsResult& prediction)
+    {
+        const auto type = prediction.cuePath.back().endType;
+        return type == CollisionType::Ball || type == CollisionType::Pocket;
+    }
+
+    bool sameVisibleRoute(
+        const PhysicsResult& current,
+        const PhysicsResult& stabilized,
+        const TableModel& table,
+        float tolerance)
+    {
+        if (!stabilized.valid || current.cuePath.size() != stabilized.cuePath.size())
+            return false;
+
+        for (std::size_t i = 0; i < current.cuePath.size(); ++i)
+        {
+            const auto& a = current.cuePath[i];
+            const auto& b = stabilized.cuePath[i];
+            if (a.endType != b.endType || a.contactNormal != b.contactNormal)
+                return false;
+        }
+
+        const auto a = TrajectoryPrecision::visibleCuePath(current.cuePath, table);
+        const auto b = TrajectoryPrecision::visibleCuePath(stabilized.cuePath, table);
+        if (a.fullLegs != b.fullLegs || a.partialLeg.has_value() != b.partialLeg.has_value())
+            return false;
+        for (std::size_t i = 0; i < a.fullLegs; ++i)
+        {
+            if (cv::norm(current.cuePath[i].end - stabilized.cuePath[i].end) > tolerance)
+                return false;
+        }
+        return !a.partialLeg || cv::norm(a.partialLeg->end - b.partialLeg->end) <= tolerance;
+    }
+
+    cv::Rect strokeBounds(const TrajectorySegment& leg, float edge, const cv::Rect& clip)
+    {
+        const int x = cvFloor((std::min)(leg.start.x, leg.end.x) - edge);
+        const int y = cvFloor((std::min)(leg.start.y, leg.end.y) - edge);
+        const int right = cvCeil((std::max)(leg.start.x, leg.end.x) + edge) + 1;
+        const int bottom = cvCeil((std::max)(leg.start.y, leg.end.y) + edge) + 1;
+        return cv::Rect(x, y, right - x, bottom - y) & clip;
+    }
+
+    void rasterizeStroke(
+        cv::Mat& mask, const cv::Rect& clip, const TrajectorySegment& leg,
+        float radius, int opacity)
+    {
+        const float edge = radius + 0.5f;
+        const cv::Rect area = strokeBounds(leg, edge, clip);
+        const auto delta = leg.end - leg.start;
+        const float lengthSquared = delta.dot(delta);
+        if (area.empty() || lengthSquared <= 0.0f)
+            return;
+
+        for (int y = area.y; y < area.y + area.height; ++y)
+        {
+            // Find the horizontal range intersected by the capsule on this row.
+            int left = area.x;
+            int right = area.x + area.width;
+            const float dy = y - leg.start.y;
+            if (delta.y != 0.0f)
+            {
+                const float t0 = std::clamp((dy - edge) / delta.y, 0.0f, 1.0f);
+                const float t1 = std::clamp((dy + edge) / delta.y, 0.0f, 1.0f);
+                const float x0 = leg.start.x + t0 * delta.x;
+                const float x1 = leg.start.x + t1 * delta.x;
+                left = (std::max)(left, cvFloor((std::min)(x0, x1) - edge));
+                right = (std::min)(right, cvCeil((std::max)(x0, x1) + edge) + 1);
+            }
+
+            auto* row = mask.ptr<uchar>(y - clip.y);
+            for (int x = left; x < right; ++x)
+            {
+                const cv::Point2f offset(x - leg.start.x, dy);
+                const float t = std::clamp(offset.dot(delta) / lengthSquared, 0.0f, 1.0f);
+                const auto normal = offset - delta * t;
+                const float distanceSquared = normal.dot(normal);
+                if (distanceSquared >= edge * edge)
+                    continue;
+
+                const float coverage = (std::min)(1.0f, edge - std::sqrt(distanceSquared));
+                auto& alpha = row[x - clip.x];
+                // A retraced or overlapping line shares the same coverage mask.
+                alpha = (std::max)(alpha, static_cast<uchar>(cvRound(opacity * coverage)));
+            }
+        }
+    }
+}
+
+LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point captured)
+{
+    LiveAnalysisStats stats;
+    if (!frame.empty() && frame.type() == CV_8UC3)
+        stats.tableRect = detectTableRect(frame);
+    if (stats.tableRect.empty())
+    {
+        previous_.reset();
+        // The detector can cache temporarily occluded mouths within a scene.
+        pocketDetector_ = PocketDetector{};
+        return stats;
+    }
+
+    auto balls = ballDetector_.detect(frame, stats.tableRect);
+    const auto pockets = pocketDetector_.detect(frame, stats.tableRect);
+    stats.ballCount = balls.size();
+    stats.pocketCount = pockets.size();
+    const auto cue = std::find_if(balls.begin(), balls.end(),
+        [](const DetectedBall& ball) { return ball.isCueBall; });
+    if (cue == balls.end() || cue->radius <= 0.0f)
+    {
+        previous_.reset();
+        return stats;
+    }
+
+    stats.cueFound = true;
+    const auto aim = aimDetector_.detect(frame, stats.tableRect, cue->center, cue->radius);
+    stats.aimValid = aim.valid;
+    stats.aimConfidence = aim.confidence;
+    const auto table = tableGeometry_.build(stats.tableRect, pockets, cue->radius);
+    stats.geometryValid = table.valid;
+    if (!table.valid || !aim.valid)
+    {
+        previous_.reset();
+        return stats;
+    }
+
+    TrajectoryPrecision::refineCueCenter(frame, *cue);
+    const auto prediction = predictCue(stats.tableRect, table, balls, *cue, aim,
+        readShotPower(frame, table.powerReferenceBounds), captured);
+    stats.predictionValid = drawCuePath(frame, stats.tableRect, table, prediction);
+    return stats;
+}
+
+PhysicsResult TrajectoryPipeline::predictCue(
+    const cv::Rect& tableRect,
+    const TableModel& table,
+    const std::vector<DetectedBall>& balls,
+    const DetectedBall& cue,
+    const DetectedAim& aim,
+    std::optional<float> power,
+    Clock::time_point captured)
+{
+    auto current = physicsEngine_.predict(table, balls, aim, power, PredictionScope::CueCushions);
+    const auto prior = previous_;
+    previous_.reset();
+    if (!current.valid || hasTerminalContact(current))
+        return current;
+
+    previous_ = Sample{tableRect, cue.center, aim.direction, power, captured};
+    // Cap the change to half a pixel at the recording scale. Real aim changes,
+    // missed frames, and configuration changes use their current result immediately.
+    const float tolerance = 0.5f * tableShortSide(tableRect) / 307.0f;
+    if (!prior || prior->tableRect != tableRect || prior->power != power ||
+        captured <= prior->time || captured - prior->time > std::chrono::milliseconds(100) ||
+        cv::norm(cue.center - prior->center) > tolerance)
+        return current;
+
+    // This is the rounded 95th percentile of adjacent static-guide changes on
+    // fit clips. Use just the previous raw sample so small changes cannot accumulate.
+    constexpr double staticChangeDegrees = 0.115;
+    const auto change = std::abs(TrajectoryValidator::signedDirectionError(
+        prior->direction, aim.direction));
+    if (change == 0.0 || change > staticChangeDegrees)
+        return current;
+
+    DetectedAim stabilizedAim = aim;
+    stabilizedAim.direction = aim.direction + prior->direction;
+    auto stabilized = physicsEngine_.predict(
+        table, balls, stabilizedAim, power, PredictionScope::CueCushions);
+    if (stabilized.valid && !hasTerminalContact(stabilized) &&
+        sameVisibleRoute(current, stabilized, table, tolerance))
+        return stabilized;
+    return current;
+}
+
+bool TrajectoryPipeline::drawCuePath(
+    cv::Mat& frame,
+    const cv::Rect& tableRect,
+    const TableModel& table,
+    const PhysicsResult& prediction)
+{
+    if (!prediction.valid)
+        return false;
+
+    const auto visible = TrajectoryPrecision::visibleCuePath(prediction.cuePath, table);
+    const auto legs = std::span(prediction.cuePath).first(visible.fullLegs);
+    const float width = std::clamp(tableShortSide(tableRect) / 230.0f, 1.25f, 4.5f);
+    const float radius = 0.5f * width;
+    const cv::Rect frameBounds(0, 0, frame.cols, frame.rows);
+    cv::Rect clip;
+    for (const auto& leg : legs)
+        clip |= strokeBounds(leg, radius + 0.5f, frameBounds);
+    if (visible.partialLeg)
+        clip |= strokeBounds(*visible.partialLeg, radius + 0.5f, frameBounds);
+    if (clip.empty())
+        return false;
+
+    opacityMask_.create(clip.height, clip.width, CV_8UC1);
+    opacityMask_.setTo(cv::Scalar(0));
+    const auto opacity = [](std::size_t i) { return i == 0 ? 220 : (i == 1 ? 152 : 124); };
+    for (std::size_t i = 0; i < legs.size(); ++i)
+        rasterizeStroke(opacityMask_, clip, legs[i], radius, opacity(i));
+    if (visible.partialLeg)
+        rasterizeStroke(opacityMask_, clip, *visible.partialLeg, radius, opacity(legs.size()));
+
+    constexpr int whiteBgr[] = {240, 246, 248};
+    for (int y = 0; y < clip.height; ++y)
+    {
+        auto* pixels = frame.ptr<cv::Vec3b>(clip.y + y) + clip.x;
+        const auto* alpha = opacityMask_.ptr<uchar>(y);
+        for (int x = 0; x < clip.width; ++x)
+        {
+            if (alpha[x] == 0)
+                continue;
+
+            for (int channel = 0; channel < 3; ++channel)
+            {
+                pixels[x][channel] = static_cast<uchar>(
+                    (pixels[x][channel] * (255 - alpha[x]) +
+                        whiteBgr[channel] * alpha[x] + 127) / 255);
+            }
+        }
+    }
+    return true;
+}

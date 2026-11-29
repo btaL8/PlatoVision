@@ -14,7 +14,6 @@
 #include <condition_variable>
 #include <cstdint>
 #include <optional>
-#include <span>
 #include <utility>
 #include <string_view>
 
@@ -27,15 +26,9 @@
 #include <windows.graphics.directx.direct3d11.interop.h>
 
 #include <opencv2/opencv.hpp>
-#include "BallDetector.h"
-#include "PocketDetector.h"
-#include "TableGeometry.h"
-#include "CueDetector.h"
-#include "AimDetector.h"
-#include "PhysicsEngine.h"
+#include "TrajectoryPipeline.h"
 #include "TrajectoryValidator.h"
 #include "TrajectoryErrorAnalyzer.h"
-#include "TrajectoryPrecision.h"
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
@@ -50,171 +43,6 @@ extern "C" {
 namespace WGC = winrt::Windows::Graphics::Capture;
 namespace WDX = winrt::Windows::Graphics::DirectX;
 namespace WD3D = winrt::Windows::Graphics::DirectX::Direct3D11;
-
-struct LiveAnalysisStats
-{
-    cv::Rect tableRect{};
-    std::size_t ballCount = 0;
-    std::size_t pocketCount = 0;
-    bool cueFound = false;
-    bool aimValid = false;
-    float aimConfidence = 0.0f;
-    bool geometryValid = false;
-    bool predictionValid = false;
-};
-
-static std::optional<float> readShotPower(
-    const cv::Mat& frame,
-    const cv::Rect2f& bounds)
-{
-    if (frame.type() != CV_8UC3 || bounds.width <= 0 || bounds.height <= 0)
-        return std::nullopt;
-
-    // Positions relative to the calibrated cushion bounds in the reference capture.
-    constexpr int barRows = 308;
-    const float centerX = bounds.x - 76.0f / 298.0f * bounds.width;
-    const float topY = bounds.y + 302.0f / 602.0f * bounds.height;
-    const float scaleY = bounds.height / 602.0f;
-    const float scaleX = bounds.width / 298.0f;
-    const int left = cvRound(centerX - 3.0f * scaleX);
-    const int right = cvRound(centerX + 3.0f * scaleX);
-    if (left < 0 || right >= frame.cols || cvRound(topY) < 0 ||
-        cvRound(topY + (barRows - 1) * scaleY) >= frame.rows)
-        return std::nullopt;
-
-    int litRows = 0;
-    int markerStart = -1;
-    int markerRun = 0;
-    for (int row = 0; row < barRows; ++row)
-    {
-        const auto* pixels = frame.ptr<cv::Vec3b>(cvRound(topY + row * scaleY));
-        int litPixels = 0;
-        bool markerPixel = false;
-        for (int x = left; x <= right; ++x)
-        {
-            const auto& pixel = pixels[x];
-            litPixels += pixel[2] > 170;
-            markerPixel |= pixel[0] > 120 && pixel[2] > 155;
-        }
-        litRows += litPixels * 2 >= right - left + 1;
-
-        markerRun = markerPixel && row >= 30 ? markerRun + 1 : 0;
-        if (markerRun == 3 && markerStart < 0)
-            markerStart = row - 2;
-    }
-
-    if (litRows < 190 || markerStart < 0)
-        return std::nullopt;
-
-    return static_cast<float>(markerStart) / (barRows - 1);
-}
-
-static bool drawPrediction(
-    cv::Mat& output,
-    const PhysicsResult& prediction,
-    const TableModel& table)
-{
-    if (!prediction.valid)
-        return false;
-
-    const auto visible = TrajectoryPrecision::visibleCuePath(prediction.cuePath, table);
-    constexpr int coordinateShift = 4;
-    constexpr int coordinateScale = 1 << coordinateShift;
-    const auto pixel = [](const cv::Point2f& point)
-    {
-        return cv::Point(cvRound(point.x * coordinateScale),
-                         cvRound(point.y * coordinateScale));
-    };
-    const cv::Scalar cueColor(255, 249, 232);
-    const auto drawSegment = [&](const TrajectorySegment& segment)
-    {
-        cv::line(output, pixel(segment.start), pixel(segment.end),
-            cueColor, 1, cv::LINE_AA, coordinateShift);
-    };
-
-    for (const auto& segment : std::span(prediction.cuePath).first(visible.fullLegs))
-        drawSegment(segment);
-    if (visible.partialLeg)
-        drawSegment(*visible.partialLeg);
-    return visible.fullLegs != 0 || visible.partialLeg.has_value();
-}
-
-static LiveAnalysisStats analyzeLiveFrame(
-    cv::Mat& output,
-    BallDetector& ballDetector,
-    PocketDetector& pocketDetector,
-    TableGeometry& tableGeometry,
-    AimDetector& aimDetector,
-    PhysicsEngine& physicsEngine)
-{
-    LiveAnalysisStats stats;
-    cv::Mat hsv;
-    cv::cvtColor(output, hsv, cv::COLOR_BGR2HSV);
-
-    cv::Mat greenMask;
-
-    cv::inRange(
-        hsv,
-        cv::Scalar(35, 50, 40),
-        cv::Scalar(90, 255, 255),
-        greenMask
-    );
-    std::vector<std::vector<cv::Point>> contours;
-
-    cv::findContours(
-        greenMask,
-        contours,
-        cv::RETR_EXTERNAL,
-        cv::CHAIN_APPROX_SIMPLE
-    );
-
-    double maxArea = 0;
-    cv::Rect tableRect;
-
-    for (const auto& contour : contours)
-    {
-        double area = cv::contourArea(contour);
-
-        if (area > maxArea)
-        {
-            maxArea = area;
-            tableRect = cv::boundingRect(contour);
-        }
-    }
-
-    if (maxArea > 1000)
-    {
-        const cv::Mat& cleanFrame = output;
-        auto balls = ballDetector.detect(cleanFrame, tableRect);
-        auto pockets = pocketDetector.detect(cleanFrame, tableRect);
-        stats.tableRect = tableRect;
-        stats.ballCount = balls.size();
-        stats.pocketCount = pockets.size();
-        const auto cue = std::find_if(balls.begin(), balls.end(),
-            [](const DetectedBall& ball) { return ball.isCueBall; });
-        if (cue == balls.end() || cue->radius <= 0.0f)
-            return stats;
-
-        stats.cueFound = true;
-        auto aim = aimDetector.detect(cleanFrame, tableRect, cue->center, cue->radius);
-        stats.aimValid = aim.valid;
-        stats.aimConfidence = aim.confidence;
-
-        const auto table = tableGeometry.build(tableRect, pockets, cue->radius);
-        stats.geometryValid = table.valid;
-        if (table.valid && aim.valid)
-        {
-            // The headings were validated with the detector's original center.
-            // Refine only the origin used by the trajectory after direction detection.
-            TrajectoryPrecision::refineCueCenter(cleanFrame, *cue);
-            const auto prediction = physicsEngine.predict(table, balls, aim,
-                readShotPower(cleanFrame, table.powerReferenceBounds),
-                PredictionScope::CueCushions);
-            stats.predictionValid = drawPrediction(output, prediction, table);
-        }
-    }
-    return stats;
-}
 
 // Continuous H264 preview test. Existing capture and one-frame test remain below.
 static int runLivePreview()
@@ -309,11 +137,7 @@ static int runLivePreview()
     cv::Mat bgr;
     // Set false to return to the original preview-only benchmark.
     constexpr bool enableLiveAnalysis = true;
-    BallDetector ballDetector;
-    PocketDetector pocketDetector;
-    TableGeometry tableGeometry;
-    AimDetector aimDetector;
-    PhysicsEngine physicsEngine;
+    TrajectoryPipeline trajectoryPipeline;
     LiveAnalysisStats stats;
     double intervalAnalysisMs = 0.0;
     unsigned int analyzedFrames = 0;
@@ -368,8 +192,7 @@ static int runLivePreview()
                     if (enableLiveAnalysis)
                     {
                         const auto analysisStart = Clock::now();
-                        stats = analyzeLiveFrame(bgr, ballDetector, pocketDetector,
-                            tableGeometry, aimDetector, physicsEngine);
+                        stats = trajectoryPipeline.process(bgr);
                         intervalAnalysisMs += std::chrono::duration<double, std::milli>(
                             Clock::now() - analysisStart).count();
                         ++analyzedFrames;
@@ -484,7 +307,6 @@ static int runLivePreview()
 
 
 // Diagnostic stage: independent capture, analysis and UI.
-// The original runLivePreview() and all detector/physics code remain unchanged.
 static int runThreadedLivePreview()
 {
     using Clock = std::chrono::steady_clock;
@@ -755,11 +577,7 @@ static int runThreadedLivePreview()
             {
                 try
                 {
-                    BallDetector ballDetector;
-                    PocketDetector pocketDetector;
-                    TableGeometry tableGeometry;
-                    AimDetector aimDetector;
-                    PhysicsEngine physicsEngine;
+                    TrajectoryPipeline trajectoryPipeline;
                     std::uint64_t lastSequence = 0;
 
                     while (!stop.stop_requested())
@@ -787,8 +605,7 @@ static int runThreadedLivePreview()
                         // Analyze a private copy, never the live preview image.
                         const auto start = Clock::now();
                         cv::Mat output = source.image.clone();
-                        auto stats = analyzeLiveFrame(output, ballDetector, pocketDetector,
-                            tableGeometry, aimDetector, physicsEngine);
+                        auto stats = trajectoryPipeline.process(output, source.received);
                         double ms = std::chrono::duration<double, std::milli>(
                             Clock::now() - start).count();
 
@@ -1079,11 +896,7 @@ int main(int argc, char* argv[])
     }
 
     return 0; // Temporary test
-    BallDetector ballDetector;
-    PocketDetector pocketDetector;
-    TableGeometry tableGeometry;
-    AimDetector aimDetector;
-    PhysicsEngine physicsEngine;
+    TrajectoryPipeline trajectoryPipeline;
     try
     {
         winrt::init_apartment();
@@ -1316,8 +1129,7 @@ int main(int argc, char* argv[])
 
                     lastCaptureSize = output.size();
                 }
-                analyzeLiveFrame(output, ballDetector, pocketDetector,
-                    tableGeometry, aimDetector, physicsEngine);
+                trajectoryPipeline.process(output);
                 cv::imshow(
                     "PlatoVision WGC",
                     output
