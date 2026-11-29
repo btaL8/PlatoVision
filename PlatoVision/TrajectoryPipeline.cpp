@@ -4,6 +4,7 @@
 #include "TrajectoryValidator.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <span>
 
@@ -82,10 +83,106 @@ namespace
         return static_cast<float>((std::min)(tableRect.width, tableRect.height));
     }
 
-    bool hasTerminalContact(const PhysicsResult& prediction)
+    std::optional<cv::Vec3b> feltSample(const cv::Mat& frame, cv::Point2f point)
     {
-        const auto type = prediction.cuePath.back().endType;
-        return type == CollisionType::Ball || type == CollisionType::Pocket;
+        const int x = cvRound(point.x), y = cvRound(point.y);
+        if (x < 2 || x + 2 >= frame.cols || y < 2 || y + 2 >= frame.rows)
+            return std::nullopt;
+
+        std::array<std::array<uchar, 25>, 3> channels{};
+        std::size_t n = 0;
+        for (int dy = -2; dy <= 2; ++dy)
+        {
+            const auto* row = frame.ptr<cv::Vec3b>(y + dy);
+            for (int dx = -2; dx <= 2; ++dx, ++n)
+                for (int k = 0; k < 3; ++k)
+                    channels[k][n] = row[x + dx][k];
+        }
+
+        cv::Vec3b color;
+        for (int k = 0; k < 3; ++k)
+        {
+            auto& values = channels[k];
+            std::nth_element(values.begin(), values.begin() + 12, values.end());
+            color[k] = values[12];
+        }
+        if (color[1] - (std::max)(color[0], color[2]) < 25)
+            return std::nullopt;
+        return color;
+    }
+
+    bool isRailGuideRing(
+        const cv::Mat& frame,
+        const cv::Rect2f& bounds,
+        const DetectedAim& aim,
+        const DetectedBall& ball)
+    {
+        // A guide ring has a felt-colored interior. Only consider green-heavy
+        // candidates at the guide tip and near a calibrated cushion.
+        const float radius = ball.radius;
+        if (ball.isCueBall || ball.confidence > 0.30f ||
+            radius <= 0.0f || cv::norm(ball.center - aim.end) > 2.0f * radius)
+            return false;
+
+        const auto fromStart = ball.center - aim.start;
+        const cv::Point2f across(-aim.direction.y, aim.direction.x);
+        if (fromStart.dot(aim.direction) <= 0.0f || std::abs(fromStart.dot(across)) > radius)
+            return false;
+
+        const auto& c = ball.center;
+        const float side = (std::min)(std::abs(c.x - bounds.x), std::abs(c.x - (bounds.x + bounds.width)));
+        const float end = (std::min)(std::abs(c.y - bounds.y), std::abs(c.y - (bounds.y + bounds.height)));
+        if ((std::min)(side, end) > 1.25f * radius)
+            return false;
+
+        const float sampleDistance = 2.1f * radius;
+        const cv::Point2f alongRail = side < end
+            ? cv::Point2f(0, sampleDistance) : cv::Point2f(sampleDistance, 0);
+        const auto left = feltSample(frame, c - alongRail);
+        const auto right = feltSample(frame, c + alongRail);
+        if (!left && !right)
+            return false;
+
+        const float inner = 0.70f * radius;
+        const int cx = cvRound(c.x), cy = cvRound(c.y), half = cvCeil(inner);
+        if (cx - half < 0 || cx + half >= frame.cols || cy - half < 0 || cy + half >= frame.rows)
+            return false;
+
+        const auto similar = [](const cv::Vec3b& pixel, const std::optional<cv::Vec3b>& reference)
+        {
+            if (!reference)
+                return false;
+            return std::abs(pixel[0] - (*reference)[0]) <= 30 &&
+                std::abs(pixel[1] - (*reference)[1]) <= 30 &&
+                std::abs(pixel[2] - (*reference)[2]) <= 30;
+        };
+        int sampled = 0, matchingLeft = 0, matchingRight = 0;
+        for (int y = cy - half; y <= cy + half; ++y)
+        {
+            const auto* row = frame.ptr<cv::Vec3b>(y);
+            for (int x = cx - half; x <= cx + half; ++x)
+            {
+                const cv::Point2f point(static_cast<float>(x), static_cast<float>(y));
+                const auto offset = point - c;
+                if (offset.dot(offset) > inner * inner ||
+                    std::abs((point - aim.start).dot(across)) <= 0.18f * radius)
+                    continue;
+
+                ++sampled;
+                matchingLeft += similar(row[x], left);
+                matchingRight += similar(row[x], right);
+            }
+        }
+        return sampled >= 8 && 5 * (std::max)(matchingLeft, matchingRight) >= 2 * sampled;
+    }
+
+    bool hasBallOrPocketContact(const PhysicsResult& prediction)
+    {
+        return std::any_of(prediction.cuePath.begin(), prediction.cuePath.end(),
+            [](const TrajectorySegment& leg)
+            {
+                return leg.endType == CollisionType::Ball || leg.endType == CollisionType::Pocket;
+            });
     }
 
     bool sameVisibleRoute(
@@ -105,16 +202,18 @@ namespace
                 return false;
         }
 
-        const auto a = TrajectoryPrecision::visibleCuePath(current.cuePath, table);
-        const auto b = TrajectoryPrecision::visibleCuePath(stabilized.cuePath, table);
-        if (a.fullLegs != b.fullLegs || a.partialLeg.has_value() != b.partialLeg.has_value())
+        const auto currentCount =
+            TrajectoryValidator::drawablePrefix(current.cuePath, table, table.ballRadius);
+        const auto stabilizedCount =
+            TrajectoryValidator::drawablePrefix(stabilized.cuePath, table, table.ballRadius);
+        if (currentCount != stabilizedCount)
             return false;
-        for (std::size_t i = 0; i < a.fullLegs; ++i)
+        for (std::size_t i = 0; i < currentCount; ++i)
         {
             if (cv::norm(current.cuePath[i].end - stabilized.cuePath[i].end) > tolerance)
                 return false;
         }
-        return !a.partialLeg || cv::norm(a.partialLeg->end - b.partialLeg->end) <= tolerance;
+        return true;
     }
 
     cv::Rect strokeBounds(const TrajectorySegment& leg, float edge, const cv::Rect& clip)
@@ -210,7 +309,10 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     }
 
     TrajectoryPrecision::refineCueCenter(frame, *cue);
-    const auto prediction = predictCue(stats.tableRect, table, balls, *cue, aim,
+    const auto refinedCue = *cue;
+    std::erase_if(balls, [&](const DetectedBall& ball)
+        { return isRailGuideRing(frame, table.bounds, aim, ball); });
+    const auto prediction = predictCue(stats.tableRect, table, balls, refinedCue, aim,
         readShotPower(frame, table.powerReferenceBounds), captured);
     stats.predictionValid = drawCuePath(frame, stats.tableRect, table, prediction);
     return stats;
@@ -225,10 +327,10 @@ PhysicsResult TrajectoryPipeline::predictCue(
     std::optional<float> power,
     Clock::time_point captured)
 {
-    auto current = physicsEngine_.predict(table, balls, aim, power, PredictionScope::CueCushions);
+    auto current = physicsEngine_.predict(table, balls, aim, power, PredictionScope::CueBall);
     const auto prior = previous_;
     previous_.reset();
-    if (!current.valid || hasTerminalContact(current))
+    if (!current.valid || hasBallOrPocketContact(current))
         return current;
 
     previous_ = Sample{tableRect, cue.center, aim.direction, power, captured};
@@ -251,8 +353,8 @@ PhysicsResult TrajectoryPipeline::predictCue(
     DetectedAim stabilizedAim = aim;
     stabilizedAim.direction = aim.direction + prior->direction;
     auto stabilized = physicsEngine_.predict(
-        table, balls, stabilizedAim, power, PredictionScope::CueCushions);
-    if (stabilized.valid && !hasTerminalContact(stabilized) &&
+        table, balls, stabilizedAim, power, PredictionScope::CueBall);
+    if (stabilized.valid && !hasBallOrPocketContact(stabilized) &&
         sameVisibleRoute(current, stabilized, table, tolerance))
         return stabilized;
     return current;
@@ -267,16 +369,15 @@ bool TrajectoryPipeline::drawCuePath(
     if (!prediction.valid)
         return false;
 
-    const auto visible = TrajectoryPrecision::visibleCuePath(prediction.cuePath, table);
-    const auto legs = std::span(prediction.cuePath).first(visible.fullLegs);
+    const auto drawable =
+        TrajectoryValidator::drawablePrefix(prediction.cuePath, table, table.ballRadius);
+    const auto legs = std::span(prediction.cuePath).first(drawable);
     const float width = std::clamp(tableShortSide(tableRect) / 230.0f, 1.25f, 4.5f);
     const float radius = 0.5f * width;
     const cv::Rect frameBounds(0, 0, frame.cols, frame.rows);
     cv::Rect clip;
     for (const auto& leg : legs)
         clip |= strokeBounds(leg, radius + 0.5f, frameBounds);
-    if (visible.partialLeg)
-        clip |= strokeBounds(*visible.partialLeg, radius + 0.5f, frameBounds);
     if (clip.empty())
         return false;
 
@@ -285,8 +386,6 @@ bool TrajectoryPipeline::drawCuePath(
     const auto opacity = [](std::size_t i) { return i == 0 ? 220 : (i == 1 ? 152 : 124); };
     for (std::size_t i = 0; i < legs.size(); ++i)
         rasterizeStroke(opacityMask_, clip, legs[i], radius, opacity(i));
-    if (visible.partialLeg)
-        rasterizeStroke(opacityMask_, clip, *visible.partialLeg, radius, opacity(legs.size()));
 
     constexpr int whiteBgr[] = {240, 246, 248};
     for (int y = 0; y < clip.height; ++y)

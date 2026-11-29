@@ -218,6 +218,36 @@ namespace
 
         return best;
     }
+
+    PhysicsCollision findTableExit(
+        const cv::Rect2f& bounds, const cv::Point2f& origin, const cv::Point2f& direction)
+    {
+        const float right = bounds.x + bounds.width;
+        const float bottom = bounds.y + bounds.height;
+        if (origin.x < bounds.x || origin.x > right ||
+            origin.y < bounds.y || origin.y > bottom)
+            return {};
+
+        const auto distanceAlongAxis = [](float position, float delta, float lower, float upper)
+        {
+            if (delta > EPS)
+                return (upper - position) / delta;
+            if (delta < -EPS)
+                return (lower - position) / delta;
+            return std::numeric_limits<float>::infinity();
+        };
+        const float distance = (std::min)(
+            distanceAlongAxis(origin.x, direction.x, bounds.x, right),
+            distanceAlongAxis(origin.y, direction.y, bounds.y, bottom));
+        if (!std::isfinite(distance) || distance <= EPS)
+            return {};
+
+        PhysicsCollision end;
+        end.position = origin + direction * distance;
+        end.distance = distance;
+        end.valid = true;
+        return end;
+    }
 }
 
 PhysicsResult PhysicsEngine::predict(
@@ -295,6 +325,13 @@ PhysicsResult PhysicsEngine::predict(
                     ignoreA,
                     ignoreB
                 );
+                if (!hit.valid && scope == PredictionScope::CueBall)
+                {
+                    // The ray can leave through the space between a cushion
+                    // gap and a pocket's capture circle. Show the approach to
+                    // the mouth without treating the exit as a rebound.
+                    hit = findTableExit(table.bounds, origin, dir);
+                }
 
                 if (remainingTravelY)
                 {
@@ -315,7 +352,7 @@ PhysicsResult PhysicsEngine::predict(
                 if (!hit.valid)
                     return {};
 
-                if (bounce == 0 && firstHit != nullptr)
+                if (bounce == 0 && firstHit != nullptr && hit.type != CollisionType::None)
                     *firstHit = hit;
 
                 if (cv::norm(hit.position - segmentStart) > EPS)
@@ -343,6 +380,11 @@ PhysicsResult PhysicsEngine::predict(
                     remainingTravelY = ReboundCalibration::remainingVerticalTravel(
                         segmentStart, dir, hit.normal, powerReferenceBounds, shotPower);
                 }
+
+                // A cue-only continuation skips the struck ball at the point of
+                // separation. Later rebounds can bring the cue ball back to it.
+                if (scope == PredictionScope::CueBall)
+                    ignoreB = -1;
 
                 dir = ReboundCalibration::adjustDirection(
                     reflect(dir, hit.normal), hit.normal, bounce,
@@ -377,12 +419,10 @@ PhysicsResult PhysicsEngine::predict(
         &incomingDirection
     );
 
-    if (!result.firstCollision.valid)
-        return result;
-
-    if (scope == PredictionScope::CueCushions)
+    if (!result.firstCollision.valid || scope == PredictionScope::CueCushions)
     {
-        result.valid = !result.cuePath.empty();
+        result.valid = !result.cuePath.empty() &&
+            (result.firstCollision.valid || scope == PredictionScope::CueBall);
         return result;
     }
 
@@ -410,17 +450,20 @@ PhysicsResult PhysicsEngine::predict(
 
         if (transfer > EPS)
         {
-            int objectCushionContacts = 0;
-            tracePath(
-                target.center,
-                objectDirection,
-                target.radius,
-                targetIndex,
-                cueIndex,
-                result.objectPath,
-                nullptr,
-                objectCushionContacts
-            );
+            if (scope == PredictionScope::Full)
+            {
+                int objectCushionContacts = 0;
+                tracePath(
+                    target.center,
+                    objectDirection,
+                    target.radius,
+                    targetIndex,
+                    cueIndex,
+                    result.objectPath,
+                    nullptr,
+                    objectCushionContacts
+                );
+            }
 
             cv::Point2f remaining =
                 incomingDirection -
