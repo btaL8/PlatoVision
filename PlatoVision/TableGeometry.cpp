@@ -1,4 +1,5 @@
 #include "TableGeometry.h"
+#include "ReboundCalibration.h"
 #include <algorithm>
 #include <cmath>
 #include <array>
@@ -16,8 +17,6 @@ TableModel TableGeometry::build(
         ballRadius <= 0.0f)
         return model;
 
-    float x = static_cast<float>(tableRect.x);
-    float y = static_cast<float>(tableRect.y);
     float w = static_cast<float>(tableRect.width);
     float h = static_cast<float>(tableRect.height);
 
@@ -25,52 +24,9 @@ TableModel TableGeometry::build(
         h <= 2 * ballRadius)
         return model;
 
-    // Reference calibration geometry
-    constexpr float REF_X = 191.0f;
-    constexpr float REF_Y = 638.0f;
-    constexpr float REF_W = 697.0f;
-    constexpr float REF_H = 1360.0f;
-
-    constexpr float REF_LEFT = 226.5f;
-    constexpr float REF_RIGHT = 849.0f;
-    constexpr float REF_TOP = 675.5f;
-    constexpr float REF_BOTTOM = 1959.5f;
-
-    const float scaleX = w / REF_W;
-    const float scaleY = h / REF_H;
-
-    const float calibratedLeft =
-        x + (REF_LEFT - REF_X) * scaleX;
-
-    const float calibratedRight =
-        x + (REF_RIGHT - REF_X) * scaleX;
-
-    const float calibratedTop =
-        y + (REF_TOP - REF_Y) * scaleY;
-
-    const float calibratedBottom =
-        y + (REF_BOTTOM - REF_Y) * scaleY;
-
-    model.powerReferenceBounds = cv::Rect2f(
-        calibratedLeft,
-        calibratedTop,
-        calibratedRight - calibratedLeft,
-        calibratedBottom - calibratedTop
-    );
-        
-
-    model.bounds = model.powerReferenceBounds;
-    constexpr float referenceAspectRatio = REF_H / REF_W;
-    if (std::abs(h / w - referenceAspectRatio) <= 0.05f * referenceAspectRatio)
-    {
-        // Cue-ball center contact planes fitted in the portrait recording geometry.
-        const float measuredLeft = x + 0.03363165f * w;
-        const float measuredRight = x + 0.95295542f * w;
-        const float measuredTop = y + 0.01471454f * h;
-        model.bounds = cv::Rect2f(
-            measuredLeft, measuredTop,
-            measuredRight - measuredLeft, calibratedBottom - measuredTop);
-    }
+    const auto bounds = ReboundCalibration::contactBounds(tableRect);
+    model.bounds = bounds.measured;
+    model.powerReferenceBounds = bounds.reference;
 
     model.ballRadius = ballRadius;
     model.pockets = pockets;
@@ -161,3 +117,4 @@ TableModel TableGeometry::build(
 
     return model;
 }
+
