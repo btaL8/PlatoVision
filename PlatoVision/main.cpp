@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <iostream>
 #include <chrono>
+#include <cmath>
 #include <memory>
 #include <cerrno>
 #include <atomic>
@@ -13,9 +14,11 @@
 #include <mutex>
 #include <condition_variable>
 #include <cstdint>
+#include <cstring>
 #include <optional>
 #include <utility>
 #include <string_view>
+#include <vector>
 
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Graphics.Capture.h>
@@ -33,6 +36,7 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/error.h>
+#include <libavutil/intreadwrite.h>
 #include <libswscale/swscale.h>
 }
 #pragma comment(lib, "d3d11.lib")
@@ -306,8 +310,75 @@ static int runLivePreview()
 }
 
 
-// Diagnostic stage: independent capture, analysis and UI.
-static int runThreadedLivePreview()
+static int readScrcpyBytes(AVIOContext* input, std::uint8_t* buffer, int size)
+{
+    for (int offset = 0; offset < size;)
+    {
+        const int count = avio_read(input, buffer + offset, size - offset);
+        if (count <= 0)
+            return offset == 0 ? (count == 0 ? AVERROR_EOF : count) : AVERROR_INVALIDDATA;
+        offset += count;
+    }
+    return 0;
+}
+
+static int readTimedScrcpyPacket(AVIOContext* input, AVPacket* packet,
+    std::vector<std::uint8_t>& configuration)
+{
+    constexpr std::uint64_t configFlag = std::uint64_t{1} << 63;
+    constexpr std::uint64_t keyFlag = std::uint64_t{1} << 62;
+    constexpr int maxPayload = 32 * 1024 * 1024;
+    constexpr std::size_t maxConfiguration = 64 * 1024;
+
+    for (;;)
+    {
+        std::uint8_t header[12];
+        int ret = readScrcpyBytes(input, header, sizeof(header));
+        if (ret < 0)
+            return ret;
+        const auto taggedTime = AV_RB64(header);
+        const auto size = AV_RB32(header + 8);
+        if (size == 0 || size > maxPayload)
+            return AVERROR_INVALIDDATA;
+
+        if (taggedTime & configFlag)
+        {
+            const auto offset = configuration.size();
+            if (offset + size > maxConfiguration)
+                return AVERROR_INVALIDDATA;
+            configuration.resize(offset + size);
+            ret = readScrcpyBytes(input, configuration.data() + offset, size);
+            if (ret < 0)
+                return ret;
+            continue;
+        }
+
+        // MediaCodec sends SPS/PPS independently. FFmpeg receives an entire
+        // access unit with its capture PTS and any pending configuration.
+        const int prefix = static_cast<int>(configuration.size());
+        ret = av_new_packet(packet, prefix + static_cast<int>(size));
+        if (ret < 0)
+            return ret;
+        if (prefix != 0)
+        {
+            std::memcpy(packet->data, configuration.data(), prefix);
+            configuration.clear();
+        }
+        ret = readScrcpyBytes(input, packet->data + prefix, size);
+        if (ret < 0)
+        {
+            av_packet_unref(packet);
+            return ret == AVERROR_EOF ? AVERROR_INVALIDDATA : ret;
+        }
+        packet->pts = static_cast<std::int64_t>(taggedTime & ~(configFlag | keyFlag));
+        if (taggedTime & keyFlag)
+            packet->flags |= AV_PKT_FLAG_KEY;
+        return 0;
+    }
+}
+
+// Independent capture, analysis and UI.
+static int runThreadedLivePreview(bool timedScrcpy)
 {
     using Clock = std::chrono::steady_clock;
     constexpr const char* liveWindow = "PlatoVision Live H264";
@@ -319,6 +390,7 @@ static int runThreadedLivePreview()
         cv::Mat image;
         std::uint64_t sequence = 0;
         Clock::time_point received{};
+        std::optional<std::chrono::microseconds> mediaTime;
     };
 
     std::mutex mutex;
@@ -326,8 +398,10 @@ static int runThreadedLivePreview()
     Snapshot latest;
     Snapshot annotated;
     LiveAnalysisStats latestStats;
+    std::optional<ObservedCushionContact> latestContact;
     double lastAnalysisMs = 0.0;
     std::atomic<std::uint64_t> decodedCount{ 0 };
+    std::atomic<std::uint64_t> repeatedCount{ 0 };
     std::atomic<std::uint64_t> analyzedCount{ 0 };
     std::atomic<bool> captureDone{ false };
     std::atomic<bool> captureFailed{ false };
@@ -351,51 +425,49 @@ static int runThreadedLivePreview()
                 return 1;
             }
 
-            AVFormatContext* rawFormat = avformat_alloc_context();
-            if (!rawFormat)
-                return 1;
-
             // Interrupt a blocking FFmpeg read when the UI requests shutdown.
-            rawFormat->interrupt_callback.callback = [](void* opaque) -> int
+            AVIOInterruptCB interrupt{};
+            interrupt.callback = [](void* opaque) -> int
                 {
                     return static_cast<std::stop_token*>(opaque)->stop_requested() ? 1 : 0;
                 };
-            rawFormat->interrupt_callback.opaque = &stop;
+            interrupt.opaque = &stop;
 
             std::cout << "FFmpeg Version: " << av_version_info()
-                << "\nConnecting to live H264 stream (threaded)...\n"
+                << "\nConnecting to live H264 stream ("
+                << (timedScrcpy ? "scrcpy capture PTS" : "raw, host timing only") << ")...\n"
                 << std::flush;
 
-            // No fixed read timeout: scrcpy may stop sending new frames when
-            // the screen is static. The interrupt callback handles UI shutdown.
-            int ret = avformat_open_input(&rawFormat, url, input, nullptr);
+            auto closeInput = [](AVIOContext* p) { avio_closep(&p); };
+            auto closeFormat = [](AVFormatContext* p) { avformat_close_input(&p); };
+            auto closeCodec = [](AVCodecContext* p) { avcodec_free_context(&p); };
+            auto freePacket = [](AVPacket* p) { av_packet_free(&p); };
+            auto freeFrame = [](AVFrame* p) { av_frame_free(&p); };
+            std::unique_ptr<AVIOContext, decltype(closeInput)> wire(nullptr, closeInput);
+            std::unique_ptr<AVFormatContext, decltype(closeFormat)> format(nullptr, closeFormat);
+
+            // No fixed read timeout: a static screen may produce no packets.
+            int ret = 0;
+            if (timedScrcpy)
+            {
+                AVIOContext* connection = nullptr;
+                ret = avio_open2(&connection, url, AVIO_FLAG_READ, &interrupt, nullptr);
+                wire.reset(connection);
+            }
+            else
+            {
+                AVFormatContext* rawFormat = avformat_alloc_context();
+                if (!rawFormat)
+                    return 1;
+                rawFormat->interrupt_callback = interrupt;
+                ret = avformat_open_input(&rawFormat, url, input, nullptr);
+                format.reset(rawFormat);
+            }
             if (ret < 0)
             {
                 if (!stop.stop_requested())
                     printError("Open stream failed", ret);
                 return stop.stop_requested() ? 0 : 1;
-            }
-
-            auto closeFormat = [](AVFormatContext* p) { avformat_close_input(&p); };
-            auto closeCodec = [](AVCodecContext* p) { avcodec_free_context(&p); };
-            auto freePacket = [](AVPacket* p) { av_packet_free(&p); };
-            auto freeFrame = [](AVFrame* p) { av_frame_free(&p); };
-            std::unique_ptr<AVFormatContext, decltype(closeFormat)> format(rawFormat, closeFormat);
-
-            ret = avformat_find_stream_info(format.get(), nullptr);
-            if (ret < 0)
-            {
-                if (!stop.stop_requested())
-                    printError("Stream info failed", ret);
-                return stop.stop_requested() ? 0 : 1;
-            }
-
-            int index = av_find_best_stream(format.get(), AVMEDIA_TYPE_VIDEO,
-                -1, -1, nullptr, 0);
-            if (index < 0)
-            {
-                printError("Video stream not found", index);
-                return 1;
             }
 
             std::unique_ptr<AVCodecContext, decltype(closeCodec)> ctx(
@@ -409,11 +481,30 @@ static int runThreadedLivePreview()
             if (!ctx || !packet || !frame)
                 return 1;
 
-            ret = avcodec_parameters_to_context(ctx.get(), format->streams[index]->codecpar);
-            if (ret < 0)
+            int index = -1;
+            if (timedScrcpy)
+                ctx->pkt_timebase = {1, 1'000'000};
+            else
             {
-                printError("Codec parameters failed", ret);
-                return 1;
+                ret = avformat_find_stream_info(format.get(), nullptr);
+                if (ret < 0)
+                {
+                    if (!stop.stop_requested())
+                        printError("Stream info failed", ret);
+                    return stop.stop_requested() ? 0 : 1;
+                }
+                index = av_find_best_stream(format.get(), AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
+                if (index < 0)
+                {
+                    printError("Video stream not found", index);
+                    return 1;
+                }
+                ret = avcodec_parameters_to_context(ctx.get(), format->streams[index]->codecpar);
+                if (ret < 0)
+                {
+                    printError("Codec parameters failed", ret);
+                    return 1;
+                }
             }
 
             // Keep the existing software decode path for this isolation test.
@@ -425,6 +516,10 @@ static int runThreadedLivePreview()
             }
 
             cv::Size lastSize;
+            cv::Mat lastPublished;
+            std::optional<std::int64_t> mediaEpoch;
+            std::optional<std::chrono::microseconds> lastMediaTime;
+            std::vector<std::uint8_t> configuration;
             auto drain = [&]() -> int
                 {
                     while (!stop.stop_requested())
@@ -432,6 +527,25 @@ static int runThreadedLivePreview()
                         int r = avcodec_receive_frame(ctx.get(), frame.get());
                         if (r < 0)
                             return r;
+                        const auto received = Clock::now();
+                        std::optional<std::chrono::microseconds> mediaTime;
+                        if (timedScrcpy && frame->pts != AV_NOPTS_VALUE && frame->pts >= 0)
+                        {
+                            if (!mediaEpoch)
+                                mediaEpoch = frame->pts;
+                            const auto elapsed = std::chrono::microseconds(frame->pts - *mediaEpoch);
+                            if (elapsed.count() < 0)
+                            {
+                                av_frame_unref(frame.get());
+                                ++decodedCount;
+                                ++repeatedCount;
+                                continue;
+                            }
+                            if (elapsed > std::chrono::duration_cast<std::chrono::microseconds>(
+                                Clock::duration::max()))
+                                return AVERROR_INVALIDDATA;
+                            mediaTime = elapsed;
+                        }
 
                         const int width = frame->width;
                         const int height = frame->height;
@@ -456,6 +570,24 @@ static int runThreadedLivePreview()
                         av_frame_unref(frame.get());
                         if (rows != height)
                             return AVERROR_INVALIDDATA;
+                        ++decodedCount;
+
+                        if (mediaTime && lastMediaTime && *mediaTime <= *lastMediaTime)
+                        {
+                            ++repeatedCount;
+                            continue;
+                        }
+                        if (mediaTime)
+                            lastMediaTime = mediaTime;
+                        // Exact decoded repeats are display duplicates, even
+                        // when the encoder assigns them different timestamps.
+                        if (!lastPublished.empty() && bgr.size() == lastPublished.size() &&
+                            std::memcmp(bgr.data, lastPublished.data, bgr.total() * bgr.elemSize()) == 0)
+                        {
+                            ++repeatedCount;
+                            continue;
+                        }
+                        lastPublished = bgr;
 
                         if (bgr.size() != lastSize)
                         {
@@ -467,9 +599,9 @@ static int runThreadedLivePreview()
                         {
                             std::lock_guard<std::mutex> lock(mutex);
                             latest.image = std::move(bgr);
-                            latest.received = Clock::now();
+                            latest.received = received;
+                            latest.mediaTime = mediaTime;
                             ++latest.sequence;
-                            ++decodedCount;
                         }
                         frameReady.notify_one();
                     }
@@ -478,7 +610,8 @@ static int runThreadedLivePreview()
 
             while (!stop.stop_requested())
             {
-                ret = av_read_frame(format.get(), packet.get());
+                ret = timedScrcpy ? readTimedScrcpyPacket(wire.get(), packet.get(), configuration)
+                    : av_read_frame(format.get(), packet.get());
                 if (ret == AVERROR(EAGAIN))
                 {
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -507,7 +640,7 @@ static int runThreadedLivePreview()
                     return 1;
                 }
 
-                if (packet->stream_index != index)
+                if (!timedScrcpy && packet->stream_index != index)
                 {
                     av_packet_unref(packet.get());
                     continue;
@@ -605,7 +738,7 @@ static int runThreadedLivePreview()
                         // Analyze a private copy, never the live preview image.
                         const auto start = Clock::now();
                         cv::Mat output = source.image.clone();
-                        auto stats = trajectoryPipeline.process(output, source.received);
+                        auto stats = trajectoryPipeline.process(output, source.received, source.mediaTime);
                         double ms = std::chrono::duration<double, std::milli>(
                             Clock::now() - start).count();
 
@@ -614,7 +747,10 @@ static int runThreadedLivePreview()
                             annotated.image = std::move(output);
                             annotated.sequence = source.sequence;
                             annotated.received = source.received;
+                            annotated.mediaTime = source.mediaTime;
                             latestStats = stats;
+                            if (stats.motion.contact)
+                                latestContact = stats.motion.contact;
                             lastAnalysisMs = ms;
                             ++analyzedCount;
                         }
@@ -634,6 +770,8 @@ static int runThreadedLivePreview()
 
         // Only the main thread calls OpenCV HighGUI functions.
         std::uint64_t shownLive = 0, shownAnalysis = 0;
+        bool showingUnannotated = false;
+        std::optional<double> shownContact;
         std::uint64_t displayCount = 0;
         std::uint64_t lastDecoded = 0, lastAnalyzed = 0, lastDisplayed = 0;
         auto fpsStart = Clock::now();
@@ -642,12 +780,14 @@ static int runThreadedLivePreview()
         {
             Snapshot live, result;
             LiveAnalysisStats stats;
+            std::optional<ObservedCushionContact> contact;
             double analysisMs = 0.0;
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 live = latest;
                 result = annotated;
                 stats = latestStats;
+                contact = latestContact;
                 analysisMs = lastAnalysisMs;
             }
 
@@ -657,10 +797,34 @@ static int runThreadedLivePreview()
                 shownLive = live.sequence;
                 ++displayCount;
             }
-            if (result.sequence != shownAnalysis && !result.image.empty())
+            // A slow analysis result belongs only to its own image. Once it
+            // falls behind, show the newest real frame until analysis catches up.
+            const bool current = !result.image.empty() && live.sequence - result.sequence <= 2 &&
+                live.received - result.received <= std::chrono::milliseconds(50) &&
+                (!(live.mediaTime && result.mediaTime) ||
+                    *live.mediaTime - *result.mediaTime <= std::chrono::milliseconds(50));
+            const bool unannotated = !current;
+            const auto& shown = current ? result : live;
+            if (!shown.image.empty() &&
+                (shown.sequence != shownAnalysis || showingUnannotated != unannotated))
             {
-                cv::imshow(analysisWindow, result.image);
-                shownAnalysis = result.sequence;
+                cv::imshow(analysisWindow, shown.image);
+                shownAnalysis = shown.sequence;
+                showingUnannotated = unannotated;
+            }
+
+            if (contact && (!shownContact || *shownContact != contact->timestamp))
+            {
+                const auto& sample = contact->sample;
+                const auto heading = [](const cv::Point2f& velocity)
+                    { return std::atan2(velocity.y, velocity.x) * 180.0 / CV_PI; };
+                std::cout << "Observed cushion at capture t=" << contact->timestamp
+                    << " s | center: " << sample.impactPosition.x << ", " << sample.impactPosition.y
+                    << " px | in: " << cv::norm(sample.incomingVelocity)
+                    << " px/s @ " << heading(sample.incomingVelocity)
+                    << " deg | out: " << cv::norm(sample.outgoingVelocity)
+                    << " px/s @ " << heading(sample.outgoingVelocity) << " deg\n";
+                shownContact = contact->timestamp;
             }
 
             auto now = Clock::now();
@@ -673,6 +837,7 @@ static int runThreadedLivePreview()
                     << " | Display FPS: " << (displayCount - lastDisplayed) / elapsed
                     << " | Analysis FPS: " << (analyzed - lastAnalyzed) / elapsed
                     << " | Total decoded: " << decoded
+                    << " | Repeated: " << repeatedCount.load()
                     << " | Total analyzed: " << analyzed << '\n';
 
                 if (result.sequence != 0)
@@ -688,7 +853,10 @@ static int runThreadedLivePreview()
                         << " | Cue: " << stats.cueFound
                         << " | Aim: " << stats.aimValid
                         << " | Geometry: " << stats.geometryValid
-                        << " | Prediction: " << stats.predictionValid << '\n';
+                        << " | Prediction: " << (current && stats.predictionValid);
+                    if (current && stats.motion.velocity)
+                        std::cout << " | Cue speed: " << cv::norm(*stats.motion.velocity) << " px/s";
+                    std::cout << '\n';
                 }
                 std::cout << std::flush;
                 lastDecoded = decoded;
@@ -747,7 +915,7 @@ int main(int argc, char* argv[])
 
     constexpr bool livePreviewTest = true;
     if (livePreviewTest)
-        return runThreadedLivePreview();
+        return runThreadedLivePreview(argc == 2 && std::string_view(argv[1]) == "--scrcpy-timed");
 
     std::cout << "FFmpeg Version: "
         << av_version_info() << std::endl;

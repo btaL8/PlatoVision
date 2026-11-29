@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PhysicsEngine.h"
+#include "MotionTracker.h"
 
 #include <chrono>
 #include <cstddef>
@@ -17,6 +18,7 @@ struct LiveAnalysisStats
     float aimConfidence = 0.0f;
     bool geometryValid = false;
     bool predictionValid = false;
+    TimedCueMotion motion;
 };
 
 class TrajectoryPipeline
@@ -24,7 +26,8 @@ class TrajectoryPipeline
 public:
     using Clock = std::chrono::steady_clock;
 
-    LiveAnalysisStats process(cv::Mat& frame, Clock::time_point captured = Clock::now());
+    LiveAnalysisStats process(cv::Mat& frame, Clock::time_point captured = Clock::now(),
+        std::optional<std::chrono::microseconds> mediaTime = std::nullopt);
 
 private:
     struct Sample
@@ -63,6 +66,8 @@ private:
     TableGeometry tableGeometry_;
     AimDetector aimDetector_;
     PhysicsEngine physicsEngine_;
+    MotionTracker motionTracker_;
+    cv::Rect motionTable_;
     std::optional<Sample> previous_;
     cv::Mat opacityMask_;
 };
