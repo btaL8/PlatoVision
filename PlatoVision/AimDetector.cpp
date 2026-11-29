@@ -2,6 +2,54 @@
 #include <algorithm>
 #include <cmath>
 
+namespace
+{
+    bool looksLikeCueShaft(
+        const cv::Mat& bgr,
+        const cv::Point2f& start,
+        const cv::Point2f& direction,
+        float length,
+        float ballRadius)
+    {
+        // The shaft's pale edge can pass the HSV guide mask just before impact.
+        // Check the surrounding pixels for continuous wood color along the line.
+        const cv::Point2f across(-direction.y, direction.x);
+        const float step = (std::max)(1.0f, 0.25f * ballRadius);
+        const float sampleLength = (std::min)(length + 2.0f * ballRadius, 12.0f * ballRadius);
+        float warmRun = 0.0f;
+
+        for (float distance = 0.0f; distance < sampleLength; distance += step)
+        {
+            const cv::Point2f center = start + direction * distance;
+            bool warm = false;
+            for (int side = -1; side <= 1; ++side)
+            {
+                const cv::Point2f point = center + across * (0.5f * step * side);
+                const int x = cvRound(point.x);
+                const int y = cvRound(point.y);
+                if (x < 0 || x >= bgr.cols || y < 0 || y >= bgr.rows)
+                    continue;
+
+                const auto& color = bgr.ptr<cv::Vec3b>(y)[x];
+                const int red = color[2];
+                if (red >= 130 && red - color[1] >= 8 && red - color[0] >= 18)
+                {
+                    warm = true;
+                    break;
+                }
+            }
+
+            warmRun = warm ? warmRun + step : 0.0f;
+            // Require a span longer than a ball, so a colored ball near the
+            // end of a guide cannot be mistaken for a shaft on its own.
+            if (warmRun >= 2.5f * ballRadius)
+                return true;
+        }
+
+        return false;
+    }
+}
+
 DetectedAim AimDetector::detect(
     const cv::Mat& frame,
     const cv::Rect& tableRect,
@@ -145,7 +193,8 @@ DetectedAim AimDetector::detect(
             proximity * 0.25f +
             lengthScore * 0.25f;
 
-        if (score > bestScore && score > 0.55f)
+        if (score > bestScore && score > 0.55f &&
+            !looksLikeCueShaft(bgr, a - roiOffset, direction, length, ballRadius))
         {
             bestScore = score;
 
