@@ -1,4 +1,5 @@
 #include "PhysicsEngine.h"
+#include "ReboundCalibration.h"
 
 #include <algorithm>
 #include <cmath>
@@ -7,15 +8,6 @@
 namespace
 {
     constexpr float EPS = 0.001f;
-    constexpr float RADIANS_TO_DEGREES = 57.2957795f;
-
-    float calibrationWeight(float angle, float minAngle, float maxAngle)
-    {
-        constexpr float fadeDegrees = 2.0f;
-        return std::clamp(
-            std::min(angle - minAngle, maxAngle - angle) / fadeDegrees,
-            0.0f, 1.0f);
-    }
 
     float cross(
         const cv::Point2f& a,
@@ -287,8 +279,7 @@ PhysicsResult PhysicsEngine::predict(
                 return {};
 
             cv::Point2f segmentStart = origin;
-            float firstCalibratedNormalY = 0.0f;
-            bool firstHitLeftCushion = false;
+            ReboundCalibration::ReboundState reboundState;
             std::optional<float> remainingTravelY;
 
             for (int bounce = 0; cushionContacts < MAX_CUSHION_CONTACTS; ++bounce)
@@ -343,176 +334,19 @@ PhysicsResult PhysicsEngine::predict(
                 if (++cushionContacts == MAX_CUSHION_CONTACTS)
                     return hit;
 
-                // Estimate remaining vertical travel after a direct horizontal-cushion rebound.
-                if (bounce == 0 && firstHit != nullptr &&
-                    hit.normal.x == 0.0f && std::abs(hit.normal.y) == 1.0f &&
-                    shotPower && *shotPower >= 0.40f && *shotPower <= 1.0f &&
-                    std::abs(dir.x) <= 0.18f * std::abs(dir.y) &&
-                    std::abs(segmentStart.y - (powerReferenceBounds.y + 0.5f * powerReferenceBounds.height))
-                    <= 0.05f * powerReferenceBounds.height)
+                if (bounce == 0 && firstHit != nullptr)
                 {
-                    constexpr float referenceRailSpan = 607.0f;
-                    // Fade out the low-power correction by the middle of the measured range.
-                    const float lowPowerCorrection =
-                        20.0f * std::clamp((0.50f - *shotPower) / 0.10f, 0.0f, 1.0f);
-                    const float referenceTravel =
-                        1611.12f * *shotPower - 501.12f + lowPowerCorrection;
-                    remainingTravelY = referenceTravel * powerReferenceBounds.height / referenceRailSpan;
+                    remainingTravelY = ReboundCalibration::remainingVerticalTravel(
+                        segmentStart, dir, hit.normal, powerReferenceBounds, shotPower);
                 }
 
-                dir = reflect(dir, hit.normal);
+                dir = ReboundCalibration::adjustDirection(
+                    reflect(dir, hit.normal), hit.normal, bounce,
+                    firstHit != nullptr ? &firstHit->normal : nullptr,
+                    shotPower, reboundState);
 
-                // Calibrate direct rebounds between the horizontal cushions.
-                constexpr float firstBounceSlopeScale = 0.68f;
-                constexpr float secondBounceSlopeScale = 0.38f;
-                constexpr float maxUpperSlope = 0.176327f; // tan(10 degrees)
-                constexpr float maxLowerSlope = 0.305731f; // tan(17 degrees)
-                constexpr float maxSecondSlope = 0.122785f; // tan(7 degrees)
-                const bool horizontalCushion =
-                    hit.normal.x == 0.0f && std::abs(hit.normal.y) == 1.0f;
-                const float maxFirstSlope =
-                    hit.normal.y == 1.0f ? maxUpperSlope : maxLowerSlope;
-                if (firstHit != nullptr && horizontalCushion)
-                {
-                    if (bounce == 0 &&
-                        std::abs(dir.x) <= maxFirstSlope * std::abs(dir.y))
-                    {
-                        dir = normalize({ dir.x * firstBounceSlopeScale, dir.y });
-                        firstCalibratedNormalY = hit.normal.y;
-                    }
-                    else if (bounce == 0 && hit.normal.y == 1.0f)
-                    {
-                        // Extend the first upper-cushion correction through the measured range.
-                        // Fade back to the standard reflection near the upper boundary.
-                        constexpr float measuredUpperLimitDegrees = 18.9f;
-                        constexpr float fadeDegrees = 2.0f;
-                        const float angle = std::atan2(std::abs(dir.x), std::abs(dir.y))
-                            * RADIANS_TO_DEGREES;
-                        const float weight = std::clamp(
-                            (measuredUpperLimitDegrees - angle) / fadeDegrees, 0.0f, 1.0f);
-                        if (weight > 0.0f)
-                        {
-                            const float slopeScale = 1.0f + weight * (firstBounceSlopeScale - 1.0f);
-                            dir = normalize({ dir.x * slopeScale, dir.y });
-                        }
-                    }
-                    else if (bounce == 1 &&
-                        hit.normal.y == -firstCalibratedNormalY &&
-                        std::abs(dir.x) <= maxSecondSlope * std::abs(dir.y))
-                    {
-                        dir = normalize({ dir.x * secondBounceSlopeScale, dir.y });
-                    }
-                }
-
-                if (!horizontalCushion)
-                {
-                    if (bounce == 0 && firstHit != nullptr &&
-                        hit.normal.y == 0.0f && std::abs(hit.normal.x) == 1.0f &&
-                        std::abs(dir.x) > EPS)
-                    {
-                        const float angle = std::atan2(std::abs(dir.y), std::abs(dir.x))
-                            * RADIANS_TO_DEGREES;
-                        const bool leftCushion = hit.normal.x == 1.0f;
-                        float slopeScale = 1.0f;
-
-                        // Fit the left-cushion trials recorded near maximum power.
-                        if (leftCushion && shotPower && *shotPower >= 0.95f &&
-                            *shotPower <= 1.0f && angle >= 16.0f && angle <= 49.0f)
-                        {
-                            slopeScale = 0.58956f + 0.0066114f * angle;
-                        }
-                        else if (std::abs(dir.y) <= 0.700208f * std::abs(dir.x)) // tan(35 degrees)
-                        {
-                            const float shallowBlend =
-                                std::clamp((angle - 11.0f) / 5.0f, 0.0f, 1.0f);
-                            slopeScale = firstBounceSlopeScale - 0.08f * shallowBlend;
-                            if (leftCushion)
-                            {
-                                const float midAngleBlend =
-                                    std::clamp((angle - 16.0f) / 4.0f, 0.0f, 1.0f);
-                                const float wideAngleBlend =
-                                    std::clamp((angle - 25.0f) / 10.0f, 0.0f, 1.0f);
-                                slopeScale += 0.07f * midAngleBlend + 0.10f * wideAngleBlend;
-                            }
-                            else
-                            {
-                                const float steepBlend =
-                                    std::clamp((angle - 16.0f) / 19.0f, 0.0f, 1.0f);
-                                slopeScale -= 0.17f * steepBlend;
-                            }
-                        }
-                        else if (leftCushion &&
-                            std::abs(dir.y) >= 0.753554f * std::abs(dir.x) && // tan(37 degrees)
-                            std::abs(dir.y) <= 1.110613f * std::abs(dir.x))  // tan(48 degrees)
-                        {
-                            slopeScale = 0.84f;
-                        }
-
-                        if (!leftCushion)
-                        {
-                            // First right-rail rebound, fitted from recorded cue-ball paths.
-                            const float weight = calibrationWeight(angle, 11.239912f, 57.711874f);
-                            if (weight > 0.0f)
-                            {
-                                const float reflectedSlope = std::abs(dir.y / dir.x);
-                                const float baselineAngle = std::atan(slopeScale * reflectedSlope)
-                                    * RADIANS_TO_DEGREES;
-                                float fittedAngle = angle
-                                    - 5.322437f * (1.0f - std::exp(-angle / 4.923553f));
-                                // Oblique right-rail shots in this interval favor a slope fit.
-                                const float obliqueWeight = calibrationWeight(angle, 15.0f, 30.0f);
-                                if (obliqueWeight > 0.0f)
-                                {
-                                    const float obliqueAngle = std::atan(0.674653f * reflectedSlope)
-                                        * RADIANS_TO_DEGREES;
-                                    fittedAngle += obliqueWeight * (obliqueAngle - fittedAngle);
-                                }
-                                const float outgoingAngle =
-                                    baselineAngle + weight * (fittedAngle - baselineAngle);
-                                slopeScale =
-                                    std::tan(outgoingAngle / RADIANS_TO_DEGREES) / reflectedSlope;
-                            }
-                        }
-
-                        if (slopeScale != 1.0f)
-                            dir = normalize({ dir.x, dir.y * slopeScale });
-                    }
-
-                    if (bounce == 0)
-                        firstHitLeftCushion = hit.normal.x == 1.0f && hit.normal.y == 0.0f;
-
-                    if (bounce == 1 && firstHit != nullptr && firstHitLeftCushion &&
-                        hit.normal.x == -1.0f && hit.normal.y == 0.0f &&
-                        shotPower && *shotPower >= 0.95f && *shotPower <= 1.0f)
-                    {
-                        const float angle = std::atan2(std::abs(dir.y), std::abs(dir.x))
-                            * RADIANS_TO_DEGREES;
-                        if (angle >= 7.0f && angle <= 27.0f)
-                        {
-                            const float slopeScale =
-                                0.37438f + 0.025564f * std::max(angle - 16.0f, 0.0f);
-                            dir = normalize({ dir.x, dir.y * slopeScale });
-                        }
-                    }
-
-                    if (bounce == 1 && firstHit != nullptr &&
-                        firstHit->normal.x == -1.0f && firstHit->normal.y == 0.0f &&
-                        hit.normal.x == 1.0f && hit.normal.y == 0.0f)
-                    {
-                        // Second rebound from the left rail after a right-rail rebound.
-                        const float angle = std::atan2(std::abs(dir.y), std::abs(dir.x))
-                            * RADIANS_TO_DEGREES;
-                        const float weight = calibrationWeight(angle, 8.299922f, 27.989577f);
-                        if (weight > 0.0f)
-                        {
-                            constexpr float fittedSlopeScale = 0.425689f;
-                            const float slopeScale = 1.0f + weight * (fittedSlopeScale - 1.0f);
-                            dir = normalize({ dir.x, dir.y * slopeScale });
-                        }
-                    }
-
+                if (hit.normal.x != 0.0f || std::abs(hit.normal.y) != 1.0f)
                     remainingTravelY.reset();
-                }
 
                 if (cv::norm(dir) <= EPS)
                     return hit;
@@ -605,6 +439,7 @@ PhysicsResult PhysicsEngine::predict(
 
     return result;
 }
+
 
 
 
