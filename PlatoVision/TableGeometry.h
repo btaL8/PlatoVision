@@ -19,6 +19,7 @@ struct TableModel
 
     float ballRadius = 0.0f;
     bool valid = false;
+    cv::Rect2f powerReferenceBounds{};
 };
 
 class TableGeometry

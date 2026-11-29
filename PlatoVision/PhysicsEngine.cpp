@@ -265,6 +265,10 @@ PhysicsResult PhysicsEngine::predict(
     if (cv::norm(direction) <= EPS)
         return result;
 
+    const cv::Rect2f& powerReferenceBounds = table.powerReferenceBounds.height > 0.0f
+        ? table.powerReferenceBounds
+        : table.bounds;
+
     auto tracePath = [&](
         cv::Point2f origin,
         cv::Point2f dir,
@@ -344,8 +348,8 @@ PhysicsResult PhysicsEngine::predict(
                     hit.normal.x == 0.0f && std::abs(hit.normal.y) == 1.0f &&
                     shotPower && *shotPower >= 0.40f && *shotPower <= 1.0f &&
                     std::abs(dir.x) <= 0.18f * std::abs(dir.y) &&
-                    std::abs(segmentStart.y - (table.bounds.y + 0.5f * table.bounds.height))
-                    <= 0.05f * table.bounds.height)
+                    std::abs(segmentStart.y - (powerReferenceBounds.y + 0.5f * powerReferenceBounds.height))
+                    <= 0.05f * powerReferenceBounds.height)
                 {
                     constexpr float referenceRailSpan = 607.0f;
                     // Fade out the low-power correction by the middle of the measured range.
@@ -353,7 +357,7 @@ PhysicsResult PhysicsEngine::predict(
                         20.0f * std::clamp((0.50f - *shotPower) / 0.10f, 0.0f, 1.0f);
                     const float referenceTravel =
                         1611.12f * *shotPower - 501.12f + lowPowerCorrection;
-                    remainingTravelY = referenceTravel * table.bounds.height / referenceRailSpan;
+                    remainingTravelY = referenceTravel * powerReferenceBounds.height / referenceRailSpan;
                 }
 
                 dir = reflect(dir, hit.normal);
@@ -601,5 +605,6 @@ PhysicsResult PhysicsEngine::predict(
 
     return result;
 }
+
 
 

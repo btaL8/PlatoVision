@@ -258,7 +258,7 @@ static LiveAnalysisStats analyzeLiveFrame(
                 tableModel,
                 balls,
                 aim,
-                readShotPower(cleanFrame, tableModel.bounds)
+                readShotPower(cleanFrame, tableModel.powerReferenceBounds)
             );
         }
 
@@ -1479,7 +1479,7 @@ int main()
                             tableModel,
                             balls,
                             aim,
-                            readShotPower(cleanFrame, tableModel.bounds)
+                            readShotPower(cleanFrame, tableModel.powerReferenceBounds)
                         );
                     }
 
@@ -1577,3 +1577,4 @@ int main()
         return 1;
     }
 }
+

@@ -51,13 +51,26 @@ TableModel TableGeometry::build(
     const float calibratedBottom =
         y + (REF_BOTTOM - REF_Y) * scaleY;
 
-    model.bounds = cv::Rect2f(
+    model.powerReferenceBounds = cv::Rect2f(
         calibratedLeft,
         calibratedTop,
         calibratedRight - calibratedLeft,
         calibratedBottom - calibratedTop
     );
         
+
+    model.bounds = model.powerReferenceBounds;
+    constexpr float referenceAspectRatio = REF_H / REF_W;
+    if (std::abs(h / w - referenceAspectRatio) <= 0.05f * referenceAspectRatio)
+    {
+        // Cue-ball center contact planes fitted in the portrait recording geometry.
+        const float measuredLeft = x + 0.03363165f * w;
+        const float measuredRight = x + 0.95295542f * w;
+        const float measuredTop = y + 0.01471454f * h;
+        model.bounds = cv::Rect2f(
+            measuredLeft, measuredTop,
+            measuredRight - measuredLeft, calibratedBottom - measuredTop);
+    }
 
     model.ballRadius = ballRadius;
     model.pockets = pockets;
@@ -122,15 +135,25 @@ TableModel TableGeometry::build(
             }
         };
 
-    float L = model.bounds.x;
-    float T = model.bounds.y;
-    float R = L + model.bounds.width;
-    float B = T + model.bounds.height;
+    auto buildCushions = [&]()
+    {
+        model.cushions.clear();
+        const float left = model.bounds.x;
+        const float top = model.bounds.y;
+        const float right = left + model.bounds.width;
+        const float bottom = top + model.bounds.height;
+        addRail({ left, top }, { right, top }, { 0, 1 });
+        addRail({ left, bottom }, { right, bottom }, { 0, -1 });
+        addRail({ left, top }, { left, bottom }, { 1, 0 });
+        addRail({ right, top }, { right, bottom }, { -1, 0 });
+    };
 
-    addRail({ L, T }, { R, T }, { 0, 1 });
-    addRail({ L, B }, { R, B }, { 0, -1 });
-    addRail({ L, T }, { L, B }, { 1, 0 });
-    addRail({ R, T }, { R, B }, { -1, 0 });
+    buildCushions();
+    if (model.cushions.size() != 6)
+    {
+        model.bounds = model.powerReferenceBounds;
+        buildCushions();
+    }
 
     if (model.cushions.size() != 6)
         return model;
