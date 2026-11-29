@@ -30,11 +30,12 @@ namespace
         const TrajectorySegment& predicted, const TrajectorySegment& observed)
     {
         const auto delta = predicted.end - predicted.start;
-        const auto offset = observed.end - predicted.start;
-        const double cross = static_cast<double>(delta.x) * offset.y -
-            static_cast<double>(delta.y) * offset.x;
+        const double offsetX = static_cast<double>(observed.end.x) - predicted.start.x;
+        const double offsetY = static_cast<double>(observed.end.y) - predicted.start.y;
+        const double cross = delta.x * offsetY - delta.y * offsetX;
         return {
-            cv::norm(predicted.end - observed.end),
+            std::hypot(static_cast<double>(predicted.end.x) - observed.end.x,
+                static_cast<double>(predicted.end.y) - observed.end.y),
             std::abs(cross) / cv::norm(delta),
             std::abs(TrajectoryValidator::signedDirectionError(
                 observed.end - observed.start, delta))};
