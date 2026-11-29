@@ -33,5 +33,9 @@ namespace TrajectoryValidator
         float ballRadius);
 
     // CSV format is x_px,y_px with an initial waypoint followed by each contact.
-    int compareCsv(const char* predictedPath, const char* observedPath);
+    int compareCsv(
+        const char* predictedPath,
+        const char* observedPath,
+        const char* maxEndpointError = nullptr,
+        const char* maxDirectionError = nullptr);
 }
