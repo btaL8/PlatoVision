@@ -323,11 +323,18 @@ static int readScrcpyBytes(AVIOContext* input, std::uint8_t* buffer, int size)
     return 0;
 }
 
-static int readTimedScrcpyPacket(AVIOContext* input, AVPacket* packet,
-    std::vector<std::uint8_t>& configuration)
+enum class ScrcpyFrameHeader
 {
-    constexpr std::uint64_t configFlag = std::uint64_t{1} << 63;
-    constexpr std::uint64_t keyFlag = std::uint64_t{1} << 62;
+    Undetermined,
+    Legacy,
+    V5
+};
+
+static int readTimedScrcpyPacket(AVIOContext* input, AVPacket* packet,
+    std::vector<std::uint8_t>& configuration, ScrcpyFrameHeader& layout)
+{
+    constexpr std::uint64_t legacyConfigFlag = std::uint64_t{1} << 63;
+    constexpr std::uint64_t v5ConfigFlag = std::uint64_t{1} << 62;
     constexpr int maxPayload = 32 * 1024 * 1024;
     constexpr std::size_t maxConfiguration = 64 * 1024;
 
@@ -342,8 +349,19 @@ static int readTimedScrcpyPacket(AVIOContext* input, AVPacket* packet,
         if (size == 0 || size > maxPayload)
             return AVERROR_INVALIDDATA;
 
+        // The first codec configuration has a flag and no PTS. scrcpy 5
+        // reserved bit 63 for session metadata and moved both frame flags.
+        if (layout == ScrcpyFrameHeader::Undetermined)
+            layout = taggedTime == legacyConfigFlag ? ScrcpyFrameHeader::Legacy : ScrcpyFrameHeader::V5;
+        if (layout == ScrcpyFrameHeader::V5 && (taggedTime & legacyConfigFlag))
+            return AVERROR_INVALIDDATA; // The sender must disable stream metadata.
+
+        const auto configFlag = layout == ScrcpyFrameHeader::Legacy ? legacyConfigFlag : v5ConfigFlag;
+        const auto keyFlag = configFlag >> 1;
         if (taggedTime & configFlag)
         {
+            if (taggedTime != configFlag)
+                return AVERROR_INVALIDDATA;
             const auto offset = configuration.size();
             if (offset + size > maxConfiguration)
                 return AVERROR_INVALIDDATA;
@@ -521,6 +539,7 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
             std::optional<std::int64_t> mediaEpoch;
             std::optional<std::chrono::microseconds> lastMediaTime;
             std::vector<std::uint8_t> configuration;
+            auto scrcpyHeader = ScrcpyFrameHeader::Undetermined;
             auto drain = [&]() -> int
                 {
                     while (!stop.stop_requested())
@@ -611,7 +630,7 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
 
             while (!stop.stop_requested())
             {
-                ret = timedScrcpy ? readTimedScrcpyPacket(wire.get(), packet.get(), configuration)
+                ret = timedScrcpy ? readTimedScrcpyPacket(wire.get(), packet.get(), configuration, scrcpyHeader)
                     : av_read_frame(format.get(), packet.get());
                 if (ret == AVERROR(EAGAIN))
                 {
