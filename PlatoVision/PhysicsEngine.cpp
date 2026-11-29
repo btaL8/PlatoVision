@@ -224,7 +224,8 @@ PhysicsResult PhysicsEngine::predict(
     const TableModel& table,
     const std::vector<DetectedBall>& balls,
     const DetectedAim& aim,
-    std::optional<float> shotPower)
+    std::optional<float> shotPower,
+    PredictionScope scope)
 {
     PhysicsResult result;
 
@@ -249,7 +250,8 @@ PhysicsResult PhysicsEngine::predict(
 
     const auto& cueBall = balls[cueIndex];
 
-    if (cueBall.radius <= EPS)
+    if (!std::isfinite(cueBall.radius) || cueBall.radius <= EPS ||
+        !std::isfinite(cueBall.center.x) || !std::isfinite(cueBall.center.y))
         return result;
 
     cv::Point2f direction = normalize(aim.direction);
@@ -320,7 +322,9 @@ PhysicsResult PhysicsEngine::predict(
                 {
                     path.push_back({
                         segmentStart,
-                        hit.position
+                        hit.position,
+                        hit.type,
+                        hit.normal
                         });
                 }
 
@@ -375,6 +379,12 @@ PhysicsResult PhysicsEngine::predict(
 
     if (!result.firstCollision.valid)
         return result;
+
+    if (scope == PredictionScope::CueCushions)
+    {
+        result.valid = !result.cuePath.empty();
+        return result;
+    }
 
     if (collision.valid &&
         collision.type == CollisionType::Ball)
@@ -439,7 +449,3 @@ PhysicsResult PhysicsEngine::predict(
 
     return result;
 }
-
-
-
-

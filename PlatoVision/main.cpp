@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <d3d11.h>
 #include <dxgi.h>
+#include <algorithm>
 #include <iostream>
 #include <chrono>
 #include <memory>
@@ -13,6 +14,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <utility>
 #include <string_view>
 
@@ -32,6 +34,8 @@
 #include "AimDetector.h"
 #include "PhysicsEngine.h"
 #include "TrajectoryValidator.h"
+#include "TrajectoryErrorAnalyzer.h"
+#include "TrajectoryPrecision.h"
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
@@ -47,8 +51,6 @@ namespace WGC = winrt::Windows::Graphics::Capture;
 namespace WDX = winrt::Windows::Graphics::DirectX;
 namespace WD3D = winrt::Windows::Graphics::DirectX::Direct3D11;
 
-// Live analysis uses the same detectors and drawing logic as the original WGC path.
-// No game-physics constants or detector thresholds are changed in this test.
 struct LiveAnalysisStats
 {
     cv::Rect tableRect{};
@@ -110,17 +112,12 @@ static std::optional<float> readShotPower(
 static bool drawPrediction(
     cv::Mat& output,
     const PhysicsResult& prediction,
-    const TableModel& table,
-    float cueBallRadius)
+    const TableModel& table)
 {
     if (!prediction.valid)
         return false;
 
-    const std::size_t cueCount =
-        TrajectoryValidator::drawablePrefix(prediction.cuePath, table, cueBallRadius);
-    if (cueCount == 0)
-        return false;
-
+    const auto visible = TrajectoryPrecision::visibleCuePath(prediction.cuePath, table);
     constexpr int coordinateShift = 4;
     constexpr int coordinateScale = 1 << coordinateShift;
     const auto pixel = [](const cv::Point2f& point)
@@ -128,43 +125,18 @@ static bool drawPrediction(
         return cv::Point(cvRound(point.x * coordinateScale),
                          cvRound(point.y * coordinateScale));
     };
-
     const cv::Scalar cueColor(255, 249, 232);
-    const cv::Scalar objectColor(184, 255, 88);
-    const auto drawSegment = [&](const TrajectorySegment& segment, const cv::Scalar& color)
+    const auto drawSegment = [&](const TrajectorySegment& segment)
     {
         cv::line(output, pixel(segment.start), pixel(segment.end),
-            color, 1, cv::LINE_AA, coordinateShift);
+            cueColor, 1, cv::LINE_AA, coordinateShift);
     };
 
-    bool reachedBallContact = false;
-    for (const auto& segment : std::span(prediction.cuePath).first(cueCount))
-    {
-        drawSegment(segment, cueColor);
-        reachedBallContact |= prediction.ghostBallValid &&
-            (cv::norm(segment.start - prediction.ghostBall) <= 0.01 ||
-             cv::norm(segment.end - prediction.ghostBall) <= 0.01);
-
-        // Keep just the first outgoing segment after contact with the object ball.
-        if (prediction.ghostBallValid &&
-            cv::norm(segment.start - prediction.ghostBall) <= 0.01)
-            break;
-    }
-
-    if (reachedBallContact)
-    {
-        if (!prediction.objectPath.empty() &&
-            TrajectoryValidator::drawablePrefix(
-                std::span(prediction.objectPath).first(1), table, cueBallRadius) != 0)
-        {
-            drawSegment(prediction.objectPath.front(), objectColor);
-        }
-
-        cv::circle(output, pixel(prediction.ghostBall),
-            cvRound(cueBallRadius * coordinateScale), cueColor,
-            1, cv::LINE_AA, coordinateShift);
-    }
-    return true;
+    for (const auto& segment : std::span(prediction.cuePath).first(visible.fullLegs))
+        drawSegment(segment);
+    if (visible.partialLeg)
+        drawSegment(*visible.partialLeg);
+    return visible.fullLegs != 0 || visible.partialLeg.has_value();
 }
 
 static LiveAnalysisStats analyzeLiveFrame(
@@ -218,106 +190,27 @@ static LiveAnalysisStats analyzeLiveFrame(
         stats.tableRect = tableRect;
         stats.ballCount = balls.size();
         stats.pocketCount = pockets.size();
-        float ballRadius = 0.0f;
+        const auto cue = std::find_if(balls.begin(), balls.end(),
+            [](const DetectedBall& ball) { return ball.isCueBall; });
+        if (cue == balls.end() || cue->radius <= 0.0f)
+            return stats;
 
-        cv::Point2f cueBallCenter;
-        bool cueBallFound = false;
-
-        for (const auto& ball : balls)
-        {
-            if (ball.isCueBall)
-            {
-                ballRadius = ball.radius;
-                cueBallCenter = ball.center;
-                cueBallFound = true;
-                break;
-            }
-        }
-        stats.cueFound = cueBallFound;
-        static int calibrationCounter = 0;
-
-        if (cueBallFound && ++calibrationCounter % 30 == 0)
-        {
-            std::cout
-                << "[Calibration]"
-                << " | Left: " << tableRect.x
-                << " | Right: " << tableRect.x + tableRect.width
-                << " | Top: " << tableRect.y
-                << " | Bottom: " << tableRect.y + tableRect.height
-                << " | Ball radius: " << ballRadius
-                << std::endl;
-        }
-        DetectedAim aim;
-
-        if (cueBallFound && ballRadius > 0.0f)
-        {
-            aim = aimDetector.detect(
-                cleanFrame,
-                tableRect,
-                cueBallCenter,
-                ballRadius
-            );
-        }
+        stats.cueFound = true;
+        auto aim = aimDetector.detect(cleanFrame, tableRect, cue->center, cue->radius);
         stats.aimValid = aim.valid;
         stats.aimConfidence = aim.confidence;
-        TableModel tableModel = tableGeometry.build(
-            tableRect,
-            pockets,
-            ballRadius
-        );
 
-        stats.geometryValid = tableModel.valid;
-        PhysicsResult prediction;
-
-        if (tableModel.valid && aim.valid && cueBallFound)
+        const auto table = tableGeometry.build(tableRect, pockets, cue->radius);
+        stats.geometryValid = table.valid;
+        if (table.valid && aim.valid)
         {
-            prediction = physicsEngine.predict(
-                tableModel,
-                balls,
-                aim,
-                readShotPower(cleanFrame, tableModel.powerReferenceBounds)
-            );
-        }
-
-        stats.predictionValid = drawPrediction(output, prediction, tableModel, ballRadius);
-
-        for (const auto& pocket : pockets)
-        {
-            cv::circle(
-                output,
-                cv::Point(
-                    cvRound(pocket.center.x),
-                    cvRound(pocket.center.y)
-                ),
-                cvRound(pocket.radius),
-                cv::Scalar(255, 0, 255),
-                2
-            );
-        }
-        for (const auto& ball : balls)
-        {
-            cv::Point center(
-                cvRound(ball.center.x),
-                cvRound(ball.center.y)
-            );
-
-            cv::circle(
-                output,
-                center,
-                cvRound(ball.radius),
-                ball.isCueBall
-                ? cv::Scalar(255, 255, 0)
-                : cv::Scalar(0, 255, 255),
-                2
-            );
-
-            cv::circle(
-                output,
-                center,
-                2,
-                cv::Scalar(0, 0, 255),
-                -1
-            );
+            // The headings were validated with the detector's original center.
+            // Refine only the origin used by the trajectory after direction detection.
+            TrajectoryPrecision::refineCueCenter(cleanFrame, *cue);
+            const auto prediction = physicsEngine.predict(table, balls, aim,
+                readShotPower(cleanFrame, table.powerReferenceBounds),
+                PredictionScope::CueCushions);
+            stats.predictionValid = drawPrediction(output, prediction, table);
         }
     }
     return stats;
@@ -1027,6 +920,14 @@ int main(int argc, char* argv[])
         return 2;
     }
 
+    if (argc > 1 && std::string_view(argv[1]) == "--analyze-cue-replays")
+    {
+        if (argc == 3)
+            return TrajectoryErrorAnalyzer::analyzeCsv(argv[2]);
+        std::cerr << "Usage: PlatoVision --analyze-cue-replays replay.csv\n";
+        return 2;
+    }
+
     constexpr bool livePreviewTest = true;
     if (livePreviewTest)
         return runThreadedLivePreview();
@@ -1415,154 +1316,8 @@ int main(int argc, char* argv[])
 
                     lastCaptureSize = output.size();
                 }
-                cv::Mat hsv;
-                cv::cvtColor(output, hsv, cv::COLOR_BGR2HSV);
-
-                cv::Mat greenMask;
-
-                cv::inRange(
-                    hsv,
-                    cv::Scalar(35, 50, 40),
-                    cv::Scalar(90, 255, 255),
-                    greenMask
-                );
-                std::vector<std::vector<cv::Point>> contours;
-
-                cv::findContours(
-                    greenMask,
-                    contours,
-                    cv::RETR_EXTERNAL,
-                    cv::CHAIN_APPROX_SIMPLE
-                );
-
-                double maxArea = 0;
-                cv::Rect tableRect;
-
-                for (const auto& contour : contours)
-                {
-                    double area = cv::contourArea(contour);
-
-                    if (area > maxArea)
-                    {
-                        maxArea = area;
-                        tableRect = cv::boundingRect(contour);
-                    }
-                }
-
-                if (maxArea > 1000)
-                {
-                    const cv::Mat& cleanFrame = output;
-                    static cv::Rect lastRect;
-
-                    auto balls = ballDetector.detect(cleanFrame, tableRect);
-                    auto pockets = pocketDetector.detect(cleanFrame, tableRect);
-                    float ballRadius = 0.0f;
-
-                    cv::Point2f cueBallCenter;
-                    bool cueBallFound = false;
-
-                    for (const auto& ball : balls)
-                    {
-                        if (ball.isCueBall)
-                        {
-                            ballRadius = ball.radius;
-                            cueBallCenter = ball.center;
-                            cueBallFound = true;
-                            break;
-                        }
-                    }
-                    DetectedAim aim;
-
-                    if (cueBallFound && ballRadius > 0.0f)
-                    {
-                        aim = aimDetector.detect(
-                            cleanFrame,
-                            tableRect,
-                            cueBallCenter,
-                            ballRadius
-                        );
-                    }
-                    static int aimDebugCounter = 0;
-
-                    if (++aimDebugCounter % 30 == 0)
-                    {
-                        std::cout
-                            << "Aim Valid: " << aim.valid
-                            << " | Angle: " << aim.angle
-                            << " | Confidence: " << aim.confidence
-                            << std::endl;
-                    }
-                    TableModel tableModel = tableGeometry.build(
-                        tableRect,
-                        pockets,
-                        ballRadius
-                    );
-
-                    PhysicsResult prediction;
-
-                    if (tableModel.valid && aim.valid && cueBallFound)
-                    {
-                        prediction = physicsEngine.predict(
-                            tableModel,
-                            balls,
-                            aim,
-                            readShotPower(cleanFrame, tableModel.powerReferenceBounds)
-                        );
-                    }
-
-                    drawPrediction(output, prediction, tableModel, ballRadius);
-
-                    for (const auto& pocket : pockets)
-                    {
-                        cv::circle(
-                            output,
-                            cv::Point(
-                                cvRound(pocket.center.x),
-                                cvRound(pocket.center.y)
-                            ),
-                            cvRound(pocket.radius),
-                            cv::Scalar(255, 0, 255),
-                            2
-                        );
-                    }
-                    for (const auto& ball : balls)
-                    {
-                        cv::Point center(
-                            cvRound(ball.center.x),
-                            cvRound(ball.center.y)
-                        );
-
-                        cv::circle(
-                            output,
-                            center,
-                            cvRound(ball.radius),
-                            ball.isCueBall
-                            ? cv::Scalar(255, 255, 0)
-                            : cv::Scalar(0, 255, 255),
-                            2
-                        );
-
-                        cv::circle(
-                            output,
-                            center,
-                            2,
-                            cv::Scalar(0, 0, 255),
-                            -1
-                        );
-                    }
-                    if (tableRect != lastRect)
-                    {
-                        std::cout
-                            << "Table X: " << tableRect.x
-                            << " | Y: " << tableRect.y
-                            << " | Width: " << tableRect.width
-                            << " | Height: " << tableRect.height
-                            << std::endl;
-
-                        lastRect = tableRect;
-                    }
-                }
-                cv::imshow("Table Detection", greenMask);
+                analyzeLiveFrame(output, ballDetector, pocketDetector,
+                    tableGeometry, aimDetector, physicsEngine);
                 cv::imshow(
                     "PlatoVision WGC",
                     output
@@ -1604,5 +1359,3 @@ int main(int argc, char* argv[])
         return 1;
     }
 }
-
-

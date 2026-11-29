@@ -144,6 +144,8 @@
   <ItemGroup>
     <ClCompile Include="ReboundCalibration.cpp" />
     <ClCompile Include="TrajectoryValidator.cpp" />
+    <ClCompile Include="TrajectoryErrorAnalyzer.cpp" />
+    <ClCompile Include="TrajectoryPrecision.cpp" />
     <ClCompile Include="PhysicsEngine.cpp" />
     <ClCompile Include="AimDetector.cpp" />
     <ClCompile Include="BallDetector.cpp" />
@@ -162,6 +164,8 @@
     <ClInclude Include="PhysicsCalibrator.h" />
     <ClInclude Include="ReboundCalibration.h" />
     <ClInclude Include="TrajectoryValidator.h" />
+    <ClInclude Include="TrajectoryErrorAnalyzer.h" />
+    <ClInclude Include="TrajectoryPrecision.h" />
     <ClInclude Include="PhysicsEngine.h" />
     <ClInclude Include="PocketDetector.h" />
     <ClInclude Include="TableGeometry.h" />
