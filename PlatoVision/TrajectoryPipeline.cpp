@@ -355,9 +355,10 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
 
     if (mediaTime && table.valid)
     {
-        if (motionTable_.empty() ||
-            cv::norm(cv::Point2f(
-                stats.tableRect.x - motionTable_.x, stats.tableRect.y - motionTable_.y)) > cue->radius ||
+        const cv::Point2f tableOffset(
+            static_cast<float>(stats.tableRect.x - motionTable_.x),
+            static_cast<float>(stats.tableRect.y - motionTable_.y));
+        if (motionTable_.empty() || cv::norm(tableOffset) > cue->radius ||
             std::abs(stats.tableRect.width - motionTable_.width) > cue->radius ||
             std::abs(stats.tableRect.height - motionTable_.height) > cue->radius)
             motionTracker_.reset();
