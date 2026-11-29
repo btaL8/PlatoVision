@@ -142,7 +142,9 @@
     </Manifest>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <ClCompile Include="..\..\..\..\Downloads\PlatoVision-source-reviewed\PhysicsEngine.cpp" />
+    <ClCompile Include="ReboundCalibration.cpp" />
+    <ClCompile Include="TrajectoryValidator.cpp" />
+    <ClCompile Include="PhysicsEngine.cpp" />
     <ClCompile Include="AimDetector.cpp" />
     <ClCompile Include="BallDetector.cpp" />
     <ClCompile Include="CueDetector.cpp" />
@@ -158,6 +160,8 @@
     <ClInclude Include="CueDetector.h" />
     <ClInclude Include="MotionTracker.h" />
     <ClInclude Include="PhysicsCalibrator.h" />
+    <ClInclude Include="ReboundCalibration.h" />
+    <ClInclude Include="TrajectoryValidator.h" />
     <ClInclude Include="PhysicsEngine.h" />
     <ClInclude Include="PocketDetector.h" />
     <ClInclude Include="TableGeometry.h" />

@@ -1,0 +1,36 @@
+#pragma once
+
+#include <opencv2/opencv.hpp>
+#include <optional>
+
+namespace ReboundCalibration
+{
+    struct ContactBounds
+    {
+        cv::Rect2f measured;
+        cv::Rect2f reference;
+    };
+
+    struct ReboundState
+    {
+        float firstCalibratedNormalY = 0.0f;
+        bool firstHitLeftCushion = false;
+    };
+
+    ContactBounds contactBounds(const cv::Rect& tableRect);
+
+    cv::Point2f adjustDirection(
+        cv::Point2f reflectedDirection,
+        cv::Point2f normal,
+        int reboundIndex,
+        const cv::Point2f* firstNormal,
+        std::optional<float> shotPower,
+        ReboundState& state);
+
+    std::optional<float> remainingVerticalTravel(
+        const cv::Point2f& start,
+        const cv::Point2f& direction,
+        const cv::Point2f& normal,
+        const cv::Rect2f& powerReferenceBounds,
+        std::optional<float> shotPower);
+}

@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <optional>
 #include <utility>
+#include <string_view>
 
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Graphics.Capture.h>
@@ -30,6 +31,7 @@
 #include "CueDetector.h"
 #include "AimDetector.h"
 #include "PhysicsEngine.h"
+#include "TrajectoryValidator.h"
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
@@ -105,13 +107,19 @@ static std::optional<float> readShotPower(
     return static_cast<float>(markerStart) / (barRows - 1);
 }
 
-static void drawPrediction(
+static bool drawPrediction(
     cv::Mat& output,
     const PhysicsResult& prediction,
+    const TableModel& table,
     float cueBallRadius)
 {
     if (!prediction.valid)
-        return;
+        return false;
+
+    const std::size_t cueCount =
+        TrajectoryValidator::drawablePrefix(prediction.cuePath, table, cueBallRadius);
+    if (cueCount == 0)
+        return false;
 
     constexpr int coordinateShift = 4;
     constexpr int coordinateScale = 1 << coordinateShift;
@@ -129,12 +137,13 @@ static void drawPrediction(
             color, 1, cv::LINE_AA, coordinateShift);
     };
 
-    if (!prediction.objectPath.empty())
-        drawSegment(prediction.objectPath.front(), objectColor);
-
-    for (const auto& segment : prediction.cuePath)
+    bool reachedBallContact = false;
+    for (const auto& segment : std::span(prediction.cuePath).first(cueCount))
     {
         drawSegment(segment, cueColor);
+        reachedBallContact |= prediction.ghostBallValid &&
+            (cv::norm(segment.start - prediction.ghostBall) <= 0.01 ||
+             cv::norm(segment.end - prediction.ghostBall) <= 0.01);
 
         // Keep just the first outgoing segment after contact with the object ball.
         if (prediction.ghostBallValid &&
@@ -142,12 +151,20 @@ static void drawPrediction(
             break;
     }
 
-    if (prediction.ghostBallValid)
+    if (reachedBallContact)
     {
+        if (!prediction.objectPath.empty() &&
+            TrajectoryValidator::drawablePrefix(
+                std::span(prediction.objectPath).first(1), table, cueBallRadius) != 0)
+        {
+            drawSegment(prediction.objectPath.front(), objectColor);
+        }
+
         cv::circle(output, pixel(prediction.ghostBall),
             cvRound(cueBallRadius * coordinateScale), cueColor,
             1, cv::LINE_AA, coordinateShift);
     }
+    return true;
 }
 
 static LiveAnalysisStats analyzeLiveFrame(
@@ -262,8 +279,7 @@ static LiveAnalysisStats analyzeLiveFrame(
             );
         }
 
-        stats.predictionValid = prediction.valid;
-        drawPrediction(output, prediction, ballRadius);
+        stats.predictionValid = drawPrediction(output, prediction, tableModel, ballRadius);
 
         for (const auto& pocket : pockets)
         {
@@ -998,8 +1014,19 @@ static int runThreadedLivePreview()
         decodedCount.load() == 0) ? 1 : 0;
 }
 
-int main()
+int main(int argc, char* argv[])
 {
+    if (argc > 1 && std::string_view(argv[1]) == "--validate-trajectories")
+    {
+        if (argc == 4 || argc == 6)
+            return TrajectoryValidator::compareCsv(argv[2], argv[3],
+                argc == 6 ? argv[4] : nullptr, argc == 6 ? argv[5] : nullptr);
+
+        std::cerr << "Usage: PlatoVision --validate-trajectories predicted.csv observed.csv"
+            " [max_endpoint_error_px max_direction_error_deg]\n";
+        return 2;
+    }
+
     constexpr bool livePreviewTest = true;
     if (livePreviewTest)
         return runThreadedLivePreview();
@@ -1483,7 +1510,7 @@ int main()
                         );
                     }
 
-                    drawPrediction(output, prediction, ballRadius);
+                    drawPrediction(output, prediction, tableModel, ballRadius);
 
                     for (const auto& pocket : pockets)
                     {
@@ -1577,4 +1604,5 @@ int main()
         return 1;
     }
 }
+
 
