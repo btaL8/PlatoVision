@@ -437,8 +437,16 @@ PhysicsResult PhysicsEngine::predict(
                                 const float reflectedSlope = std::abs(dir.y / dir.x);
                                 const float baselineAngle = std::atan(slopeScale * reflectedSlope)
                                     * RADIANS_TO_DEGREES;
-                                const float fittedAngle = angle
+                                float fittedAngle = angle
                                     - 5.322437f * (1.0f - std::exp(-angle / 4.923553f));
+                                // Oblique right-rail shots in this interval favor a slope fit.
+                                const float obliqueWeight = calibrationWeight(angle, 15.0f, 30.0f);
+                                if (obliqueWeight > 0.0f)
+                                {
+                                    const float obliqueAngle = std::atan(0.674653f * reflectedSlope)
+                                        * RADIANS_TO_DEGREES;
+                                    fittedAngle += obliqueWeight * (obliqueAngle - fittedAngle);
+                                }
                                 const float outgoingAngle =
                                     baselineAngle + weight * (fittedAngle - baselineAngle);
                                 slopeScale =
@@ -577,3 +585,4 @@ PhysicsResult PhysicsEngine::predict(
 
     return result;
 }
+
