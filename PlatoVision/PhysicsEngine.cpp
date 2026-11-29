@@ -263,6 +263,8 @@ PhysicsResult PhysicsEngine::predict(
         return result;
 
     constexpr int MAX_CUSHION_CONTACTS = 3;
+    const bool livePreview = scope == PredictionScope::CueBall ||
+        scope == PredictionScope::CueAndObject;
 
     int cueIndex = -1;
 
@@ -325,7 +327,7 @@ PhysicsResult PhysicsEngine::predict(
                     ignoreA,
                     ignoreB
                 );
-                if (!hit.valid && scope == PredictionScope::CueBall)
+                if (!hit.valid && livePreview)
                 {
                     // The ray can leave through the space between a cushion
                     // gap and a pocket's capture circle. Show the approach to
@@ -381,15 +383,19 @@ PhysicsResult PhysicsEngine::predict(
                         segmentStart, dir, hit.normal, powerReferenceBounds, shotPower);
                 }
 
-                // A cue-only continuation skips the struck ball at the point of
-                // separation. Later rebounds can bring the cue ball back to it.
-                if (scope == PredictionScope::CueBall)
+                // Allow the cue to return to the struck ball after a rebound.
+                // The target trace ignores the cue's initial position because
+                // the cue is moving after the collision.
+                if (livePreview && ignoreA == cueIndex)
                     ignoreB = -1;
 
-                dir = ReboundCalibration::adjustDirection(
-                    reflect(dir, hit.normal), hit.normal, bounce,
-                    firstHit != nullptr ? &firstHit->normal : nullptr,
-                    shotPower, reboundState);
+                const auto reflected = reflect(dir, hit.normal);
+                if (scope == PredictionScope::CueAndObject && ignoreA != cueIndex && bounce == 0)
+                    dir = ReboundCalibration::adjustFirstObjectDirection(reflected, hit.normal);
+                else
+                    dir = ReboundCalibration::adjustDirection(reflected, hit.normal, bounce,
+                        firstHit != nullptr ? &firstHit->normal : nullptr,
+                        shotPower, reboundState);
 
                 if (hit.normal.x != 0.0f || std::abs(hit.normal.y) != 1.0f)
                     remainingTravelY.reset();
@@ -422,7 +428,7 @@ PhysicsResult PhysicsEngine::predict(
     if (!result.firstCollision.valid || scope == PredictionScope::CueCushions)
     {
         result.valid = !result.cuePath.empty() &&
-            (result.firstCollision.valid || scope == PredictionScope::CueBall);
+            (result.firstCollision.valid || livePreview);
         return result;
     }
 
@@ -450,7 +456,7 @@ PhysicsResult PhysicsEngine::predict(
 
         if (transfer > EPS)
         {
-            if (scope == PredictionScope::Full)
+            if (scope == PredictionScope::Full || scope == PredictionScope::CueAndObject)
             {
                 int objectCushionContacts = 0;
                 tracePath(

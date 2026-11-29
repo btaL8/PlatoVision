@@ -48,7 +48,8 @@ enum class PredictionScope
 {
     Full,
     CueCushions,
-    CueBall
+    CueBall,
+    CueAndObject
 };
 
 class PhysicsEngine

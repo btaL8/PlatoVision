@@ -3,6 +3,79 @@
 #include <algorithm>
 #include <cmath>
 
+namespace
+{
+    bool isFelt(const cv::Vec3b& pixel)
+    {
+        return pixel[0] >= 35 && pixel[0] <= 90 &&
+            pixel[1] >= 50 && pixel[2] >= 40;
+    }
+
+    bool surroundedByLighterFelt(
+        const cv::Mat& hsv, int x, int y, float radius, float meanValue)
+    {
+        // A green object ball can share the hue of the table. Confirm the
+        // dark circular interior against the felt around its outline.
+        const int outer = cvRound(1.6f * radius);
+        const int diagonal = cvRound(0.7071068f * outer);
+        const cv::Point offsets[]{
+            {outer, 0}, {-outer, 0}, {0, outer}, {0, -outer},
+            {diagonal, diagonal}, {-diagonal, diagonal},
+            {diagonal, -diagonal}, {-diagonal, -diagonal}
+        };
+        int lighter = 0;
+        for (const auto& offset : offsets)
+        {
+            const int sx = x + offset.x, sy = y + offset.y;
+            if (sx < 0 || sx >= hsv.cols || sy < 0 || sy >= hsv.rows)
+                continue;
+
+            const auto& pixel = hsv.at<cv::Vec3b>(sy, sx);
+            if (isFelt(pixel) && pixel[2] >= meanValue + 28.0f)
+                ++lighter;
+        }
+        return lighter >= 6;
+    }
+
+    void refineBlueCenter(const cv::Mat& frame, DetectedBall& ball)
+    {
+        const float inner = 1.05f * ball.radius;
+        const int extent = cvCeil(inner);
+        const int cx = cvRound(ball.center.x), cy = cvRound(ball.center.y);
+        if (cx - extent < 0 || cx + extent >= frame.cols ||
+            cy - extent < 0 || cy + extent >= frame.rows)
+            return;
+
+        int support = 0;
+        cv::Point2f sum{};
+        for (int y = cy - extent; y <= cy + extent; ++y)
+        {
+            const auto* row = frame.ptr<cv::Vec3b>(y);
+            for (int x = cx - extent; x <= cx + extent; ++x)
+            {
+                const cv::Point2f point(static_cast<float>(x), static_cast<float>(y));
+                const auto offset = point - ball.center;
+                const auto& bgr = row[x];
+                if (offset.dot(offset) <= inner * inner &&
+                    bgr[0] > bgr[1] + 25 && bgr[0] > bgr[2] + 34)
+                {
+                    sum += point;
+                    ++support;
+                }
+            }
+        }
+
+        // Require a filled body. Small blue highlights on striped balls do
+        // not represent the center of the ball.
+        if (support < 0.55 * CV_PI * ball.radius * ball.radius)
+            return;
+
+        const auto center = sum * (1.0f / support);
+        if (cv::norm(center - ball.center) <= 0.25f * ball.radius)
+            ball.center = center;
+    }
+}
+
 std::vector<DetectedBall> BallDetector::detect(
     const cv::Mat& frame,
     const cv::Rect& tableRect)
@@ -60,6 +133,7 @@ std::vector<DetectedBall> BallDetector::detect(
         int total = 0;
         int green = 0;
         int white = 0;
+        int valueSum = 0;
 
         for (int dy = -r; dy <= r; ++dy)
         {
@@ -72,9 +146,9 @@ std::vector<DetectedBall> BallDetector::detect(
                     hsv.at<cv::Vec3b>(y + dy, x + dx);
 
                 ++total;
+                valueSum += p[2];
 
-                if (p[0] >= 35 && p[0] <= 90 &&
-                    p[1] >= 50 && p[2] >= 40)
+                if (isFelt(p))
                     ++green;
 
                 if (p[1] <= 45 && p[2] >= 190)
@@ -91,7 +165,8 @@ std::vector<DetectedBall> BallDetector::detect(
         float whiteRatio =
             static_cast<float>(white) / total;
 
-        if (greenRatio > 0.90f)
+        if (greenRatio > 0.90f && !surroundedByLighterFelt(
+            hsv, x, y, circle[2], static_cast<float>(valueSum) / total))
             continue;
 
         DetectedBall ball;
@@ -117,6 +192,10 @@ std::vector<DetectedBall> BallDetector::detect(
 
     if (cueIndex >= 0)
         balls[cueIndex].isCueBall = true;
+
+    for (auto& ball : balls)
+        if (!ball.isCueBall)
+            refineBlueCenter(frame, ball);
 
     return balls;
 }
