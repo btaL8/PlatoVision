@@ -26,6 +26,21 @@ namespace
             cv::norm(direction) > minimumLength;
     }
 
+    TrajectoryValidator::SegmentError measure(
+        const TrajectorySegment& predicted, const TrajectorySegment& observed)
+    {
+        const auto delta = predicted.end - predicted.start;
+        const double offsetX = static_cast<double>(observed.end.x) - predicted.start.x;
+        const double offsetY = static_cast<double>(observed.end.y) - predicted.start.y;
+        const double cross = delta.x * offsetY - delta.y * offsetX;
+        return {
+            std::hypot(static_cast<double>(predicted.end.x) - observed.end.x,
+                static_cast<double>(predicted.end.y) - observed.end.y),
+            std::abs(cross) / cv::norm(delta),
+            std::abs(TrajectoryValidator::signedDirectionError(
+                observed.end - observed.start, delta))};
+    }
+
     bool parseCoordinate(const std::string& field, float& coordinate)
     {
         char* end = nullptr;
@@ -64,6 +79,15 @@ namespace
 
 namespace TrajectoryValidator
 {
+    double signedDirectionError(cv::Point2f reference, cv::Point2f candidate)
+    {
+        const double cross = static_cast<double>(reference.x) * candidate.y -
+            static_cast<double>(reference.y) * candidate.x;
+        const double dot = static_cast<double>(reference.x) * candidate.x +
+            static_cast<double>(reference.y) * candidate.y;
+        return std::atan2(cross, dot) * radiansToDegrees;
+    }
+
     Comparison compare(
         std::span<const TrajectorySegment> predicted,
         std::span<const TrajectorySegment> observed)
@@ -79,28 +103,47 @@ namespace TrajectoryValidator
                            cv::norm(o.start - observed[i - 1].end) > joinTolerance)))
                 break;
 
-            const cv::Point2f pDelta = p.end - p.start;
-            const cv::Point2f oDelta = o.end - o.start;
-            const auto cross = [](const cv::Point2f& a, const cv::Point2f& b)
-            {
-                return static_cast<double>(a.x) * b.y - static_cast<double>(a.y) * b.x;
-            };
-            const double dot = static_cast<double>(pDelta.x) * oDelta.x +
-                static_cast<double>(pDelta.y) * oDelta.y;
-            const double angle = std::atan2(std::abs(cross(pDelta, oDelta)), dot) * radiansToDegrees;
-            const double dx = static_cast<double>(o.end.x) - p.start.x;
-            const double dy = static_cast<double>(o.end.y) - p.start.y;
-            const double lateral = std::abs(pDelta.x * dy - pDelta.y * dx) / cv::norm(pDelta);
-            const double endpoint = std::hypot(
-                static_cast<double>(p.end.x) - o.end.x,
-                static_cast<double>(p.end.y) - o.end.y);
-            result.segments.push_back({endpoint, lateral, angle});
+            result.segments.push_back(measure(p, o));
         }
         result.unmatchedPredicted = predicted.size() - result.segments.size();
         result.unmatchedObserved = observed.size() - result.segments.size();
         result.complete = !result.segments.empty() &&
             result.unmatchedPredicted == 0 && result.unmatchedObserved == 0;
         return result;
+    }
+
+    std::vector<ContactCheck> compareCueContacts(
+        std::span<const TrajectorySegment> predicted,
+        const cv::Point2f& observedStart,
+        std::span<const ObservedCushion> observed)
+    {
+        std::vector<ContactCheck> checks(observed.size(), {ContactStatus::AfterMismatch});
+        auto start = observedStart;
+        for (std::size_t i = 0; i < observed.size(); ++i)
+        {
+            auto& check = checks[i];
+            if (i >= predicted.size())
+                check.status = ContactStatus::MissingPrediction;
+            else
+            {
+                const auto& segment = predicted[i];
+                const TrajectorySegment measured{start, observed[i].position};
+                if (!usable(segment) || !usable(measured) ||
+                    (i > 0 && cv::norm(segment.start - predicted[i - 1].end) > joinTolerance))
+                    check.status = ContactStatus::InvalidSegment;
+                else if (segment.endType != CollisionType::Cushion)
+                    check.status = ContactStatus::WrongEvent;
+                else if (segment.contactNormal.dot(observed[i].normal) != 1.0f)
+                    check.status = ContactStatus::WrongWall;
+                else
+                    check = {ContactStatus::Matched, measure(segment, measured)};
+            }
+
+            if (check.status != ContactStatus::Matched)
+                break;
+            start = observed[i].position;
+        }
+        return checks;
     }
 
     std::size_t drawablePrefix(

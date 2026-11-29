@@ -30,6 +30,8 @@ struct TrajectorySegment
 {
     cv::Point2f start{};
     cv::Point2f end{};
+    CollisionType endType = CollisionType::None;
+    cv::Point2f contactNormal{};
 };
 
 struct PhysicsResult
@@ -42,6 +44,12 @@ struct PhysicsResult
     bool valid = false;
 };
 
+enum class PredictionScope
+{
+    Full,
+    CueCushions
+};
+
 class PhysicsEngine
 {
 public:
@@ -49,6 +57,7 @@ public:
         const TableModel& table,
         const std::vector<DetectedBall>& balls,
         const DetectedAim& aim,
-        std::optional<float> shotPower = std::nullopt
+        std::optional<float> shotPower = std::nullopt,
+        PredictionScope scope = PredictionScope::Full
     );
 };

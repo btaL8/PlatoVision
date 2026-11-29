@@ -23,6 +23,38 @@ namespace TrajectoryValidator
         bool complete = false;
     };
 
+    struct ObservedCushion
+    {
+        cv::Point2f position;
+        cv::Point2f normal;
+        cv::Point2f incoming;
+        cv::Point2f outgoing;
+    };
+
+    enum class ContactStatus
+    {
+        Matched,
+        MissingPrediction,
+        WrongEvent,
+        WrongWall,
+        InvalidSegment,
+        AfterMismatch
+    };
+
+    struct ContactCheck
+    {
+        ContactStatus status;
+        SegmentError error{};
+    };
+
+    double signedDirectionError(cv::Point2f reference, cv::Point2f candidate);
+
+    // Compare events in time order. A later wall match cannot repair an earlier mismatch.
+    std::vector<ContactCheck> compareCueContacts(
+        std::span<const TrajectorySegment> predicted,
+        const cv::Point2f& observedStart,
+        std::span<const ObservedCushion> observed);
+
     Comparison compare(
         std::span<const TrajectorySegment> predicted,
         std::span<const TrajectorySegment> observed);
