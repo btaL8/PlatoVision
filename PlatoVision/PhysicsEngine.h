@@ -47,7 +47,8 @@ struct PhysicsResult
 enum class PredictionScope
 {
     Full,
-    CueCushions
+    CueCushions,
+    CueBall
 };
 
 class PhysicsEngine
