@@ -84,9 +84,10 @@ namespace ReboundCalibration
             const float measuredLeft = x + 0.03363165f * w;
             const float measuredRight = x + 0.95295542f * w;
             const float measuredTop = y + 0.01471454f * h;
+            const float measuredBottom = y + 0.97702868f * h;
             bounds.measured = cv::Rect2f(
                 measuredLeft, measuredTop,
-                measuredRight - measuredLeft, calibratedBottom - measuredTop);
+                measuredRight - measuredLeft, measuredBottom - measuredTop);
         }
         return bounds;
     }
@@ -139,6 +140,21 @@ namespace ReboundCalibration
             {
                 dir = normalize({ dir.x * secondBounceSlopeScale, dir.y });
             }
+            else if (reboundIndex == 1 && normal.y == -1.0f &&
+                std::abs(firstNormal->x) == 1.0f && firstNormal->y == 0.0f)
+            {
+                // Side-to-bottom sequences share this response. Fit by recording
+                // group and taper only just outside the measured angle interval.
+                const float angle = std::atan2(std::abs(dir.x), std::abs(dir.y))
+                    * RADIANS_TO_DEGREES;
+                const float weight = calibrationWeight(angle, 33.35f, 55.98f);
+                if (weight > 0.0f)
+                {
+                    const float fittedScale = 0.85478f + 0.00603f * (angle - 45.0f);
+                    const float scale = 1.0f + weight * (fittedScale - 1.0f);
+                    dir = normalize({ dir.x * scale, dir.y });
+                }
+            }
         }
 
         if (!horizontalCushion)
@@ -157,6 +173,13 @@ namespace ReboundCalibration
                     *shotPower <= 1.0f && angle >= 16.0f && angle <= 49.0f)
                 {
                     slopeScale = 0.58956f + 0.0066114f * angle;
+                    // Refine the oblique window using the measured cross-table shots.
+                    const float obliqueWeight = calibrationWeight(angle, 38.0f, 49.0f);
+                    if (obliqueWeight > 0.0f)
+                    {
+                        const float fittedScale = 0.85128f + 0.006421f * (angle - 45.0f);
+                        slopeScale += obliqueWeight * (fittedScale - slopeScale);
+                    }
                 }
                 else if (std::abs(dir.y) <= 0.700208f * std::abs(dir.x)) // tan(35 degrees)
                 {
@@ -265,6 +288,24 @@ namespace ReboundCalibration
             return dir;
 
         return normalize({dir.x, dir.y * (1.0f + weight * (RIGHT_OBLIQUE_SLOPE - 1.0f))});
+    }
+
+    std::optional<float> shotTravelDistance(
+        const cv::Rect2f& powerReferenceBounds, std::optional<float> shotPower)
+    {
+        if (!shotPower || !std::isfinite(*shotPower) || *shotPower < 0.40f ||
+            *shotPower > 1.0f || !std::isfinite(powerReferenceBounds.height) ||
+            powerReferenceBounds.height <= 0.0f)
+            return std::nullopt;
+
+        // Normalize by the reference rail span. Fit charge and per-contact
+        // travel loss jointly from the paths with measured charge and range.
+        return (3.41451f * *shotPower - 0.65750f) * powerReferenceBounds.height;
+    }
+
+    float cushionTravelRetention()
+    {
+        return 0.85939f;
     }
 
     std::optional<float> remainingVerticalTravel(
