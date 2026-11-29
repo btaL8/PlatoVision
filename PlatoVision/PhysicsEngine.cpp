@@ -376,6 +376,22 @@ PhysicsResult PhysicsEngine::predict(
                         dir = normalize({ dir.x * firstBounceSlopeScale, dir.y });
                         firstCalibratedNormalY = hit.normal.y;
                     }
+                    else if (bounce == 0 && hit.normal.y == 1.0f)
+                    {
+                        // Extend the first upper-cushion correction through the measured range.
+                        // Fade back to the standard reflection near the upper boundary.
+                        constexpr float measuredUpperLimitDegrees = 18.9f;
+                        constexpr float fadeDegrees = 2.0f;
+                        const float angle = std::atan2(std::abs(dir.x), std::abs(dir.y))
+                            * RADIANS_TO_DEGREES;
+                        const float weight = std::clamp(
+                            (measuredUpperLimitDegrees - angle) / fadeDegrees, 0.0f, 1.0f);
+                        if (weight > 0.0f)
+                        {
+                            const float slopeScale = 1.0f + weight * (firstBounceSlopeScale - 1.0f);
+                            dir = normalize({ dir.x * slopeScale, dir.y });
+                        }
+                    }
                     else if (bounce == 1 &&
                         hit.normal.y == -firstCalibratedNormalY &&
                         std::abs(dir.x) <= maxSecondSlope * std::abs(dir.y))
@@ -585,4 +601,5 @@ PhysicsResult PhysicsEngine::predict(
 
     return result;
 }
+
 
