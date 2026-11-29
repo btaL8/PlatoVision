@@ -318,7 +318,8 @@ namespace
     }
 }
 
-LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point captured)
+LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point captured,
+    std::optional<std::chrono::microseconds> mediaTime)
 {
     LiveAnalysisStats stats;
     if (!frame.empty() && frame.type() == CV_8UC3)
@@ -326,6 +327,8 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     if (stats.tableRect.empty())
     {
         previous_.reset();
+        motionTracker_.reset();
+        motionTable_ = {};
         // The detector can cache temporarily occluded mouths within a scene.
         pocketDetector_ = PocketDetector{};
         return stats;
@@ -344,23 +347,46 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     }
 
     stats.cueFound = true;
-    const auto aim = aimDetector_.detect(frame, stats.tableRect, cue->center, cue->radius);
-    stats.aimValid = aim.valid;
-    stats.aimConfidence = aim.confidence;
+    const auto detectedCenter = cue->center;
+    cv::Point2f motionCenter;
+    TrajectoryPrecision::refineCueCenter(frame, *cue, mediaTime ? &motionCenter : nullptr);
     const auto table = tableGeometry_.build(stats.tableRect, pockets, cue->radius);
     stats.geometryValid = table.valid;
+
+    if (mediaTime && table.valid)
+    {
+        if (motionTable_.empty() ||
+            cv::norm(cv::Point2f(
+                stats.tableRect.x - motionTable_.x, stats.tableRect.y - motionTable_.y)) > cue->radius ||
+            std::abs(stats.tableRect.width - motionTable_.width) > cue->radius ||
+            std::abs(stats.tableRect.height - motionTable_.height) > cue->radius)
+            motionTracker_.reset();
+        motionTable_ = stats.tableRect;
+        const double seconds = std::chrono::duration<double>(*mediaTime).count();
+        stats.motion = motionTracker_.observeCue(motionCenter, seconds, table);
+        if (stats.motion.moving)
+        {
+            previous_.reset();
+            return stats;
+        }
+    }
+
+    const auto aim = aimDetector_.detect(frame, stats.tableRect, detectedCenter, cue->radius);
+    stats.aimValid = aim.valid;
+    stats.aimConfidence = aim.confidence;
     if (!table.valid || !aim.valid)
     {
         previous_.reset();
         return stats;
     }
 
-    TrajectoryPrecision::refineCueCenter(frame, *cue);
     const auto refinedCue = *cue;
     std::erase_if(balls, [&](const DetectedBall& ball)
         { return isRailGuideRing(frame, table.bounds, aim, ball); });
+    const auto sampleTime = mediaTime
+        ? Clock::time_point(std::chrono::duration_cast<Clock::duration>(*mediaTime)) : captured;
     const auto prediction = predictCue(stats.tableRect, table, balls, refinedCue, aim,
-        readShotPower(frame, table.powerReferenceBounds), captured);
+        readShotPower(frame, table.powerReferenceBounds), sampleTime);
     stats.predictionValid = drawPrediction(frame, stats.tableRect, table, prediction);
     return stats;
 }

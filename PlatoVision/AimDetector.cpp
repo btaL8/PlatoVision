@@ -350,6 +350,35 @@ namespace
                     centerError <= ballRadius * 0.65f)
                 {
                     result.direction = refined;
+
+                    // On a long, bright guide use its intensity distribution
+                    // to reduce binary-mask pixel quantization.
+                    if (!faint && length >= 6.0f * ballRadius)
+                    {
+                        const cv::Point2f across(-refined.y, refined.x);
+                        double sw = 0.0, su = 0.0, sv = 0.0, suu = 0.0, suv = 0.0;
+                        for (const auto& p : support)
+                        {
+                            const auto delta = p - fitCenter;
+                            const double u = delta.dot(refined), v = delta.dot(across);
+                            const auto& color = bgr.ptr<cv::Vec3b>(cvRound(p.y))[cvRound(p.x)];
+                            const double weight = (std::max)(0, neutralLevel(color) - 165);
+                            sw += weight;
+                            su += weight * u;
+                            sv += weight * v;
+                            suu += weight * u * u;
+                            suv += weight * u * v;
+                        }
+                        const double spread = sw * suu - su * su;
+                        if (spread > 0.0)
+                        {
+                            const double slope = (sw * suv - su * sv) / spread;
+                            constexpr double maximumSubpixelSlope = 0.00139626; // tan(0.08 degrees)
+                            if (std::abs(slope) <= maximumSubpixelSlope)
+                                result.direction = (refined + across * static_cast<float>(slope)) *
+                                    static_cast<float>(1.0 / std::sqrt(1.0 + slope * slope));
+                        }
+                    }
                 }
             }
         }

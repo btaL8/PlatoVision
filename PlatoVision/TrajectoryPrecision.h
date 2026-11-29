@@ -14,7 +14,8 @@ namespace TrajectoryPrecision
         std::optional<TrajectorySegment> partialLeg;
     };
 
-    void refineCueCenter(const cv::Mat& frame, DetectedBall& cue);
+    void refineCueCenter(const cv::Mat& frame, DetectedBall& cue,
+        cv::Point2f* motionCenter = nullptr);
 
     VisibleCuePath visibleCuePath(
         std::span<const TrajectorySegment> path,

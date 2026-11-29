@@ -34,8 +34,12 @@ namespace
     }
 }
 
-void TrajectoryPrecision::refineCueCenter(const cv::Mat& frame, DetectedBall& cue)
+void TrajectoryPrecision::refineCueCenter(const cv::Mat& frame, DetectedBall& cue,
+    cv::Point2f* motionCenter)
 {
+    if (motionCenter)
+        *motionCenter = cue.center;
+
     if (frame.type() != CV_8UC3 || frame.empty() || !cue.isCueBall ||
         !std::isfinite(cue.center.x) || !std::isfinite(cue.center.y) ||
         !std::isfinite(cue.radius) || cue.radius <= 0.0f)
@@ -55,6 +59,8 @@ void TrajectoryPrecision::refineCueCenter(const cv::Mat& frame, DetectedBall& cu
 
     double mass = 0.0, momentX = 0.0, momentY = 0.0;
     int support = 0;
+    double coreMass = 0.0, coreX = 0.0, coreY = 0.0;
+    int coreSupport = 0;
 
     for (int y = centerY - half; y <= centerY + half; ++y)
     {
@@ -76,6 +82,17 @@ void TrajectoryPrecision::refineCueCenter(const cv::Mat& frame, DetectedBall& cu
             momentY += static_cast<double>(weight) * y;
             mass += weight;
             ++support;
+
+            if (motionCenter && neutral > 185)
+            {
+                // Flatten brightness inside the visible white core so a
+                // highlight has less leverage over the center estimate.
+                const double coreWeight = std::sqrt(neutral - 185.0);
+                coreMass += coreWeight;
+                coreX += coreWeight * x;
+                coreY += coreWeight * y;
+                ++coreSupport;
+            }
         }
     }
 
@@ -84,8 +101,21 @@ void TrajectoryPrecision::refineCueCenter(const cv::Mat& frame, DetectedBall& cu
 
     const cv::Point2f refined(static_cast<float>(momentX / mass),
         static_cast<float>(momentY / mass));
-    if (cv::norm(refined - cue.center) <= 0.33f * cue.radius)
+    const auto detected = cue.center;
+    if (cv::norm(refined - detected) <= 0.33f * cue.radius)
         cue.center = refined;
+    if (!motionCenter)
+        return;
+
+    *motionCenter = cue.center;
+    if (coreSupport >= 0.55f * support)
+    {
+        const cv::Point2f core(static_cast<float>(coreX / coreMass),
+            static_cast<float>(coreY / coreMass));
+        if (cv::norm(core - refined) <= 0.12f * cue.radius &&
+            cv::norm(core - detected) <= 0.33f * cue.radius)
+            *motionCenter = core;
+    }
 }
 
 TrajectoryPrecision::VisibleCuePath TrajectoryPrecision::visibleCuePath(
