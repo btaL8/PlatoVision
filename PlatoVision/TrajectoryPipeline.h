@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstddef>
 #include <optional>
+#include <span>
 
 struct LiveAnalysisStats
 {
@@ -44,11 +45,18 @@ private:
         std::optional<float> power,
         Clock::time_point captured);
 
-    bool drawCuePath(
+    bool drawPrediction(
         cv::Mat& frame,
         const cv::Rect& tableRect,
         const TableModel& table,
         const PhysicsResult& prediction);
+
+    bool drawPath(
+        cv::Mat& frame,
+        const cv::Rect& tableRect,
+        const TableModel& table,
+        std::span<const TrajectorySegment> path,
+        bool target);
 
     BallDetector ballDetector_;
     PocketDetector pocketDetector_;

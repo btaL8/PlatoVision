@@ -7,6 +7,9 @@ namespace
 {
     constexpr float EPS = 0.001f;
     constexpr float RADIANS_TO_DEGREES = 57.2957795f;
+    constexpr float RIGHT_OBLIQUE_SLOPE = 0.674653f;
+    constexpr float RIGHT_OBLIQUE_MIN = 15.0f;
+    constexpr float RIGHT_OBLIQUE_MAX = 30.0f;
 
     float calibrationWeight(float angle, float minAngle, float maxAngle)
     {
@@ -194,10 +197,11 @@ namespace ReboundCalibration
                         float fittedAngle = angle
                             - 5.322437f * (1.0f - std::exp(-angle / 4.923553f));
                         // Oblique right-rail shots in this interval favor a slope fit.
-                        const float obliqueWeight = calibrationWeight(angle, 15.0f, 30.0f);
+                        const float obliqueWeight =
+                            calibrationWeight(angle, RIGHT_OBLIQUE_MIN, RIGHT_OBLIQUE_MAX);
                         if (obliqueWeight > 0.0f)
                         {
-                            const float obliqueAngle = std::atan(0.674653f * reflectedSlope)
+                            const float obliqueAngle = std::atan(RIGHT_OBLIQUE_SLOPE * reflectedSlope)
                                 * RADIANS_TO_DEGREES;
                             fittedAngle += obliqueWeight * (obliqueAngle - fittedAngle);
                         }
@@ -246,6 +250,21 @@ namespace ReboundCalibration
             }
         }
         return dir;
+    }
+
+    cv::Point2f adjustFirstObjectDirection(cv::Point2f dir, cv::Point2f normal)
+    {
+        if (normal.x != -1.0f || normal.y != 0.0f)
+            return dir;
+
+        // The measured blue-ball rebound at roughly 20 degrees agreed with
+        // the existing oblique right-cushion calibration.
+        const float angle = std::atan2(std::abs(dir.y), std::abs(dir.x)) * RADIANS_TO_DEGREES;
+        const float weight = calibrationWeight(angle, RIGHT_OBLIQUE_MIN, RIGHT_OBLIQUE_MAX);
+        if (weight <= 0.0f)
+            return dir;
+
+        return normalize({dir.x, dir.y * (1.0f + weight * (RIGHT_OBLIQUE_SLOPE - 1.0f))});
     }
 
     std::optional<float> remainingVerticalTravel(

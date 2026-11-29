@@ -27,6 +27,9 @@ namespace ReboundCalibration
         std::optional<float> shotPower,
         ReboundState& state);
 
+    cv::Point2f adjustFirstObjectDirection(
+        cv::Point2f reflectedDirection, cv::Point2f normal);
+
     std::optional<float> remainingVerticalTravel(
         const cv::Point2f& start,
         const cv::Point2f& direction,
