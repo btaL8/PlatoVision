@@ -1,0 +1,48 @@
+param(
+    [string]$Python = "python.exe",
+    [string]$Engine = "x64\Release\PlatoVision.exe"
+)
+
+$ErrorActionPreference = "Stop"
+$root = Split-Path -Parent $PSScriptRoot
+Push-Location -LiteralPath $root
+try {
+    $pythonPath = (Get-Command $Python -CommandType Application).Source
+    $enginePath = (Resolve-Path -LiteralPath $Engine).Path
+    $scriptPath = Join-Path $PSScriptRoot "live_physics_calibration.py"
+    $directory = Join-Path $root "live-calibration-data"
+    New-Item -ItemType Directory -Path $directory -Force | Out-Null
+
+    & $pythonPath -c "import numpy, scipy, sklearn"
+    if ($LASTEXITCODE -ne 0) {
+        throw "Install numpy, scipy and scikit-learn in the Python environment selected by -Python."
+    }
+
+    $arguments = '"{0}" "{1}" --engine "{2}" --watch' -f $scriptPath, $directory, $enginePath
+    $worker = Start-Process -FilePath $pythonPath -ArgumentList $arguments -WorkingDirectory $root `
+        -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $directory "worker.log") `
+        -RedirectStandardError (Join-Path $directory "worker-errors.log")
+    try {
+        if (-not $worker.HasExited) {
+            $worker.PriorityClass = "BelowNormal"
+        }
+        & $enginePath --scrcpy-timed --live-calibrate "live-calibration-data"
+        $engineResult = $LASTEXITCODE
+    }
+    finally {
+        if (-not $worker.HasExited) {
+            Stop-Process -InputObject $worker
+            $worker.WaitForExit()
+        }
+    }
+
+    if ($engineResult -ne 0) {
+        exit $engineResult
+    }
+    # The collector flushes the last completed shot when PlatoVision exits.
+    & $pythonPath $scriptPath $directory --engine $enginePath
+    exit $LASTEXITCODE
+}
+finally {
+    Pop-Location
+}

@@ -36,6 +36,9 @@
     <ClCompile Include="PhysicsCalibrator.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="LivePhysicsCalibrator.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="MotionTracker.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -93,6 +96,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="PhysicsCalibrator.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="LivePhysicsCalibrator.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="MotionTracker.h">

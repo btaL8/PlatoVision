@@ -4,6 +4,8 @@
 #include <vector>
 #include "PocketDetector.h"
 
+class LivePhysicsProfile;
+
 struct CushionSegment
 {
     cv::Point2f start;
@@ -28,6 +30,7 @@ public:
     TableModel build(
         const cv::Rect& tableRect,
         const std::vector<DetectedPocket>& pockets,
-        float ballRadius
+        float ballRadius,
+        const LivePhysicsProfile* profile = nullptr
     );
 };

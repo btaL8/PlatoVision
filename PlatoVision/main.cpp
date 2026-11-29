@@ -32,6 +32,7 @@
 #include "TrajectoryPipeline.h"
 #include "TrajectoryValidator.h"
 #include "TrajectoryErrorAnalyzer.h"
+#include "LivePhysicsCalibrator.h"
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
@@ -378,7 +379,7 @@ static int readTimedScrcpyPacket(AVIOContext* input, AVPacket* packet,
 }
 
 // Independent capture, analysis and UI.
-static int runThreadedLivePreview(bool timedScrcpy)
+static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutput = nullptr)
 {
     using Clock = std::chrono::steady_clock;
     constexpr const char* liveWindow = "PlatoVision Live H264";
@@ -710,7 +711,13 @@ static int runThreadedLivePreview(bool timedScrcpy)
             {
                 try
                 {
-                    TrajectoryPipeline trajectoryPipeline;
+                    std::unique_ptr<LivePhysicsCalibrator> calibration;
+                    if (calibrationOutput)
+                    {
+                        calibration = std::make_unique<LivePhysicsCalibrator>(calibrationOutput);
+                        std::cout << "Live physics calibration logging to " << calibrationOutput << '\n';
+                    }
+                    TrajectoryPipeline trajectoryPipeline(calibration.get());
                     std::uint64_t lastSequence = 0;
 
                     while (!stop.stop_requested())
@@ -900,9 +907,23 @@ int main(int argc, char* argv[])
     {
         if (argc == 3)
             return TrajectoryErrorAnalyzer::analyzeCsv(argv[2]);
-        std::cerr << "Usage: PlatoVision --analyze-cue-replays replay.csv\n";
+        if (argc == 5 && std::string_view(argv[3]) == "--live-profile")
+        {
+            const auto profile = LivePhysicsProfile::load(argv[4]);
+            if (!profile)
+            {
+                std::cerr << "Invalid live calibration profile.\n";
+                return 2;
+            }
+            return TrajectoryErrorAnalyzer::analyzeCsv(argv[2], profile.get());
+        }
+        std::cerr << "Usage: PlatoVision --analyze-cue-replays replay.csv [--live-profile path]\n";
         return 2;
     }
+
+    if (argc == 4 && std::string_view(argv[1]) == "--scrcpy-timed" &&
+        std::string_view(argv[2]) == "--live-calibrate")
+        return runThreadedLivePreview(true, argv[3]);
 
     constexpr bool livePreviewTest = true;
     if (livePreviewTest)
