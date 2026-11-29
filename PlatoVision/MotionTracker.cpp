@@ -66,6 +66,13 @@ namespace
         return a.x * b.y - a.y * b.x;
     }
 
+    bool plausibleVelocity(const cv::Point2f& velocity, const TableModel& table)
+    {
+        // Leave headroom above the fastest recorded shot. Larger jumps are
+        // cue placement or tracking changes, and cannot supply shot speed.
+        return table.bounds.height <= 0.0f || cv::norm(velocity) <= 4.0 * table.bounds.height;
+    }
+
     std::optional<ObservedCushionContact> observeContact(
         std::span<const MotionSample> before, std::span<const MotionSample> after,
         const TableModel& table)
@@ -78,7 +85,8 @@ namespace
         const auto incoming = fitMotion(before, origin);
         const auto outgoing = fitMotion(after, origin);
         const float radius = table.ballRadius;
-        if (incoming.residual > 0.25 * radius || outgoing.residual > 0.25 * radius)
+        if (incoming.residual > 0.25 * radius || outgoing.residual > 0.25 * radius ||
+            !plausibleVelocity(incoming.velocity, table) || !plausibleVelocity(outgoing.velocity, table))
             return std::nullopt;
 
         std::optional<ObservedCushionContact> best;
@@ -238,8 +246,9 @@ TimedCueMotion MotionTracker::observeCue(
     if (fit.residual <= 0.30 * table.ballRadius &&
         cv::norm(fit.velocity) * elapsed > 0.20 * table.ballRadius)
     {
-        result.velocity = fit.velocity;
         result.moving = true;
+        if (plausibleVelocity(fit.velocity, table))
+            result.velocity = fit.velocity;
     }
     return result;
 }
