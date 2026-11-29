@@ -770,7 +770,6 @@ static int runThreadedLivePreview(bool timedScrcpy)
 
         // Only the main thread calls OpenCV HighGUI functions.
         std::uint64_t shownLive = 0, shownAnalysis = 0;
-        bool showingUnannotated = false;
         std::optional<double> shownContact;
         std::uint64_t displayCount = 0;
         std::uint64_t lastDecoded = 0, lastAnalyzed = 0, lastDisplayed = 0;
@@ -797,20 +796,12 @@ static int runThreadedLivePreview(bool timedScrcpy)
                 shownLive = live.sequence;
                 ++displayCount;
             }
-            // A slow analysis result belongs only to its own image. Once it
-            // falls behind, show the newest real frame until analysis catches up.
-            const bool current = !result.image.empty() && live.sequence - result.sequence <= 2 &&
-                live.received - result.received <= std::chrono::milliseconds(50) &&
-                (!(live.mediaTime && result.mediaTime) ||
-                    *live.mediaTime - *result.mediaTime <= std::chrono::milliseconds(50));
-            const bool unannotated = !current;
-            const auto& shown = current ? result : live;
-            if (!shown.image.empty() &&
-                (shown.sequence != shownAnalysis || showingUnannotated != unannotated))
+            // The live window follows capture. Keep each completed analysis
+            // visible in its own window on the exact frame it analyzed.
+            if (result.sequence != shownAnalysis && !result.image.empty())
             {
-                cv::imshow(analysisWindow, shown.image);
-                shownAnalysis = shown.sequence;
-                showingUnannotated = unannotated;
+                cv::imshow(analysisWindow, result.image);
+                shownAnalysis = result.sequence;
             }
 
             if (contact && (!shownContact || *shownContact != contact->timestamp))
@@ -853,8 +844,8 @@ static int runThreadedLivePreview(bool timedScrcpy)
                         << " | Cue: " << stats.cueFound
                         << " | Aim: " << stats.aimValid
                         << " | Geometry: " << stats.geometryValid
-                        << " | Prediction: " << (current && stats.predictionValid);
-                    if (current && stats.motion.velocity)
+                        << " | Prediction: " << stats.predictionValid;
+                    if (stats.motion.velocity)
                         std::cout << " | Cue speed: " << cv::norm(*stats.motion.velocity) << " px/s";
                     std::cout << '\n';
                 }
