@@ -22,7 +22,7 @@ namespace
         {
             const cv::Point2f center = start + direction * distance;
             bool warm = false;
-            for (int side = -1; side <= 1; ++side)
+            for (int side = -2; side <= 2; ++side)
             {
                 const cv::Point2f point = center + across * (0.5f * step * side);
                 const int x = cvRound(point.x);
@@ -48,6 +48,328 @@ namespace
 
         return false;
     }
+
+    int neutralLevel(const cv::Vec3b& color)
+    {
+        return (std::min)({color[0], color[1], color[2]});
+    }
+
+    bool sampleColor(const cv::Mat& bgr, const cv::Point2f& point, cv::Vec3b& color)
+    {
+        const int x = cvRound(point.x);
+        const int y = cvRound(point.y);
+        if (x < 0 || x >= bgr.cols || y < 0 || y >= bgr.rows)
+            return false;
+
+        color = bgr.ptr<cv::Vec3b>(y)[x];
+        return true;
+    }
+
+    bool isGreenFelt(const cv::Vec3b& color)
+    {
+        return color[1] - color[2] >= 25 && color[1] - color[0] >= 25;
+    }
+
+    bool hasFeltContrast(
+        const cv::Mat& bgr,
+        const cv::Point2f& start,
+        const cv::Point2f& direction,
+        float length,
+        float radius)
+    {
+        const cv::Point2f across(-direction.y, direction.x);
+        const float step = (std::max)(1.0f, 0.25f * radius);
+        const float shoulder = (std::max)(3.0f, 0.625f * radius);
+        int tested = 0;
+        int supported = 0;
+
+        for (float distance = step; distance < length - step; distance += step)
+        {
+            ++tested;
+            const cv::Point2f center = start + direction * distance;
+            cv::Vec3b left, right;
+            if (!sampleColor(bgr, center - across * shoulder, left) ||
+                !sampleColor(bgr, center + across * shoulder, right) ||
+                !isGreenFelt(left) || !isGreenFelt(right))
+                continue;
+
+            // The guide may be antialiased and the Hough segment can lie on its edge.
+            cv::Vec3b peak{};
+            for (int i = -2; i <= 2; ++i)
+            {
+                cv::Vec3b color;
+                if (sampleColor(bgr, center + across * (i * 0.5f * step), color) &&
+                    neutralLevel(color) > neutralLevel(peak))
+                    peak = color;
+            }
+
+            const int background = (std::max)(neutralLevel(left), neutralLevel(right));
+            if (neutralLevel(peak) >= background + 10 &&
+                peak[1] - peak[2] >= 10 && peak[2] - peak[0] <= 22)
+                ++supported;
+        }
+
+        return tested > 0 && supported >= 0.70f * tested;
+    }
+
+    cv::Mat faintGuideMask(const cv::Mat& bgr, float radius)
+    {
+        cv::Mat neutral(bgr.size(), CV_8UC1);
+        for (int y = 0; y < bgr.rows; ++y)
+        {
+            const auto* colors = bgr.ptr<cv::Vec3b>(y);
+            auto* row = neutral.ptr<uchar>(y);
+            for (int x = 0; x < bgr.cols; ++x)
+                row[x] = static_cast<uchar>(neutralLevel(colors[x]));
+        }
+
+        // Remove the felt's slowly varying brightness and retain thin bright details.
+        const int kernelSize = (std::max)(3, 2 * cvRound(radius * 0.25f) + 1);
+        const auto kernel = cv::getStructuringElement(cv::MORPH_RECT, {kernelSize, kernelSize});
+        cv::Mat contrast;
+        cv::morphologyEx(neutral, contrast, cv::MORPH_TOPHAT, kernel);
+
+        for (int y = 0; y < bgr.rows; ++y)
+        {
+            const auto* colors = bgr.ptr<cv::Vec3b>(y);
+            auto* row = contrast.ptr<uchar>(y);
+            for (int x = 0; x < bgr.cols; ++x)
+            {
+                const auto& pixel = colors[x];
+                const int blue = pixel[0], green = pixel[1], red = pixel[2];
+                const bool tintedByFelt = blue >= 45 && green - red >= 12 && green - blue <= 110;
+                row[x] = row[x] >= 24 && tintedByFelt ? 255 : 0;
+            }
+        }
+
+        return contrast;
+    }
+
+    DetectedAim detectGuide(
+        const cv::Mat& bgr,
+        cv::Mat& mask,
+        const cv::Point2f& localCenter,
+        float ballRadius,
+        bool faint)
+    {
+        DetectedAim result{};
+        const float minimumLength = ballRadius * (faint ? 4.0f : 3.0f);
+        const float maximumGap = ballRadius * (faint ? 1.5f : 2.0f);
+        const float maximumAlignmentError = ballRadius * (faint ? 0.45f : 0.65f);
+        const float maximumStartDistance = ballRadius * (faint ? 3.0f : 4.0f);
+        cv::circle(mask, localCenter, cvRound(ballRadius * 1.15f), cv::Scalar(0), -1);
+
+        std::vector<cv::Vec4i> lines;
+        cv::HoughLinesP(mask, lines, 1, CV_PI / 720.0, 12, minimumLength, maximumGap);
+
+        float bestScore = 0.55f;
+        cv::Point2f bestA, bestB;
+
+        for (const auto& line : lines)
+        {
+            cv::Point2f a(static_cast<float>(line[0]), static_cast<float>(line[1]));
+            cv::Point2f b(static_cast<float>(line[2]), static_cast<float>(line[3]));
+            float startDistance = static_cast<float>(cv::norm(a - localCenter));
+            const float endDistance = static_cast<float>(cv::norm(b - localCenter));
+            if (startDistance > endDistance)
+            {
+                std::swap(a, b);
+                startDistance = endDistance;
+            }
+
+            cv::Point2f direction = b - a;
+            const float length = static_cast<float>(cv::norm(direction));
+            if (length < minimumLength || startDistance > maximumStartDistance)
+                continue;
+
+            direction *= 1.0f / length;
+            const cv::Point2f delta = a - localCenter;
+            const float error = std::abs(delta.x * direction.y - delta.y * direction.x);
+            if (error > maximumAlignmentError || delta.dot(direction) <= 0.0f)
+                continue;
+
+            // Use the same confidence scale for both passes.
+            const float alignment = 1.0f - error / (0.65f * ballRadius);
+            const float proximity = 1.0f - startDistance / (4.0f * ballRadius);
+            const float lengthScore = (std::min)(1.0f, length / (15.0f * ballRadius));
+            const float score = alignment * 0.50f + proximity * 0.25f + lengthScore * 0.25f;
+            if (score <= bestScore ||
+                (faint && !hasFeltContrast(bgr, a, direction, length, ballRadius)) ||
+                looksLikeCueShaft(bgr, a, direction, length, ballRadius))
+                continue;
+
+            bestScore = score;
+            bestA = a;
+            bestB = b;
+            result.start = localCenter;
+            result.direction = direction;
+            result.confidence = score;
+            result.valid = true;
+        }
+
+        if (!result.valid)
+            return result;
+
+        // Refine the initial Hough direction.
+
+        cv::Point2f a = bestA;
+        cv::Point2f b = bestB;
+
+        cv::Point2f direction = result.direction;
+
+        float length = static_cast<float>(
+            cv::norm(b - a)
+            );
+
+        float stripWidth = (std::max)(
+            2.0f,
+            ballRadius * 0.18f
+            );
+
+        int padding = cvRound(stripWidth) + 2;
+
+        int left = cvFloor(
+            (std::min)(a.x, b.x)
+        ) - padding;
+
+        int top = cvFloor(
+            (std::min)(a.y, b.y)
+        ) - padding;
+
+        int right = cvCeil(
+            (std::max)(a.x, b.x)
+        ) + padding;
+
+        int bottom = cvCeil(
+            (std::max)(a.y, b.y)
+        ) + padding;
+
+        cv::Rect searchRect(
+            left,
+            top,
+            right - left + 1,
+            bottom - top + 1
+        );
+
+        searchRect &= cv::Rect(
+            0, 0, mask.cols, mask.rows
+        );
+
+        std::vector<cv::Point2f> support;
+
+        for (int y = searchRect.y;
+            y < searchRect.y + searchRect.height;
+            ++y)
+        {
+            const uchar* row = mask.ptr<uchar>(y);
+
+            for (int x = searchRect.x;
+                x < searchRect.x + searchRect.width;
+                ++x)
+            {
+                if (row[x] == 0)
+                    continue;
+
+                cv::Point2f p(
+                    static_cast<float>(x),
+                    static_cast<float>(y)
+                );
+
+                cv::Point2f delta = p - a;
+
+                float along = delta.dot(direction);
+
+                if (along < length * 0.08f ||
+                    along > length * 0.92f)
+                    continue;
+
+                float perpendicular = std::abs(
+                    delta.x * direction.y -
+                    delta.y * direction.x
+                );
+
+                if (perpendicular > stripWidth)
+                    continue;
+
+                support.push_back(p);
+            }
+        }
+
+        if (support.size() >= 12)
+        {
+            cv::Vec4f fitted;
+
+            cv::fitLine(
+                support,
+                fitted,
+                cv::DIST_HUBER,
+                0,
+                0.01,
+                0.001
+            );
+
+            cv::Point2f refined(
+                fitted[0],
+                fitted[1]
+            );
+
+            float magnitude = static_cast<float>(
+                cv::norm(refined)
+                );
+
+            if (std::isfinite(magnitude) &&
+                magnitude > 0.0001f)
+            {
+                refined *= 1.0f / magnitude;
+
+                if (refined.dot(direction) < 0.0f)
+                    refined *= -1.0f;
+
+                cv::Point2f fitCenter(
+                    fitted[2],
+                    fitted[3]
+                );
+
+                cv::Point2f offset =
+                    localCenter - fitCenter;
+
+                float centerError = std::abs(
+                    offset.x * refined.y -
+                    offset.y * refined.x
+                );
+
+                float agreement =
+                    refined.dot(direction);
+
+                float minAgreement =
+                    static_cast<float>(
+                        std::cos(3.0 * CV_PI / 180.0)
+                        );
+
+                if (agreement >= minAgreement &&
+                    centerError <= ballRadius * 0.65f)
+                {
+                    result.direction = refined;
+                }
+            }
+        }
+
+        // Draw the same ray that the physics engine receives.
+        const float endDistance = (bestB - localCenter).dot(result.direction);
+        result.end = localCenter + result.direction * endDistance;
+        result.angle = static_cast<float>(
+            std::atan2(result.direction.y, result.direction.x) * 180.0 / CV_PI);
+        return result;
+    }
+
+    void translateAim(DetectedAim& aim, const cv::Point2f& offset)
+    {
+        if (aim.valid)
+        {
+            aim.start += offset;
+            aim.end += offset;
+        }
+    }
 }
 
 DetectedAim AimDetector::detect(
@@ -56,316 +378,58 @@ DetectedAim AimDetector::detect(
     const cv::Point2f& cueBallCenter,
     float ballRadius)
 {
-    DetectedAim result{};
-
     if (frame.empty() ||
         tableRect.empty() ||
         !std::isfinite(cueBallCenter.x) ||
         !std::isfinite(cueBallCenter.y) ||
         !std::isfinite(ballRadius) ||
         ballRadius <= 0.0f)
-        return result;
+        return {};
 
-    cv::Rect roi = tableRect &
-        cv::Rect(0, 0, frame.cols, frame.rows);
-
+    const cv::Rect roi = tableRect & cv::Rect(0, 0, frame.cols, frame.rows);
     if (roi.empty())
-        return result;
+        return {};
 
     cv::Mat bgr;
-
     if (frame.type() == CV_8UC4)
-        cv::cvtColor(frame(roi), bgr,
-            cv::COLOR_BGRA2BGR);
+        cv::cvtColor(frame(roi), bgr, cv::COLOR_BGRA2BGR);
     else if (frame.type() == CV_8UC3)
         bgr = frame(roi);
     else
-        return result;
+        return {};
 
-    cv::Mat hsv;
+    cv::Mat hsv, mask;
     cv::cvtColor(bgr, hsv, cv::COLOR_BGR2HSV);
+    cv::inRange(hsv, cv::Scalar(0, 0, 170), cv::Scalar(180, 65, 255), mask);
 
-    cv::Mat mask;
-
-    cv::inRange(
-        hsv,
-        cv::Scalar(0, 0, 170),
-        cv::Scalar(180, 65, 255),
-        mask
-    );
-
-    const cv::Point2f roiOffset(
-        static_cast<float>(roi.x),
-        static_cast<float>(roi.y)
-    );
-
-    cv::Point2f localCenter =
-        cueBallCenter - roiOffset;
-
-    cv::circle(
-        mask,
-        localCenter,
-        cvRound(ballRadius * 1.15f),
-        cv::Scalar(0),
-        -1
-    );
-
-    std::vector<cv::Vec4i> lines;
-
-    cv::HoughLinesP(
-        mask,
-        lines,
-        1,
-        CV_PI / 720.0,
-        12,
-        ballRadius * 3.0f,
-        ballRadius * 2.0f
-    );
-
-    float bestScore = 0.0f;
-
-    cv::Point2f bestA;
-    cv::Point2f bestB;
-
-    for (const auto& line : lines)
+    const cv::Point2f roiOffset(static_cast<float>(roi.x), static_cast<float>(roi.y));
+    const cv::Point2f localCenter = cueBallCenter - roiOffset;
+    auto result = detectGuide(bgr, mask, localCenter, ballRadius, false);
+    if (result.valid)
     {
-        cv::Point2f a(
-            static_cast<float>(line[0] + roi.x),
-            static_cast<float>(line[1] + roi.y)
-        );
-
-        cv::Point2f b(
-            static_cast<float>(line[2] + roi.x),
-            static_cast<float>(line[3] + roi.y)
-        );
-
-        float da = static_cast<float>(
-            cv::norm(a - cueBallCenter));
-
-        float db = static_cast<float>(
-            cv::norm(b - cueBallCenter));
-
-        if (da > db)
-        {
-            std::swap(a, b);
-            std::swap(da, db);
-        }
-
-        cv::Point2f direction = b - a;
-
-        float length = static_cast<float>(
-            cv::norm(direction));
-
-        if (length < ballRadius * 3.0f)
-            continue;
-
-        direction *= 1.0f / length;
-
-        cv::Point2f delta = a - cueBallCenter;
-
-        float error = std::abs(
-            delta.x * direction.y -
-            delta.y * direction.x
-        );
-
-        if (error > ballRadius * 0.65f)
-            continue;
-
-        if (da > ballRadius * 4.0f)
-            continue;
-
-        if (delta.dot(direction) <= 0.0f)
-            continue;
-
-        float alignment = 1.0f -
-            error / (ballRadius * 0.65f);
-
-        float proximity = 1.0f -
-            da / (ballRadius * 4.0f);
-
-        float lengthScore = (std::min)(
-            1.0f,
-            length / (ballRadius * 15.0f)
-            );
-
-        float score =
-            alignment * 0.50f +
-            proximity * 0.25f +
-            lengthScore * 0.25f;
-
-        if (score > bestScore && score > 0.55f &&
-            !looksLikeCueShaft(bgr, a - roiOffset, direction, length, ballRadius))
-        {
-            bestScore = score;
-
-            bestA = a;
-            bestB = b;
-
-            result.start = cueBallCenter;
-            result.direction = direction;
-
-            result.confidence = score;
-            result.valid = true;
-        }
-    }
-
-    if (!result.valid)
+        translateAim(result, roiOffset);
         return result;
-
-    // Refine the initial Hough direction.
-
-    cv::Point2f a = bestA - roiOffset;
-    cv::Point2f b = bestB - roiOffset;
-
-    cv::Point2f direction = result.direction;
-
-    float length = static_cast<float>(
-        cv::norm(b - a)
-        );
-
-    float stripWidth = (std::max)(
-        2.0f,
-        ballRadius * 0.18f
-        );
-
-    int padding = cvRound(stripWidth) + 2;
-
-    int left = cvFloor(
-        (std::min)(a.x, b.x)
-    ) - padding;
-
-    int top = cvFloor(
-        (std::min)(a.y, b.y)
-    ) - padding;
-
-    int right = cvCeil(
-        (std::max)(a.x, b.x)
-    ) + padding;
-
-    int bottom = cvCeil(
-        (std::max)(a.y, b.y)
-    ) + padding;
-
-    cv::Rect searchRect(
-        left,
-        top,
-        right - left + 1,
-        bottom - top + 1
-    );
-
-    searchRect &= cv::Rect(
-        0, 0, mask.cols, mask.rows
-    );
-
-    std::vector<cv::Point2f> support;
-
-    for (int y = searchRect.y;
-        y < searchRect.y + searchRect.height;
-        ++y)
-    {
-        const uchar* row = mask.ptr<uchar>(y);
-
-        for (int x = searchRect.x;
-            x < searchRect.x + searchRect.width;
-            ++x)
-        {
-            if (row[x] == 0)
-                continue;
-
-            cv::Point2f p(
-                static_cast<float>(x),
-                static_cast<float>(y)
-            );
-
-            cv::Point2f delta = p - a;
-
-            float along = delta.dot(direction);
-
-            if (along < length * 0.08f ||
-                along > length * 0.92f)
-                continue;
-
-            float perpendicular = std::abs(
-                delta.x * direction.y -
-                delta.y * direction.x
-            );
-
-            if (perpendicular > stripWidth)
-                continue;
-
-            support.push_back(p);
-        }
     }
 
-    if (support.size() >= 12)
-    {
-        cv::Vec4f fitted;
+    // A rail highlight can mimic a faint guide when the ball is near the table edge.
+    // Search only the interior of the felt in a window around the cue ball.
+    if (ballRadius * 4.0f >= (std::min)(bgr.cols, bgr.rows) ||
+        localCenter.x < 0 || localCenter.x >= bgr.cols ||
+        localCenter.y < 0 || localCenter.y >= bgr.rows)
+        return {};
 
-        cv::fitLine(
-            support,
-            fitted,
-            cv::DIST_HUBER,
-            0,
-            0.01,
-            0.001
-        );
+    const int margin = cvRound(1.75f * ballRadius);
+    const int reach = cvRound(20.0f * ballRadius);
+    const int x = cvRound(localCenter.x), y = cvRound(localCenter.y);
+    const cv::Rect felt(margin, margin, bgr.cols - 2 * margin, bgr.rows - 2 * margin);
+    const cv::Rect window = felt & cv::Rect(x - reach, y - reach, 2 * reach + 1, 2 * reach + 1);
+    if (window.empty())
+        return {};
 
-        cv::Point2f refined(
-            fitted[0],
-            fitted[1]
-        );
-
-        float magnitude = static_cast<float>(
-            cv::norm(refined)
-            );
-
-        if (std::isfinite(magnitude) &&
-            magnitude > 0.0001f)
-        {
-            refined *= 1.0f / magnitude;
-
-            if (refined.dot(direction) < 0.0f)
-                refined *= -1.0f;
-
-            cv::Point2f fitCenter(
-                fitted[2],
-                fitted[3]
-            );
-
-            cv::Point2f offset =
-                localCenter - fitCenter;
-
-            float centerError = std::abs(
-                offset.x * refined.y -
-                offset.y * refined.x
-            );
-
-            float agreement =
-                refined.dot(direction);
-
-            float minAgreement =
-                static_cast<float>(
-                    std::cos(3.0 * CV_PI / 180.0)
-                    );
-
-            if (agreement >= minAgreement &&
-                centerError <= ballRadius * 0.65f)
-            {
-                result.direction = refined;
-            }
-        }
-    }
-
-    // Draw the same ray that the physics engine receives.
-    const float endDistance = (bestB - cueBallCenter).dot(result.direction);
-    result.end = cueBallCenter + result.direction * endDistance;
-
-    result.angle = static_cast<float>(
-        std::atan2(
-            result.direction.y,
-            result.direction.x
-        ) * 180.0 / CV_PI
-        );
-
+    const cv::Point2f windowOffset(static_cast<float>(window.x), static_cast<float>(window.y));
+    const cv::Mat feltPixels = bgr(window);
+    auto faintMask = faintGuideMask(feltPixels, ballRadius);
+    result = detectGuide(feltPixels, faintMask, localCenter - windowOffset, ballRadius, true);
+    translateAim(result, roiOffset + windowOffset);
     return result;
 }
