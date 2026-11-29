@@ -239,7 +239,7 @@ PhysicsResult PhysicsEngine::predict(
     if (!table.valid || !aim.valid || balls.empty())
         return result;
 
-    constexpr int MAX_REFLECTIONS = 3;
+    constexpr int MAX_CUSHION_CONTACTS = 3;
 
     int cueIndex = -1;
 
@@ -272,7 +272,9 @@ PhysicsResult PhysicsEngine::predict(
         int ignoreA,
         int ignoreB,
         std::vector<TrajectorySegment>& path,
-        PhysicsCollision* firstHit)
+        PhysicsCollision* firstHit,
+        int& cushionContacts,
+        cv::Point2f* incomingAtBall = nullptr)
         -> PhysicsCollision
         {
             dir = normalize(dir);
@@ -285,9 +287,7 @@ PhysicsResult PhysicsEngine::predict(
             bool firstHitLeftCushion = false;
             std::optional<float> remainingTravelY;
 
-            for (int bounce = 0;
-                bounce <= MAX_REFLECTIONS;
-                ++bounce)
+            for (int bounce = 0; cushionContacts < MAX_CUSHION_CONTACTS; ++bounce)
             {
                 PhysicsCollision hit = findCollision(
                     table,
@@ -330,9 +330,13 @@ PhysicsResult PhysicsEngine::predict(
                 }
 
                 if (hit.type != CollisionType::Cushion)
+                {
+                    if (hit.type == CollisionType::Ball && incomingAtBall != nullptr)
+                        *incomingAtBall = dir;
                     return hit;
+                }
 
-                if (bounce == MAX_REFLECTIONS)
+                if (++cushionContacts == MAX_CUSHION_CONTACTS)
                     return hit;
 
                 // Estimate remaining vertical travel after a direct horizontal-cushion rebound.
@@ -493,6 +497,8 @@ PhysicsResult PhysicsEngine::predict(
             return {};
         };
 
+    int cueCushionContacts = 0;
+    cv::Point2f incomingDirection = direction;
     PhysicsCollision collision = tracePath(
         cueBall.center,
         direction,
@@ -500,7 +506,9 @@ PhysicsResult PhysicsEngine::predict(
         cueIndex,
         -1,
         result.cuePath,
-        &result.firstCollision
+        &result.firstCollision,
+        cueCushionContacts,
+        &incomingDirection
     );
 
     if (!result.firstCollision.valid)
@@ -518,17 +526,7 @@ PhysicsResult PhysicsEngine::predict(
         const auto& target = balls[targetIndex];
 
         result.ghostBall = collision.position;
-
-        cv::Point2f incomingDirection = direction;
-
-        if (!result.cuePath.empty())
-        {
-            const auto& last = result.cuePath.back();
-
-            incomingDirection = normalize(
-                last.end - last.start
-            );
-        }
+        result.ghostBallValid = true;
 
         cv::Point2f objectDirection = normalize(
             target.center - collision.position
@@ -540,6 +538,7 @@ PhysicsResult PhysicsEngine::predict(
 
         if (transfer > EPS)
         {
+            int objectCushionContacts = 0;
             tracePath(
                 target.center,
                 objectDirection,
@@ -547,7 +546,8 @@ PhysicsResult PhysicsEngine::predict(
                 targetIndex,
                 cueIndex,
                 result.objectPath,
-                nullptr
+                nullptr,
+                objectCushionContacts
             );
 
             cv::Point2f remaining =
@@ -566,7 +566,8 @@ PhysicsResult PhysicsEngine::predict(
                     cueIndex,
                     targetIndex,
                     result.cuePath,
-                    nullptr
+                    nullptr,
+                    cueCushionContacts
                 );
             }
         }

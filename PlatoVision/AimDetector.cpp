@@ -153,7 +153,6 @@ DetectedAim AimDetector::detect(
             bestB = b;
 
             result.start = cueBallCenter;
-            result.end = b;
             result.direction = direction;
 
             result.confidence = score;
@@ -304,20 +303,13 @@ DetectedAim AimDetector::detect(
                 centerError <= ballRadius * 0.65f)
             {
                 result.direction = refined;
-
-                float endDistance =
-                    (bestB - cueBallCenter)
-                    .dot(refined);
-
-                if (endDistance > 0.0f)
-                {
-                    result.end =
-                        cueBallCenter +
-                        refined * endDistance;
-                }
             }
         }
     }
+
+    // Draw the same ray that the physics engine receives.
+    const float endDistance = (bestB - cueBallCenter).dot(result.direction);
+    result.end = cueBallCenter + result.direction * endDistance;
 
     result.angle = static_cast<float>(
         std::atan2(
