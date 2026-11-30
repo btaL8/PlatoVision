@@ -419,6 +419,7 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
     LiveAnalysisStats latestStats;
     std::optional<ObservedCushionContact> latestContact;
     double lastAnalysisMs = 0.0;
+    std::uint64_t skippedAnalysisFrames = 0;
     std::atomic<std::uint64_t> decodedCount{ 0 };
     std::atomic<std::uint64_t> repeatedCount{ 0 };
     std::atomic<std::uint64_t> analyzedCount{ 0 };
@@ -742,6 +743,7 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                     while (!stop.stop_requested())
                     {
                         Snapshot source;
+                        std::uint64_t skipped = 0;
                         {
                             std::unique_lock<std::mutex> lock(mutex);
                             frameReady.wait_for(lock, std::chrono::milliseconds(25), [&]
@@ -758,6 +760,7 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                                 continue;
                             }
                             source = latest;
+                            skipped = source.sequence - lastSequence - 1;
                             lastSequence = source.sequence;
                         }
 
@@ -778,6 +781,7 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                             if (stats.motion.contact)
                                 latestContact = stats.motion.contact;
                             lastAnalysisMs = ms;
+                            skippedAnalysisFrames += skipped;
                             ++analyzedCount;
                         }
                     }
@@ -799,6 +803,8 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
         std::optional<double> shownContact;
         std::uint64_t displayCount = 0;
         std::uint64_t lastDecoded = 0, lastAnalyzed = 0, lastDisplayed = 0;
+        std::uint64_t lastPublishedSequence = 0;
+        std::optional<std::chrono::microseconds> previousMediaTime;
         auto fpsStart = Clock::now();
 
         while (true)
@@ -807,6 +813,7 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
             LiveAnalysisStats stats;
             std::optional<ObservedCushionContact> contact;
             double analysisMs = 0.0;
+            std::uint64_t skipped = 0;
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 live = latest;
@@ -814,6 +821,7 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                 stats = latestStats;
                 contact = latestContact;
                 analysisMs = lastAnalysisMs;
+                skipped = skippedAnalysisFrames;
             }
 
             if (live.sequence != shownLive && !live.image.empty())
@@ -855,7 +863,18 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                     << " | Analysis FPS: " << (analyzed - lastAnalyzed) / elapsed
                     << " | Total decoded: " << decoded
                     << " | Repeated: " << repeatedCount.load()
-                    << " | Total analyzed: " << analyzed << '\n';
+                    << " | Total analyzed: " << analyzed
+                    << " | Skipped by analysis: " << skipped;
+                if (live.mediaTime && previousMediaTime && *live.mediaTime > *previousMediaTime)
+                {
+                    const auto mediaSeconds =
+                        std::chrono::duration<double>(*live.mediaTime - *previousMediaTime).count();
+                    std::cout << " | Capture PTS FPS: "
+                        << (live.sequence - lastPublishedSequence) / mediaSeconds;
+                }
+                std::cout << '\n';
+                previousMediaTime = live.mediaTime;
+                lastPublishedSequence = live.sequence;
 
                 if (result.sequence != 0)
                 {
@@ -871,6 +890,8 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                         << " | Aim: " << stats.aimValid
                         << " | Geometry: " << stats.geometryValid
                         << " | Prediction: " << stats.predictionValid;
+                    if (stats.shotPower)
+                        std::cout << " | Power: " << std::lround(100.0f * *stats.shotPower) << '%';
                     if (stats.motion.velocity)
                         std::cout << " | Cue speed: " << cv::norm(*stats.motion.velocity) << " px/s";
                     std::cout << '\n';

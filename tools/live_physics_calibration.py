@@ -45,6 +45,7 @@ class Shot:
     pockets: list
     contacts: list
     points: np.ndarray
+    capture: np.ndarray | None = None
 
     @property
     def key(self):
@@ -88,7 +89,7 @@ def read_shot(path):
         rows = csv.reader(handle)
         if next(rows, None) != [SCHEMA]:
             raise ValueError("unexpected shot schema")
-        values = {"shot": [], "bounds": [], "pocket": [], "contact": [], "point": []}
+        values = {"shot": [], "bounds": [], "pocket": [], "contact": [], "point": [], "capture": []}
         for tag, *data in rows:
             matrix = np.array(data, dtype=float)
             if not np.all(np.isfinite(matrix)):
@@ -96,6 +97,7 @@ def read_shot(path):
             values[tag].append(matrix)
     (meta,), (bounds,) = values["shot"], values["bounds"]
     pockets, contacts, points = values["pocket"], values["contact"], np.array(values["point"])
+    captures = values["capture"]
     if (len(meta) != 14 or len(bounds) != 4 or len(pockets) != 6 or
             len(contacts) > 3 or any(len(p) != 3 or p[2] <= 0 for p in pockets) or
             points.ndim != 2 or points.shape[1] != 3 or len(points) < 3 or
@@ -104,7 +106,15 @@ def read_shot(path):
             not np.all(np.diff([meta[12], *[c[0] for c in contacts]]) > 0) or
             meta[11] != -1 and not 0 <= meta[11] <= 1):
         raise ValueError("invalid shot dimensions or chronology")
-    return Shot(path, meta, bounds, pockets, contacts, points)
+    capture = None
+    if captures:
+        (capture,) = captures
+        if (len(capture) != 5 or not 0 <= capture[0] <= capture[2] <= meta[12] <= capture[3] or
+                capture[4] not in (0, 1) or
+                (meta[11] < 0 and capture[1] != -1) or
+                (meta[11] >= 0 and not 0 <= capture[1] <= capture[2])):
+            raise ValueError("invalid capture timestamps")
+    return Shot(path, meta, bounds, pockets, contacts, points, capture)
 
 
 def atomic_write(path, data):
@@ -297,10 +307,20 @@ def score_stage(stage, reference, proposed, shots, offsets, rules):
         old = np.array([a / lookup[key].radius for key, a, _ in matched])
         new = np.array([b / lookup[key].radius for key, _, b in matched])
         groups = np.asarray([lookup[key].session for key, _, _ in matched])
+        detected = [(key[0], float(row["endpoint_error_px"]), float(proposed[key]["endpoint_error_px"]))
+                    for key, row in reference.items() if key[1] == i and
+                    row["status"] == proposed[key]["status"] == "matched"]
+        detected_errors = [
+            [entry[column] / lookup[entry[0]].radius for entry in detected] for column in (1, 2)
+        ]
+        detected_p90 = [float(np.quantile(errors, 0.9)) if errors else None
+                        for errors in detected_errors]
         ordinal_scores.append({"ordinal": i, "n": len(matched),
                                "old_endpoint_ball_radii": float(old.mean()),
-                               "new_endpoint_ball_radii": float(new.mean())})
-        if new.mean() > old.mean() + 0.03:
+                               "new_endpoint_ball_radii": float(new.mean()),
+                               "detected_aim_endpoint_p90_ball_radii": detected_p90})
+        if (new.mean() > old.mean() + 0.03 or
+                len(detected) >= 10 and detected_p90[1] > detected_p90[0] + 0.03):
             return False, {"reason": "accumulated endpoint error increased", "contacts": ordinal_scores}
         improves_endpoint |= i >= stage and len(matched) >= 10 and group_improvement(old, new, groups)
 
@@ -355,36 +375,183 @@ def score_stage(stage, reference, proposed, shots, offsets, rules):
                                                     "replay_endpoint_improved": improves_endpoint}
 
 
-def measure_drag(shots):
+def drag_samples(shot):
     # Individual straight legs provide a diagnostic in table widths/s^2.
     # Range and power prediction in the game engine is validated separately.
     values = []
-    for s in shots:
-        start = s.meta[7:9]
-        time = s.meta[12]
-        endpoints = [(c[0], c[2:4]) for c in s.contacts]
-        if not endpoints:
-            endpoints = [(s.points[-1, 0], s.points[-1, 1:3])]
-        for end_time, end_point in endpoints:
-            axis = end_point - start
-            crop = s.points[(s.points[:, 0] > time + 0.045) & (s.points[:, 0] < end_time - 0.045)]
-            if len(crop) >= 8 and crop[-1, 0] - crop[0, 0] >= 0.25 and np.linalg.norm(axis) > 0:
-                t = crop[:, 0] - crop[0, 0]
-                distance = ((crop[:, 1:3] - crop[0, 1:3]) @ (axis / np.linalg.norm(axis))) / s.meta[2]
-                fit = least_squares(lambda p: p[0] * t + p[1] * t**2 - distance, (1, -0.2),
-                                    loss="soft_l1", f_scale=0.008).x
-                if fit[0] > 0 and fit[0] + 2 * fit[1] * t[-1] > 0 and fit[1] < 0:
-                    values.append(-2 * fit[1])
-            start, time = end_point, end_time
+    start, time = shot.meta[7:9], shot.meta[12]
+    endpoints = [(c[0], c[2:4]) for c in shot.contacts]
+    if not endpoints or shot.capture is not None and shot.capture[4] == 1:
+        endpoints.append((shot.points[-1, 0], shot.points[-1, 1:3]))
+    for end_time, end_point in endpoints:
+        axis = end_point - start
+        crop = shot.points[(shot.points[:, 0] > time + 0.045) & (shot.points[:, 0] < end_time - 0.045)]
+        if len(crop) >= 8 and crop[-1, 0] - crop[0, 0] >= 0.25 and np.linalg.norm(axis) > 0:
+            t = crop[:, 0] - crop[0, 0]
+            distance = ((crop[:, 1:3] - crop[0, 1:3]) @ (axis / np.linalg.norm(axis))) / shot.meta[2]
+            fit = least_squares(lambda p: p[0] * t + p[1] * t**2 - distance, (1, -0.2),
+                                loss="soft_l1", f_scale=0.008).x
+            if fit[0] > 0 and fit[0] + 2 * fit[1] * t[-1] > 0 and fit[1] < 0:
+                values.append(-2 * fit[1])
+        start, time = end_point, end_time
+    return values
+
+
+def measure_drag(shots):
+    values = [value for shot in shots if shot.contacts or shot.power >= 0 for value in drag_samples(shot)]
     return {"straight_legs": len(values),
             "median_table_widths_per_second_squared": float(np.median(values)) if values else None}
+
+
+def launch_diagnostics(shot):
+    points, meta = shot.points, shot.meta
+    wall_time = shot.contacts[0][0] if shot.contacts else math.inf
+    early = points[(points[:, 0] < wall_time) & (points[:, 0] - points[0, 0] <= 0.12)]
+    speed = fitted_error = residual = None
+    if len(early) >= 3:
+        t = early[:, 0] - early[0, 0]
+        design = np.column_stack((np.ones_like(t), t))
+        position = early[:, 1:3]
+        model = np.linalg.lstsq(design, position, rcond=None)[0]
+        velocity = model[1]
+        noise = np.linalg.norm(position - design @ model, axis=1)
+        if np.linalg.norm(velocity) * t[-1] > shot.radius:
+            residual = float(np.sqrt(np.mean(noise**2)) / shot.radius)
+            direction = meta[9:11]
+            cross = direction[0] * velocity[1] - direction[1] * velocity[0]
+            fitted_error = math.degrees(math.atan2(cross, direction @ velocity))
+            speed = float(np.linalg.norm(velocity))
+
+    stop_distance = None
+    if shot.capture is not None and shot.capture[4] == 1:
+        path = np.array([meta[7:9], *[contact[2:4] for contact in shot.contacts], points[-1, 1:3]])
+        if not shot.contacts or points[-1, 0] > shot.contacts[-1][0]:
+            stop_distance = float(np.linalg.norm(np.diff(path, axis=0), axis=1).sum())
+
+    return {
+        "shot": shot.key,
+        "session": shot.session,
+        "power_percent": float(100 * shot.power) if shot.power >= 0 else None,
+        "wall_contacts": len(shot.contacts),
+        "stored_aim_error_deg": float(meta[13]),
+        "early_motion_aim_error_deg": fitted_error,
+        "early_motion_residual_ball_radii": residual,
+        "early_speed_px_per_second": speed,
+        "complete_stop_path_px": stop_distance,
+        "deceleration_widths_per_second_squared": (
+            float(np.median(deceleration)) if (deceleration := drag_samples(shot)) else None),
+        "launch_bracket_ms": (float(1000 * (shot.capture[3] - shot.capture[2]))
+                              if shot.capture is not None else None),
+        "aim_age_at_first_motion_ms": (float(1000 * (shot.capture[3] - shot.capture[0]))
+                                       if shot.capture is not None else None),
+        "power_age_at_first_motion_ms": (float(1000 * (shot.capture[3] - shot.capture[1]))
+                                         if shot.capture is not None and shot.power >= 0 else None),
+    }
+
+
+def angle_summary(rows):
+    errors = np.array([abs(row["stored_aim_error_deg"]) for row in rows])
+    return {"shots": len(errors), "mae_deg": float(errors.mean()) if len(errors) else None,
+            "median_deg": float(np.median(errors)) if len(errors) else None,
+            "p90_deg": float(np.quantile(errors, 0.9)) if len(errors) else None}
+
+
+def power_study(rows, shots, field, pixel_units=True):
+    by_key = {s.key: s for s in shots}
+    sample = [(row["power_percent"] / 100,
+               row[field] / (by_key[row["shot"]].meta[2] if pixel_units else 1), row["session"])
+              for row in rows if row["power_percent"] is not None and row[field] is not None and
+              (row["wall_contacts"] or field != "early_speed_px_per_second" or
+               row["early_motion_residual_ball_radii"] <= 0.35)]
+    groups = np.asarray([r[2] for r in sample])
+    result = {"shots": len(sample), "sessions": len(set(groups)), "status": "collecting"}
+    if not sample:
+        return result
+    x, y = np.array([row[:2] for row in sample]).T
+    result["observed_power_percent"] = [float(100 * x.min()), float(100 * x.max())]
+    if len(sample) < 9 or len(set(groups)) < 3:
+        return result
+
+    prediction, reference, observed = [], [], []
+    for train, test in GroupKFold(n_splits=3).split(x, groups=groups):
+        a, b = x[train], y[train]
+        if len(set(np.round(a, 2))) < 3:
+            continue
+        fit = least_squares(lambda p: p[0] + p[1] * a - b,
+                            [np.median(b), 0.0],
+                            bounds=([0, 0 if pixel_units else -np.inf], np.inf), loss="soft_l1",
+                            f_scale=max(0.1 * np.median(b), 1e-6)).x
+        covered = test[(x[test] >= a.min()) & (x[test] <= a.max())]
+        observed.extend(y[covered])
+        prediction.extend(fit[0] + fit[1] * x[covered])
+        reference.extend([float(np.median(b))] * len(covered))
+    if len(observed) >= 3:
+        result.update(status="grouped_diagnostic", tested_shots=len(observed),
+                      constant_mae=float(mean_absolute_error(observed, reference)),
+                      power_mae=float(mean_absolute_error(observed, prediction)))
+    return result
+
+
+def wall_measurements(directory, shots):
+    rows = {}
+    by_wall = {}
+    for shot in shots:
+        for ordinal, contact in enumerate(shot.contacts, start=1):
+            index = int(contact[1])
+            axis = index // 2
+            plane = shot.bounds[axis] + (shot.bounds[axis + 2] if index % 2 else 0)
+            speed_in = float(np.linalg.norm(contact[4:6]))
+            speed_out = float(np.linalg.norm(contact[6:8]))
+            rows[shot.key, ordinal] = {
+                "shot": shot.key, "ordinal": ordinal, "wall": WALLS[index],
+                "power_percent": float(100 * shot.power) if shot.power >= 0 else None,
+                "plane_offset_px": float(contact[axis + 2] - plane),
+                "plane_offset_ball_radii": float((contact[axis + 2] - plane) / shot.radius),
+                "incoming_deg": float(contact[8]), "outgoing_deg": float(contact[9]),
+                "incoming_speed_px_per_second": speed_in, "outgoing_speed_px_per_second": speed_out,
+                "speed_ratio": speed_out / speed_in if speed_in else None,
+            }
+            by_wall.setdefault((WALLS[index], ordinal), []).append(rows[shot.key, ordinal])
+    if rows:
+        save_diagnostics(directory / "wall-diagnostics.csv", rows)
+    return [{"wall": wall, "ordinal": ordinal, "contacts": len(group),
+             "median_plane_offset_ball_radii": float(np.median([r["plane_offset_ball_radii"] for r in group])),
+             "power_readings": sum(r["power_percent"] is not None for r in group)}
+            for (wall, ordinal), group in sorted(by_wall.items())]
+
+
+def measurement_summary(directory, shots):
+    rows = [launch_diagnostics(shot) for shot in shots]
+    if rows:
+        save_diagnostics(directory / "launch-diagnostics.csv", {row["shot"]: row for row in rows})
+    wall = [r for r in rows if r["wall_contacts"]]
+    charged = [r for r in rows if not r["wall_contacts"] and r["power_percent"] is not None]
+    ambiguous = [r for r in rows if not r["wall_contacts"] and r["power_percent"] is None]
+    gap = [r["launch_bracket_ms"] for r in rows if r["launch_bracket_ms"] is not None]
+    intervals = np.concatenate([np.diff(s.points[:, 0]) for s in shots]) if shots else np.array([])
+    return {
+        "aim": {"all": angle_summary(rows), "wall_observed": angle_summary(wall),
+                "power_read_no_wall": angle_summary(charged), "unconfirmed_launch": angle_summary(ambiguous)},
+        "timing": {"median_track_sample_interval_ms": float(1000 * np.median(intervals)) if len(intervals) else None,
+                   "launch_brackets": len(gap),
+                   "median_launch_bracket_ms": float(np.median(gap)) if gap else None},
+        "walls": wall_measurements(directory, shots),
+        "power": {"readings": sum(r["power_percent"] is not None for r in rows),
+                  "launch_speed_widths_per_second": power_study(rows, shots, "early_speed_px_per_second"),
+                  "stop_distance_no_wall_widths": power_study(
+                      [r for r in rows if not r["wall_contacts"]], shots, "complete_stop_path_px"),
+                  "stop_distance_after_wall_widths": power_study(wall, shots, "complete_stop_path_px"),
+                  "deceleration_widths_per_second_squared": power_study(
+                      rows, shots, "deceleration_widths_per_second_squared", pixel_units=False)},
+    }
 
 
 def calibrate(directory, engine, shots, rejected):
     bounces = [s for s in shots if s.contacts]
     report = {"schema": SCHEMA, "shots": len(shots), "invalid_files": rejected, "stages": [],
               "rebound_shots": len(bounces),
-              "mean_absolute_aim_error_deg": float(np.mean([abs(s.meta[13]) for s in shots])) if shots else None}
+              "mean_absolute_aim_error_deg": float(np.mean([abs(s.meta[13]) for s in shots])) if shots else None,
+              **measurement_summary(directory, shots)}
     if not shots:
         report["status"] = "waiting_for_shots"
         return report
