@@ -1,6 +1,6 @@
 # PlatoVision live training calibration
 
-Build `Release x64` in Visual Studio. Use this mode in practice to collect centered-tip and spin shots. Video measures the cue ball's motion. The player labels the selected cue-tip position before the shot.
+Build `Release x64` in Visual Studio. Use this mode in practice to collect centered-tip and spin shots. Video measures the cue ball's motion. The collector can read the spin indicator from the phone capture or accept a manual label.
 
 ## Start a training session
 
@@ -26,6 +26,12 @@ Launch PlatoVision from the repository root in a second terminal.
 
 The launcher opens the timestamped mode and runs the Python worker in a separate, lower-priority process. It checks for new shots every two minutes and runs one final check when PlatoVision closes. Each restart creates a new session. Use similar table layouts across sessions and vary the approach angle. The validation split keeps every shot from a session in a single partition.
 
+## Read the spin indicator
+
+Once per session, show the white spin indicator on the phone and press **S** in the preview. Drag a tight square around the entire circular indicator in the frozen image, then press Enter. Select the small indicator that stays visible while aiming when available. The box follows proportional video resizing. Select it again if the interface moves or rotates.
+
+The collector looks for one red marker on a white disk in that box. Two consistent stationary frames and a fresh reading at launch are required. The CSV stores the capture time and tip coordinates in dial radii, with right and up positive. The report counts indicator, manual and unknown readings under `spin_sources`. A manual label takes precedence for one detected launch. Auto readings must fall within 0.08 radii of the center to enter the centered-tip fitter. The trial detector still needs validation on actual phone captures.
+
 ## Label spin before a shot
 
 Focus the Analysis window and press the digit matching the tip position you selected on the phone:
@@ -36,7 +42,7 @@ Focus the Analysis window and press the digit matching the tip position you sele
 1 2 3  bottom
 ```
 
-For example, use 5 for center, 4 for left, and 9 for top-right. The label applies to the next detected launch only. Use 0 to clear it. Unlabeled shots still contribute to coverage and diagnostics. Label each centered shot with 5 if it should count toward the existing centered-tip calibration. The label gives direction and placement region, and a recording does not supply the exact tip offset or angular velocity.
+For example, use 5 for center, 4 for left, and 9 for top-right. The label applies to the next detected launch only. Use 0 to clear it. Unlabeled shots still contribute to coverage and diagnostics. When automatic readings are unavailable, label each centered shot with 5 if it should count toward the existing centered-tip calibration. The label gives direction and placement region, and a recording does not supply the exact tip offset or angular velocity.
 
 ## Measurements and validation
 

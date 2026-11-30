@@ -49,6 +49,15 @@ class Shot:
     points: np.ndarray
     capture: np.ndarray | None = None
     spin_key: int | None = None
+    spin_tip: np.ndarray | None = None
+
+    @property
+    def spin_source(self):
+        if self.spin_tip is not None:
+            return "indicator"
+        if self.spin_key:
+            return "manual"
+        return "unknown"
 
     @property
     def key(self):
@@ -102,7 +111,7 @@ def read_shot(path):
         rows = csv.reader(handle)
         if next(rows, None) != [SCHEMA]:
             raise ValueError("unexpected shot schema")
-        values = {"shot": [], "bounds": [], "pocket": [], "contact": [], "point": [], "capture": [], "spin": []}
+        values = {"shot": [], "bounds": [], "pocket": [], "contact": [], "point": [], "capture": [], "spin": [], "spin_tip": []}
         for tag, *data in rows:
             matrix = np.array(data, dtype=float)
             if not np.all(np.isfinite(matrix)):
@@ -138,7 +147,13 @@ def read_shot(path):
         if spin not in range(10):
             raise ValueError("invalid spin label")
         spin_key = int(spin)
-    return Shot(path, meta, bounds, pockets, contacts, points, capture, spin_key)
+    tip = None
+    if values["spin_tip"]:
+        (tip,) = values["spin_tip"]
+        if (len(tip) != 3 or np.linalg.norm(tip[:2]) > 1 or not spin_key or capture is None or
+                not 0 <= tip[2] <= capture[2] or capture[3] - tip[2] > 0.201):
+            raise ValueError("invalid spin indicator reading")
+    return Shot(path, meta, bounds, pockets, contacts, points, capture, spin_key, tip)
 
 
 def atomic_write(path, data):
@@ -456,6 +471,10 @@ def launch_diagnostics(shot):
         "shot": shot.key,
         "session": shot.session,
         "power_percent": float(100 * shot.power) if shot.power >= 0 else None,
+        "spin_source": shot.spin_source,
+        "spin_key": shot.spin_key or None,
+        "spin_x": float(shot.spin_tip[0]) if shot.spin_tip is not None else None,
+        "spin_y": float(shot.spin_tip[1]) if shot.spin_tip is not None else None,
         "wall_contacts": len(shot.contacts),
         "cue_center_gap_px": shot.cue_center_gap,
         "cue_centers_consistent": shot.cue_centers_consistent,
@@ -531,7 +550,10 @@ def wall_measurements(directory, shots):
             rows[shot.key, ordinal] = {
                 "shot": shot.key, "ordinal": ordinal, "wall": WALLS[index],
                 "segment": SEGMENTS[int(contact[10])] if len(contact) == 11 else None,
-                "spin_key": shot.spin_key if shot.spin_key else None,
+                "spin_key": shot.spin_key or None,
+                "spin_source": shot.spin_source,
+                "spin_x": float(shot.spin_tip[0]) if shot.spin_tip is not None else None,
+                "spin_y": float(shot.spin_tip[1]) if shot.spin_tip is not None else None,
                 "power_percent": float(100 * shot.power) if shot.power >= 0 else None,
                 "plane_offset_px": float(contact[axis + 2] - plane),
                 "plane_offset_ball_radii": float((contact[axis + 2] - plane) / shot.radius),
@@ -572,6 +594,11 @@ def segment_and_spin_study(shots):
             continue
         keys = np.array([shot.spin_key - 1 for shot, _ in labeled])
         lateral, vertical = keys % 3 - 1, keys // 3 - 1
+        if all(shot.spin_tip is not None for shot, _ in labeled):
+            lateral, vertical = np.array([shot.spin_tip[:2] for shot, _ in labeled]).T
+            report["spin_features"] = "indicator_offsets"
+        else:
+            report["spin_features"] = "keypad_regions"
         if len(set(keys)) < 2:
             continue
         features = np.array([[1, c[8] / 90, s.power, np.linalg.norm(c[4:6]) / s.meta[2]]
@@ -612,6 +639,8 @@ def measurement_summary(directory, shots):
         "timing": {"median_track_sample_interval_ms": float(1000 * np.median(intervals)) if len(intervals) else None,
                    "launch_brackets": len(gap),
                    "median_launch_bracket_ms": float(np.median(gap)) if gap else None},
+        "spin_sources": {source: sum(s.spin_source == source for s in shots)
+                         for source in ("indicator", "manual", "unknown")},
         "walls": wall_measurements(directory, shots),
         "cushion_segments": segment_and_spin_study(
             [s for s in shots if s.cue_centers_consistent]),
@@ -664,7 +693,8 @@ def calibrate(directory, engine, shots, rejected):
     # Legacy sessions were collected under the centered-tip protocol. New
     # sessions may mix spin types, so only explicitly centered shots can fit
     # or validate the existing spin-free production profile.
-    bounces = [s for s in bounces if s.spin_key in (None, 5)]
+    bounces = [s for s in bounces if s.spin_key in (None, 5)
+               and (s.spin_tip is None or np.linalg.norm(s.spin_tip[:2]) <= 0.08)]
     report["centered_profile_rebound_shots"] = len(bounces)
     sessions = sorted({s.session for s in bounces})
     report["sessions"] = len(sessions)

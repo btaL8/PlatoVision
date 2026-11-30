@@ -1,6 +1,7 @@
 #include "LivePhysicsCalibrator.h"
 
 #include "TrajectoryValidator.h"
+#include "SpinIndicator.h"
 
 #include <algorithm>
 #include <atomic>
@@ -92,6 +93,7 @@ namespace
         std::vector<ObservedCushionContact> contacts;
         bool observedRest = false;
         int spinKey = 0;
+        std::optional<SpinReading> spinReading;
     };
 
     bool sameLayout(const cv::Rect& a, const cv::Rect& b)
@@ -130,6 +132,9 @@ namespace
         out << "capture," << launch.aimTime << ',' << (launch.power ? launch.powerTime : -1.0)
             << ',' << launch.lastStationary << ',' << launch.firstMoving << ',' << shot.observedRest << '\n';
         out << "spin," << shot.spinKey << '\n';
+        if (shot.spinReading)
+            out << "spin_tip," << shot.spinReading->tip.x << ',' << shot.spinReading->tip.y
+                << ',' << shot.spinReading->timestamp << '\n';
         out << "bounds," << bounds.x << ',' << bounds.y << ',' << bounds.width << ','
             << bounds.height << '\n';
         for (const auto& pocket : launch.table.pockets)
@@ -364,6 +369,13 @@ struct LivePhysicsCalibrator::State
                         const auto path = session / (std::to_string(++count) + ".csv");
                         if (!writeShot(path, *item))
                             std::cerr << "Live calibration could not save shot " << count << '\n';
+                        else
+                        {
+                            const char* source = item->spinReading ? "indicator" :
+                                (item->spinKey ? "manual" : "unknown");
+                            std::cout << "Saved shot " << count << " | Spin: " << source
+                                << " | Key: " << item->spinKey << '\n';
+                        }
                     }
                 }
                 if (std::chrono::steady_clock::now() >= nextReload)
@@ -429,6 +441,14 @@ struct LivePhysicsCalibrator::State
     std::mutex mutex;
     std::condition_variable ready;
     std::deque<Shot> pending;
+    struct SpinRegion
+    {
+        cv::Rect2d bounds;
+        double frameAspect;
+    };
+    std::atomic<std::shared_ptr<const SpinRegion>> selectedRegion;
+    std::shared_ptr<const SpinRegion> lastRegion;
+    std::optional<SpinReading> previousTip, stableTip;
     std::atomic<int> nextSpinKey{0};
     std::atomic<std::shared_ptr<const LivePhysicsProfile>> activeProfile;
     std::jthread worker;
@@ -444,6 +464,16 @@ LivePhysicsCalibrator::~LivePhysicsCalibrator()
     state_->finish(true);
 }
 
+void LivePhysicsCalibrator::selectSpinIndicator(cv::Rect region, cv::Size size)
+{
+    if (size.empty() || region.empty() || region != (region & cv::Rect({}, size)))
+        return;
+    cv::Rect2d normalized(double(region.x) / size.width, double(region.y) / size.height,
+        double(region.width) / size.width, double(region.height) / size.height);
+    state_->selectedRegion.store(std::make_shared<State::SpinRegion>(
+        State::SpinRegion{normalized, double(size.width) / size.height}));
+}
+
 void LivePhysicsCalibrator::labelNextShot(int key) noexcept
 {
     if (key >= 0 && key <= 9)
@@ -455,6 +485,8 @@ void LivePhysicsCalibrator::interrupt()
     auto& s = *state_;
     s.finish();
     s.last.reset();
+    s.previousTip.reset();
+    s.stableTip.reset();
     s.armed.reset();
     s.resetLaunchMotion();
     s.stationarySince.reset();
@@ -468,7 +500,8 @@ std::shared_ptr<const LivePhysicsProfile> LivePhysicsCalibrator::profile() const
 
 void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, const TableModel& table,
     const DetectedBall& cue, cv::Point2f position, std::span<const DetectedBall> balls,
-    const DetectedAim& aim, std::optional<float> power, const TimedCueMotion& motion)
+    const DetectedAim& aim, std::optional<float> power, const TimedCueMotion& motion,
+    const cv::Mat& frame)
 {
     auto& s = *state_;
     if (!std::isfinite(timestamp) || !std::isfinite(position.x) || !std::isfinite(position.y) ||
@@ -526,6 +559,27 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
         return;
     }
 
+    const auto region = s.selectedRegion.load();
+    if (region != s.lastRegion || (s.armed && !sameLayout(rect, s.armed->rect)))
+    {
+        s.previousTip.reset();
+        s.stableTip.reset();
+        s.lastRegion = region;
+    }
+    if (region && !motion.moving && !changed && !s.waitingForRest &&
+        (!s.armed || cv::norm(position - s.armed->stationaryCenter) <= 0.16 * radius))
+    {
+        std::optional<SpinReading> reading;
+        if (!frame.empty() && std::abs(double(frame.cols) / frame.rows - region->frameAspect)
+                < 0.01 * region->frameAspect)
+            reading = readSpinIndicator(frame, region->bounds, timestamp);
+        s.stableTip.reset();
+        if (reading && s.previousTip && timestamp - s.previousTip->timestamp <= 0.20 &&
+            cv::norm(reading->tip - s.previousTip->tip) <= 0.08 && reading->key() == s.previousTip->key())
+            s.stableTip = reading;
+        s.previousTip = reading;
+    }
+
     if (s.armed && (timestamp - s.armed->timestamp > 0.38 || !sameLayout(rect, s.armed->rect)))
     {
         s.armed.reset();
@@ -562,7 +616,16 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
                 s.armed->firstMoving - s.armed->powerTime > 0.12)
                 s.armed->power.reset();
             s.shot = Shot{std::move(*s.armed), timestamp, std::move(s.launchSamples), {}, false,
-                s.nextSpinKey.exchange(0, std::memory_order_relaxed)};
+                s.nextSpinKey.exchange(0, std::memory_order_relaxed), std::nullopt};
+            const auto& launch = s.shot->launch;
+            if (!s.shot->spinKey && s.stableTip && s.stableTip->timestamp <= launch.lastStationary &&
+                launch.firstMoving - s.stableTip->timestamp <= 0.20)
+            {
+                s.shot->spinReading = s.stableTip;
+                s.shot->spinKey = s.stableTip->key();
+            }
+            s.previousTip.reset();
+            s.stableTip.reset();
             s.armed.reset();
             s.resetLaunchMotion();
             s.stationarySince.reset();

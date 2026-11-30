@@ -712,6 +712,7 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
         {
             calibration = std::make_unique<LivePhysicsCalibrator>(calibrationOutput);
             std::cout << "Live physics calibration logging to " << calibrationOutput
+                << "\nPress S to select the white spin indicator for automatic readings."
                 << "\nSpin label for next shot (match cue tip; 0 clears):"
                 << "\n7 8 9\n4 5 6\n1 2 3\n";
         }
@@ -907,6 +908,21 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
             }
 
             const int key = cv::waitKey(1);
+            if (calibration && (key == 's' || key == 'S') && !live.image.empty())
+            {
+                // This frozen, scaled image is only used to choose the on-screen control.
+                cv::Mat picker;
+                double scale = std::min({1.0, 720.0 / live.image.cols, 800.0 / live.image.rows});
+                cv::resize(live.image, picker, {}, scale, scale, cv::INTER_AREA);
+                const char* title = "Box the white spin dial, then press Enter";
+                const auto box = cv::selectROI(title, picker, false, false);
+                cv::destroyWindow(title);
+                if (!box.empty())
+                {
+                    calibration->selectSpinIndicator(box, picker.size());
+                    std::cout << "Spin dial selected for this session.\n";
+                }
+            }
             if (calibration && key >= '0' && key <= '9')
             {
                 calibration->labelNextShot(key - '0');

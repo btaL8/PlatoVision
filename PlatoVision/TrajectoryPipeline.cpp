@@ -362,7 +362,7 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     {
         if (calibration_ && mediaTime && table.valid)
             calibration_->observe(std::chrono::duration<double>(*mediaTime).count(),
-                stats.tableRect, table, refinedCue, motionCenter, balls, aim, power, stats.motion);
+                stats.tableRect, table, refinedCue, motionCenter, balls, aim, power, stats.motion, frame);
     };
 
     if (mediaTime && table.valid)

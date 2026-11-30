@@ -1,0 +1,74 @@
+#include "SpinIndicator.h"
+#include <opencv2/imgproc.hpp>
+#include <algorithm>
+#include <cmath>
+
+int SpinReading::key() const
+{
+    const auto direction = [](float value) { return (value > 0.20f) - (value < -0.20f); };
+    return 5 + direction(tip.x) + 3 * direction(tip.y);
+}
+
+std::optional<SpinReading> readSpinIndicator(const cv::Mat& frame,
+    const cv::Rect2d& region, double timestamp)
+{
+    if (frame.empty() || frame.type() != CV_8UC3)
+        return std::nullopt;
+    const cv::Rect roi(cvRound(region.x * frame.cols), cvRound(region.y * frame.rows),
+        cvRound(region.width * frame.cols), cvRound(region.height * frame.rows));
+    if (roi.width < 16 || roi.height < 16 || roi != (roi & cv::Rect({}, frame.size())) ||
+        roi.width > 1.25 * roi.height || roi.height > 1.25 * roi.width)
+        return std::nullopt;
+
+    // Limit the work even if the expanded picker occupies most of the capture.
+    const double scale = std::min(1.0, 128.0 / std::max(roi.width, roi.height));
+    cv::Mat icon = frame(roi);
+    if (scale < 1.0)
+        cv::resize(frame(roi), icon, {}, scale, scale, cv::INTER_AREA);
+    cv::Mat hsv, white, lowRed, highRed;
+    cv::cvtColor(icon, hsv, cv::COLOR_BGR2HSV);
+    cv::inRange(hsv, cv::Scalar(0, 0, 135), cv::Scalar(180, 68, 255), white);
+    cv::inRange(hsv, cv::Scalar(0, 110, 95), cv::Scalar(12, 255, 255), lowRed);
+    cv::inRange(hsv, cv::Scalar(168, 110, 95), cv::Scalar(180, 255, 255), highRed);
+    cv::Mat red = lowRed | highRed;
+    cv::Mat disk = white | red;
+    std::vector<std::vector<cv::Point>> outlines;
+    cv::findContours(disk, outlines, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+    if (outlines.empty())
+        return std::nullopt;
+    const auto largest = std::max_element(outlines.begin(), outlines.end(),
+        [](const auto& a, const auto& b) { return cv::contourArea(a) < cv::contourArea(b); });
+    cv::Point2f center;
+    float radius;
+    cv::minEnclosingCircle(*largest, center, radius);
+    const cv::Point2f middle((icon.cols - 1) * 0.5f, (icon.rows - 1) * 0.5f);
+    const double area = CV_PI * radius * radius;
+    const double perimeter = cv::arcLength(*largest, true);
+    if (radius < 0.37 * std::min(icon.cols, icon.rows) ||
+        radius > 0.56 * std::min(icon.cols, icon.rows) ||
+        cv::norm(center - middle) > 0.14 * radius ||
+        cv::contourArea(*largest) < 0.80 * area || perimeter > 7.2 * radius ||
+        cv::countNonZero(white) < 0.66 * area)
+        return std::nullopt;
+
+    std::vector<std::vector<cv::Point>> marks;
+    cv::findContours(red, marks, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+    std::optional<SpinReading> reading;
+    for (const auto& mark : marks)
+    {
+        const auto m = cv::moments(mark);
+        const double boundary = cv::arcLength(mark, true);
+        if (m.m00 < std::max(1.5, 0.002 * area) || m.m00 > 0.15 * area ||
+            boundary * boundary > 23.0 * m.m00)
+            continue;
+        cv::Point2f tip(static_cast<float>(m.m10 / m.m00), static_cast<float>(m.m01 / m.m00));
+        tip = (tip - center) / radius;
+        tip.y = -tip.y;
+        if (cv::norm(tip) > 0.99)
+            continue;
+        if (reading)
+            return std::nullopt;
+        reading = SpinReading{tip, timestamp};
+    }
+    return reading;
+}

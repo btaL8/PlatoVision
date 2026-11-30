@@ -52,7 +52,9 @@ public:
     // loading are done by the worker.
     void observe(double timestamp, const cv::Rect& rect, const TableModel& table,
         const DetectedBall& cue, cv::Point2f position, std::span<const DetectedBall> balls,
-        const DetectedAim& aim, std::optional<float> power, const TimedCueMotion& motion);
+        const DetectedAim& aim, std::optional<float> power, const TimedCueMotion& motion,
+        const cv::Mat& frame = {});
+    void selectSpinIndicator(cv::Rect region, cv::Size selectionFrame);
     void labelNextShot(int key) noexcept;
     void interrupt();
     std::shared_ptr<const LivePhysicsProfile> profile() const;
