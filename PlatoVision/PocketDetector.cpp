@@ -65,15 +65,8 @@ std::vector<DetectedPocket> PocketDetector::detect(
             : cv::Point2f(x + w * 0.5f, y + h)
     };
 
-    cv::Mat gray;
-
-    if (frame.channels() == 4)
-        cv::cvtColor(frame, gray, cv::COLOR_BGRA2GRAY);
-    else if (frame.channels() == 3)
-        cv::cvtColor(frame, gray, cv::COLOR_BGR2GRAY);
-    else if (frame.channels() == 1)
-        gray = frame;
-    else
+    const int channels = frame.channels();
+    if (channels != 1 && channels != 3 && channels != 4)
         return pockets;
 
     const cv::Rect frameBounds(
@@ -83,6 +76,7 @@ std::vector<DetectedPocket> PocketDetector::detect(
     std::array<DetectedPocket, 6> detected{};
     std::array<bool, 6> valid{};
     std::array<float, 6> shapeQuality{};
+    cv::Mat gray, mask;
 
     for (int i = 0; i < 6; ++i)
     {
@@ -100,10 +94,12 @@ std::vector<DetectedPocket> PocketDetector::detect(
         if (roi.empty())
             continue;
 
-        cv::Mat mask;
+        const auto pixels = frame(roi);
+        if (channels != 1)
+            cv::cvtColor(pixels, gray, channels == 3 ? cv::COLOR_BGR2GRAY : cv::COLOR_BGRA2GRAY);
 
         cv::threshold(
-            gray(roi),
+            channels == 1 ? pixels : gray,
             mask,
             25,
             255,

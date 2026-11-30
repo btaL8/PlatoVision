@@ -382,12 +382,16 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
         }
     }
 
+    // Sample the charge marker on the same capture as the cue, even when the
+    // guide disappears during the last stationary frame before release.
+    if (calibration_ && mediaTime && table.valid)
+        stats.shotPower = readShotPower(frame, table.powerReferenceBounds);
     const auto aim = aimDetector_.detect(frame, stats.tableRect, detectedCenter, cue->radius);
     stats.aimValid = aim.valid;
     stats.aimConfidence = aim.confidence;
     if (!table.valid || !aim.valid)
     {
-        collect({}, std::nullopt);
+        collect({}, stats.shotPower);
         previous_.reset();
         return stats;
     }
@@ -395,7 +399,9 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     const auto refinedCue = *cue;
     std::erase_if(balls, [&](const DetectedBall& ball)
         { return isRailGuideRing(frame, table.bounds, aim, ball); });
-    const auto power = readShotPower(frame, table.powerReferenceBounds);
+    if (!calibration_ || !mediaTime)
+        stats.shotPower = readShotPower(frame, table.powerReferenceBounds);
+    const auto power = stats.shotPower;
     collect(aim, power);
     auto profile = calibration_ ? calibration_->profile() : nullptr;
     std::optional<TableModel> adjustedTable;
@@ -464,7 +470,7 @@ bool TrajectoryPipeline::drawPrediction(
     if (!prediction.valid)
         return false;
 
-    const bool targetDrawn = drawPath(frame, tableRect, table, prediction.objectPath, true);
+    const bool targetDrawn = !calibration_ && drawPath(frame, tableRect, table, prediction.objectPath, true);
     const bool cueDrawn = drawPath(frame, tableRect, table, prediction.cuePath, false);
     return targetDrawn || cueDrawn;
 }

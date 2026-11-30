@@ -20,6 +20,7 @@ struct LiveAnalysisStats
     float aimConfidence = 0.0f;
     bool geometryValid = false;
     bool predictionValid = false;
+    std::optional<float> shotPower;
     TimedCueMotion motion;
 };
 

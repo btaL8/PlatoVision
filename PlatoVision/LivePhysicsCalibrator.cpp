@@ -79,6 +79,9 @@ namespace
         double powerTime = 0.0;
         std::vector<DetectedBall> obstacles;
         double timestamp = 0.0;
+        double aimTime = 0.0;
+        double lastStationary = 0.0;
+        double firstMoving = 0.0;
     };
 
     struct Shot
@@ -87,6 +90,7 @@ namespace
         double lastMoved = 0.0;
         std::vector<MotionSample> samples;
         std::vector<ObservedCushionContact> contacts;
+        bool observedRest = false;
     };
 
     bool sameLayout(const cv::Rect& a, const cv::Rect& b)
@@ -122,6 +126,8 @@ namespace
             << ',' << start.x << ',' << start.y << ',' << expected.x << ',' << expected.y
             << ',' << launch.power.value_or(-1.0f) << ',' << launch.timestamp
             << ',' << TrajectoryValidator::signedDirectionError(expected, axis) << '\n';
+        out << "capture," << launch.aimTime << ',' << (launch.power ? launch.powerTime : -1.0)
+            << ',' << launch.lastStationary << ',' << launch.firstMoving << ',' << shot.observedRest << '\n';
         out << "bounds," << bounds.x << ',' << bounds.y << ',' << bounds.width << ','
             << bounds.height << '\n';
         for (const auto& pocket : launch.table.pockets)
@@ -189,6 +195,7 @@ namespace
         if (clean < shot.contacts.size())
         {
             shot.contacts.resize(clean);
+            shot.observedRest = false;
             // Keep just the certified prefix if the later path is ambiguous.
             std::erase_if(shot.samples, [&](const MotionSample& point)
                 { return point.timestamp > startTime; });
@@ -204,6 +211,28 @@ namespace
                 std::any_of(shot.samples.begin(), shot.samples.end(), [&](const MotionSample& point)
                     { return distanceToSegment(point.position, start, end) > 0.35 * radius; }))
                 shot.samples.clear();
+        }
+
+        if (shot.observedRest && !shot.samples.empty())
+        {
+            const auto end = shot.samples.back().position;
+            const auto ray = end - start;
+            const auto length = cv::norm(ray);
+            const auto axis = length > 0 ? ray * static_cast<float>(1.0 / length) : cv::Point2f{};
+            float furthest = 0.0f;
+            for (const auto& point : shot.samples)
+            {
+                if (point.timestamp <= startTime)
+                    continue;
+                const auto progress = (point.position - start).dot(axis);
+                if (progress < furthest - 0.35f * radius ||
+                    distanceToSegment(point.position, start, end) > 0.35 * radius)
+                {
+                    shot.observedRest = false;
+                    break;
+                }
+                furthest = (std::max)(furthest, progress);
+            }
         }
     }
 }
@@ -380,10 +409,16 @@ struct LivePhysicsCalibrator::State
         shot.reset();
     }
 
+    void resetLaunchMotion()
+    {
+        launchSamples.clear();
+        lastAtLaunch.reset();
+    }
+
     std::filesystem::path directory, session;
     std::optional<Launch> armed;
     std::optional<MotionSample> last;
-    std::optional<MotionSample> firstMovement;
+    std::vector<MotionSample> launchSamples;
     std::optional<double> lastAtLaunch;
     std::optional<double> stationarySince;
     std::optional<Shot> shot;
@@ -411,8 +446,7 @@ void LivePhysicsCalibrator::interrupt()
     s.finish();
     s.last.reset();
     s.armed.reset();
-    s.firstMovement.reset();
-    s.lastAtLaunch.reset();
+    s.resetLaunchMotion();
     s.stationarySince.reset();
     s.waitingForRest = false;
 }
@@ -475,6 +509,7 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
             shot.samples.push_back(now);
         if (timestamp - shot.lastMoved >= 0.30)
         {
+            shot.observedRest = true;
             s.finish();
             s.stationarySince = timestamp;
         }
@@ -484,8 +519,7 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
     if (s.armed && (timestamp - s.armed->timestamp > 0.38 || !sameLayout(rect, s.armed->rect)))
     {
         s.armed.reset();
-        s.firstMovement.reset();
-        s.lastAtLaunch.reset();
+        s.resetLaunchMotion();
     }
     if (s.armed)
     {
@@ -493,30 +527,38 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
         if (travel <= 0.16 * radius)
         {
             s.lastAtLaunch = timestamp;
-            s.firstMovement.reset();
+            s.launchSamples.clear();
+            // The charge marker can remain visible while the guide is occluded.
+            if (power && (!aim.valid || std::abs(TrajectoryValidator::signedDirectionError(
+                s.armed->aim.direction, aim.direction)) < 0.25))
+            {
+                s.armed->power = power;
+                s.armed->powerTime = timestamp;
+            }
         }
-        else if (!s.firstMovement && travel > 0.22 * radius)
-            s.firstMovement = now;
+        else if (travel > 0.22 * radius && (s.launchSamples.empty() ||
+            cv::norm(s.launchSamples.back().position - position) > 0.04 * radius))
+            s.launchSamples.push_back(now);
     }
     if (!s.waitingForRest && s.armed && motion.velocity &&
         cv::norm(position - s.armed->stationaryCenter) > 0.45 * radius)
     {
         if (safeInterval(s.armed->table, s.armed->obstacles, s.armed->stationaryCenter, position))
         {
-            const auto first = s.firstMovement.value_or(now);
-            s.armed->timestamp = 0.5 * (s.lastAtLaunch.value_or(s.armed->timestamp) + first.timestamp);
-            s.shot = Shot{std::move(*s.armed), timestamp, {first}, {}};
-            if (first.timestamp < timestamp)
-                s.shot->samples.push_back(now);
+            s.armed->firstMoving = s.launchSamples.empty() ? now.timestamp : s.launchSamples.front().timestamp;
+            s.armed->lastStationary = s.lastAtLaunch.value_or(s.armed->aimTime);
+            s.armed->timestamp = 0.5 * (s.armed->lastStationary + s.armed->firstMoving);
+            if (s.armed->powerTime > s.armed->lastStationary ||
+                s.armed->firstMoving - s.armed->powerTime > 0.12)
+                s.armed->power.reset();
+            s.shot = Shot{std::move(*s.armed), timestamp, std::move(s.launchSamples), {}};
             s.armed.reset();
-            s.firstMovement.reset();
-            s.lastAtLaunch.reset();
+            s.resetLaunchMotion();
             s.stationarySince.reset();
             return;
         }
         s.armed.reset();
-        s.firstMovement.reset();
-        s.lastAtLaunch.reset();
+        s.resetLaunchMotion();
     }
 
     if (changed || motion.moving)
@@ -540,8 +582,8 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
             powerTime = s.armed->powerTime;
         }
         s.armed = Launch{rect, table, cue, position, aim, power, powerTime,
-            {balls.begin(), balls.end()}, timestamp};
-        s.firstMovement.reset();
+            {balls.begin(), balls.end()}, timestamp, timestamp};
+        s.launchSamples.clear();
         s.lastAtLaunch = timestamp;
     }
 }
