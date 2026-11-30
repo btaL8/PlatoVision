@@ -15,6 +15,7 @@ namespace ReboundCalibration
     {
         float firstCalibratedNormalY = 0.0f;
         bool firstHitLeftCushion = false;
+        cv::Point2f previousNormal{};
     };
 
     ContactBounds contactBounds(const cv::Rect& tableRect);

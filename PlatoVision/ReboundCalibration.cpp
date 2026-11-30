@@ -103,42 +103,37 @@ namespace ReboundCalibration
         // Calibrate direct rebounds between the horizontal cushions.
         constexpr float firstBounceSlopeScale = 0.68f;
         constexpr float secondBounceSlopeScale = 0.38f;
-        constexpr float maxUpperSlope = 0.176327f; // tan(10 degrees)
-        constexpr float maxLowerSlope = 0.305731f; // tan(17 degrees)
-        constexpr float maxSecondSlope = 0.122785f; // tan(7 degrees)
         const bool horizontalCushion =
             normal.x == 0.0f && std::abs(normal.y) == 1.0f;
-        const float maxFirstSlope =
-            normal.y == 1.0f ? maxUpperSlope : maxLowerSlope;
         if (firstNormal != nullptr && horizontalCushion)
         {
-            if (reboundIndex == 0 &&
-                std::abs(dir.x) <= maxFirstSlope * std::abs(dir.y))
+            if (reboundIndex == 0)
             {
-                dir = normalize({ dir.x * firstBounceSlopeScale, dir.y });
-                state.firstCalibratedNormalY = normal.y;
-            }
-            else if (reboundIndex == 0 && normal.y == 1.0f)
-            {
-                // Extend the first upper-cushion correction through the measured range.
-                // Fade back to the standard reflection near the upper boundary.
-                constexpr float measuredUpperLimitDegrees = 18.9f;
+                // New direct shots confirm the existing slope through 29.24°
+                // at the top rail and 23.39° at the bottom rail.
                 constexpr float fadeDegrees = 2.0f;
+                const float measuredLimit = normal.y > 0.0f ? 29.24f : 23.39f;
                 const float angle = std::atan2(std::abs(dir.x), std::abs(dir.y))
                     * RADIANS_TO_DEGREES;
-                const float weight = std::clamp(
-                    (measuredUpperLimitDegrees - angle) / fadeDegrees, 0.0f, 1.0f);
+                const float weight = 1.0f - std::clamp((angle - measuredLimit) / fadeDegrees, 0.0f, 1.0f);
                 if (weight > 0.0f)
                 {
                     const float slopeScale = 1.0f + weight * (firstBounceSlopeScale - 1.0f);
                     dir = normalize({ dir.x * slopeScale, dir.y });
+                    state.firstCalibratedNormalY = normal.y;
                 }
             }
             else if (reboundIndex == 1 &&
-                normal.y == -state.firstCalibratedNormalY &&
-                std::abs(dir.x) <= maxSecondSlope * std::abs(dir.y))
+                normal.y == -state.firstCalibratedNormalY)
             {
-                dir = normalize({ dir.x * secondBounceSlopeScale, dir.y });
+                // Measured second contacts on the opposite end rail.
+                const float measuredLimit = normal.y > 0.0f ? 11.49f : 10.20f;
+                const float angle = std::atan2(std::abs(dir.x), std::abs(dir.y))
+                    * RADIANS_TO_DEGREES;
+                constexpr float fadeDegrees = 2.0f;
+                const float weight = 1.0f - std::clamp((angle - measuredLimit) / fadeDegrees, 0.0f, 1.0f);
+                if (weight > 0.0f)
+                    dir = normalize({ dir.x * (1.0f + weight * (secondBounceSlopeScale - 1.0f)), dir.y });
             }
             else if (reboundIndex == 1 && normal.y == -1.0f &&
                 std::abs(firstNormal->x) == 1.0f && firstNormal->y == 0.0f)
@@ -273,7 +268,26 @@ namespace ReboundCalibration
                     dir = normalize({ dir.x, dir.y * slopeScale });
                 }
             }
+
+            if (reboundIndex == 2 && firstNormal != nullptr && normal == *firstNormal &&
+                state.previousNormal == normal * -1.0f && normal.y == 0.0f && std::abs(normal.x) == 1.0f)
+            {
+                // Fit the outgoing angle on 21 recorded alternating side-rail
+                // shots. The tangential slope rises after the near-normal band.
+                constexpr float lastMeasuredAngle = 11.28f;
+                constexpr float fadeDegrees = 2.0f;
+                const float angle = std::atan2(std::abs(dir.y), std::abs(dir.x))
+                    * RADIANS_TO_DEGREES;
+                const float weight = 1.0f - std::clamp((angle - lastMeasuredAngle) / fadeDegrees, 0.0f, 1.0f);
+                if (weight > 0.0f)
+                {
+                    const float measuredAngle = (std::min)(angle, lastMeasuredAngle);
+                    const float slope = 0.441548f + 0.056286f * (std::max)(0.0f, measuredAngle - 5.120944f);
+                    dir = normalize({ dir.x, dir.y * (1.0f + weight * (slope - 1.0f)) });
+                }
+            }
         }
+        state.previousNormal = normal;
         return dir;
     }
 
