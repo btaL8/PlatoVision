@@ -464,14 +464,16 @@ LivePhysicsCalibrator::~LivePhysicsCalibrator()
     state_->finish(true);
 }
 
-void LivePhysicsCalibrator::selectSpinIndicator(cv::Rect region, cv::Size size)
+int LivePhysicsCalibrator::selectSpinIndicator(cv::Rect region, cv::Size size, const cv::Mat& preview)
 {
     if (size.empty() || region.empty() || region != (region & cv::Rect({}, size)))
-        return;
+        return 0;
     cv::Rect2d normalized(double(region.x) / size.width, double(region.y) / size.height,
         double(region.width) / size.width, double(region.height) / size.height);
     state_->selectedRegion.store(std::make_shared<State::SpinRegion>(
         State::SpinRegion{normalized, double(size.width) / size.height}));
+    const auto reading = readSpinIndicator(preview, normalized, 0);
+    return reading ? reading->key() : 0;
 }
 
 void LivePhysicsCalibrator::labelNextShot(int key) noexcept

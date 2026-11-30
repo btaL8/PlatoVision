@@ -54,7 +54,7 @@ public:
         const DetectedBall& cue, cv::Point2f position, std::span<const DetectedBall> balls,
         const DetectedAim& aim, std::optional<float> power, const TimedCueMotion& motion,
         const cv::Mat& frame = {});
-    void selectSpinIndicator(cv::Rect region, cv::Size selectionFrame);
+    int selectSpinIndicator(cv::Rect region, cv::Size selectionFrame, const cv::Mat& preview = {});
     void labelNextShot(int key) noexcept;
     void interrupt();
     std::shared_ptr<const LivePhysicsProfile> profile() const;

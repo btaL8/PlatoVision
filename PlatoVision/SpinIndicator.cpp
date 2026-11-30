@@ -28,10 +28,15 @@ std::optional<SpinReading> readSpinIndicator(const cv::Mat& frame,
     cv::Mat hsv, white, lowRed, highRed;
     cv::cvtColor(icon, hsv, cv::COLOR_BGR2HSV);
     cv::inRange(hsv, cv::Scalar(0, 0, 135), cv::Scalar(180, 68, 255), white);
-    cv::inRange(hsv, cv::Scalar(0, 110, 95), cv::Scalar(12, 255, 255), lowRed);
-    cv::inRange(hsv, cv::Scalar(168, 110, 95), cv::Scalar(180, 255, 255), highRed);
+    cv::inRange(hsv, cv::Scalar(0, 44, 55), cv::Scalar(7, 255, 255), lowRed);
+    cv::inRange(hsv, cv::Scalar(166, 44, 55), cv::Scalar(180, 255, 255), highRed);
     cv::Mat red = lowRed | highRed;
-    cv::Mat disk = white | red;
+    // Use the shaded rim for geometry and the bright interior for verification.
+    // The compressed red ring can have much lower saturation than a solid dot.
+    const auto kernel = cv::getStructuringElement(cv::MORPH_ELLIPSE, {3, 3});
+    cv::Mat disk;
+    cv::inRange(hsv, cv::Scalar(0, 0, 83), cv::Scalar(180, 105, 255), disk);
+    cv::morphologyEx(disk, disk, cv::MORPH_OPEN, kernel);
     std::vector<std::vector<cv::Point>> outlines;
     cv::findContours(disk, outlines, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
     if (outlines.empty())
@@ -43,14 +48,17 @@ std::optional<SpinReading> readSpinIndicator(const cv::Mat& frame,
     cv::minEnclosingCircle(*largest, center, radius);
     const cv::Point2f middle((icon.cols - 1) * 0.5f, (icon.rows - 1) * 0.5f);
     const double area = CV_PI * radius * radius;
-    const double perimeter = cv::arcLength(*largest, true);
     if (radius < 0.37 * std::min(icon.cols, icon.rows) ||
         radius > 0.56 * std::min(icon.cols, icon.rows) ||
         cv::norm(center - middle) > 0.14 * radius ||
-        cv::contourArea(*largest) < 0.80 * area || perimeter > 7.2 * radius ||
+        cv::contourArea(*largest) < 0.80 * area ||
         cv::countNonZero(white) < 0.66 * area)
         return std::nullopt;
 
+    cv::Mat interior = cv::Mat::zeros(red.size(), CV_8U);
+    cv::circle(interior, center, cvRound(radius * 0.94), cv::Scalar(255), -1);
+    cv::bitwise_and(red, interior, red);
+    cv::morphologyEx(red, red, cv::MORPH_CLOSE, kernel);
     std::vector<std::vector<cv::Point>> marks;
     cv::findContours(red, marks, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
     std::optional<SpinReading> reading;

@@ -919,8 +919,11 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                 cv::destroyWindow(title);
                 if (!box.empty())
                 {
-                    calibration->selectSpinIndicator(box, picker.size());
-                    std::cout << "Spin dial selected for this session.\n";
+                    const int spin = calibration->selectSpinIndicator(box, picker.size(), live.image);
+                    if (spin)
+                        std::cout << "Spin dial visible | Key: " << spin << '\n';
+                    else
+                        std::cout << "Spin box saved. No marker visible here; press S to reselect.\n";
                 }
             }
             if (calibration && key >= '0' && key <= '9')
