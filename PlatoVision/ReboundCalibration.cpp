@@ -242,9 +242,11 @@ namespace ReboundCalibration
             if (reboundIndex == 0)
                 state.firstHitLeftCushion = normal.x == 1.0f && normal.y == 0.0f;
 
+            // Live replays with no readable charge also matched this
+            // left-to-right correction within its measured angular range.
             if (reboundIndex == 1 && firstNormal != nullptr && state.firstHitLeftCushion &&
                 normal.x == -1.0f && normal.y == 0.0f &&
-                shotPower && *shotPower >= 0.95f && *shotPower <= 1.0f)
+                (!shotPower || (*shotPower >= 0.95f && *shotPower <= 1.0f)))
             {
                 const float angle = std::atan2(std::abs(dir.y), std::abs(dir.x))
                     * RADIANS_TO_DEGREES;
