@@ -472,7 +472,7 @@ bool TrajectoryPipeline::drawPrediction(
     if (!prediction.valid)
         return false;
 
-    const bool targetDrawn = !calibration_ && drawPath(frame, tableRect, table, prediction.objectPath, true);
+    const bool targetDrawn = drawPath(frame, tableRect, table, prediction.objectPath, true);
     const bool cueDrawn = drawPath(frame, tableRect, table, prediction.cuePath, false);
     return targetDrawn || cueDrawn;
 }

@@ -707,6 +707,15 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
         cv::moveWindow(liveWindow, 30, 40);
         cv::moveWindow(analysisWindow, 420, 40);
 
+        std::unique_ptr<LivePhysicsCalibrator> calibration;
+        if (calibrationOutput)
+        {
+            calibration = std::make_unique<LivePhysicsCalibrator>(calibrationOutput);
+            std::cout << "Live physics calibration logging to " << calibrationOutput
+                << "\nSpin label for next shot (match cue tip; 0 clears):"
+                << "\n7 8 9\n4 5 6\n1 2 3\n";
+        }
+
         std::jthread captureThread([&](std::stop_token stop)
             {
                 try
@@ -731,12 +740,6 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
             {
                 try
                 {
-                    std::unique_ptr<LivePhysicsCalibrator> calibration;
-                    if (calibrationOutput)
-                    {
-                        calibration = std::make_unique<LivePhysicsCalibrator>(calibrationOutput);
-                        std::cout << "Live physics calibration logging to " << calibrationOutput << '\n';
-                    }
                     TrajectoryPipeline trajectoryPipeline(calibration.get());
                     std::uint64_t lastSequence = 0;
 
@@ -903,7 +906,13 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                 fpsStart = now;
             }
 
-            if (cv::waitKey(1) == 27 ||
+            const int key = cv::waitKey(1);
+            if (calibration && key >= '0' && key <= '9')
+            {
+                calibration->labelNextShot(key - '0');
+                std::cout << "Next shot spin label: " << static_cast<char>(key) << '\n';
+            }
+            if (key == 27 ||
                 cv::getWindowProperty(liveWindow, cv::WND_PROP_VISIBLE) < 1 ||
                 cv::getWindowProperty(analysisWindow, cv::WND_PROP_VISIBLE) < 1 ||
                 captureDone.load() || analysisFailed.load())

@@ -91,6 +91,7 @@ namespace
         std::vector<MotionSample> samples;
         std::vector<ObservedCushionContact> contacts;
         bool observedRest = false;
+        int spinKey = 0;
     };
 
     bool sameLayout(const cv::Rect& a, const cv::Rect& b)
@@ -128,6 +129,7 @@ namespace
             << ',' << TrajectoryValidator::signedDirectionError(expected, axis) << '\n';
         out << "capture," << launch.aimTime << ',' << (launch.power ? launch.powerTime : -1.0)
             << ',' << launch.lastStationary << ',' << launch.firstMoving << ',' << shot.observedRest << '\n';
+        out << "spin," << shot.spinKey << '\n';
         out << "bounds," << bounds.x << ',' << bounds.y << ',' << bounds.width << ','
             << bounds.height << '\n';
         for (const auto& pocket : launch.table.pockets)
@@ -141,7 +143,8 @@ namespace
                 << q.incomingVelocity.x << ',' << q.incomingVelocity.y
                 << ',' << q.outgoingVelocity.x << ',' << q.outgoingVelocity.y
                 << ',' << angleFromNormal(q.incomingVelocity, q.cushionNormal)
-                << ',' << angleFromNormal(q.outgoingVelocity, q.cushionNormal) << '\n';
+                << ',' << angleFromNormal(q.outgoingVelocity, q.cushionNormal) << ','
+                << contact.cushionSegment << '\n';
         }
         for (const auto& sample : shot.samples)
             out << "point," << sample.timestamp << ',' << sample.position.x << ',' << sample.position.y << '\n';
@@ -426,6 +429,7 @@ struct LivePhysicsCalibrator::State
     std::mutex mutex;
     std::condition_variable ready;
     std::deque<Shot> pending;
+    std::atomic<int> nextSpinKey{0};
     std::atomic<std::shared_ptr<const LivePhysicsProfile>> activeProfile;
     std::jthread worker;
 };
@@ -438,6 +442,12 @@ LivePhysicsCalibrator::LivePhysicsCalibrator(std::filesystem::path dir)
 LivePhysicsCalibrator::~LivePhysicsCalibrator()
 {
     state_->finish(true);
+}
+
+void LivePhysicsCalibrator::labelNextShot(int key) noexcept
+{
+    if (key >= 0 && key <= 9)
+        state_->nextSpinKey.store(key, std::memory_order_relaxed);
 }
 
 void LivePhysicsCalibrator::interrupt()
@@ -551,7 +561,8 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
             if (s.armed->powerTime > s.armed->lastStationary ||
                 s.armed->firstMoving - s.armed->powerTime > 0.12)
                 s.armed->power.reset();
-            s.shot = Shot{std::move(*s.armed), timestamp, std::move(s.launchSamples), {}};
+            s.shot = Shot{std::move(*s.armed), timestamp, std::move(s.launchSamples), {}, false,
+                s.nextSpinKey.exchange(0, std::memory_order_relaxed)};
             s.armed.reset();
             s.resetLaunchMotion();
             s.stationarySince.reset();

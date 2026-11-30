@@ -1,6 +1,6 @@
 # PlatoVision live training calibration
 
-Build `Release x64` in Visual Studio. Use this mode in practice with the tip centered and no spin. Video can measure motion, but a timestamped stream alone cannot reliably verify that the tip was centered.
+Build `Release x64` in Visual Studio. Use this mode in practice to collect centered-tip and spin shots. Video measures the cue ball's motion. The player labels the selected cue-tip position before the shot.
 
 ## Start a training session
 
@@ -26,6 +26,18 @@ Launch PlatoVision from the repository root in a second terminal.
 
 The launcher opens the timestamped mode and runs the Python worker in a separate, lower-priority process. It checks for new shots every two minutes and runs one final check when PlatoVision closes. Each restart creates a new session. Use similar table layouts across sessions and vary the approach angle. The validation split keeps every shot from a session in a single partition.
 
+## Label spin before a shot
+
+Focus the Analysis window and press the digit matching the tip position you selected on the phone:
+
+```text
+7 8 9  top
+4 5 6  middle
+1 2 3  bottom
+```
+
+For example, use 5 for center, 4 for left, and 9 for top-right. The label applies to the next detected launch only. Use 0 to clear it. Unlabeled shots still contribute to coverage and diagnostics. Label each centered shot with 5 if it should count toward the existing centered-tip calibration. The label gives direction and placement region, and a recording does not supply the exact tip offset or angular velocity.
+
 ## Measurements and validation
 
 Files are stored in `live-calibration-data`. Each completed, usable shot is written as a separate CSV with source timestamps, an estimated launch time, aim and measured direction, measured cushion contacts, speeds in pixels per second, and the sampled center of the white ball. Uncertain tracks and contacts near other balls or pockets are excluded or cut to a verified prefix. No image recording is required.
@@ -36,7 +48,9 @@ Files are stored in `live-calibration-data`. Each completed, usable shot is writ
 
 The console reports the 0–100% reading when the charge marker is visible and counts decoded frames skipped by the latest-frame analysis loop. The recorded charge comes from before movement and expires when it is too old to assign to that launch. Power readings across the measurable range are logged when supported by the marker. Missing readings remain blank in the diagnostics. The console's decode, display and analysis rates measure different stages, and scrcpy's `max_fps=60` is a ceiling. Track sample intervals apply only to positions usable for measurement.
 
-The report also summarizes wall offsets by bounce order. `wall-diagnostics.csv` includes power, angles and pre-/post-contact speeds. The grouped power study compares fits for early speed, complete stopping path and deceleration with simple baselines. These studies require repeated power levels across independent sessions. The existing validated charge model drives the preview within its coverage while additional observations are collected. Live calibration renders the white-ball path.
+The report also summarizes wall offsets by bounce order. `wall-diagnostics.csv` includes power, angles and pre-/post-contact speeds. The grouped power study compares fits for early speed, complete stopping path and deceleration with simple baselines. These studies require repeated power levels across independent sessions. The existing validated charge model drives the preview within its coverage while additional observations are collected. Live calibration renders both the white-ball and black target paths before release. The collector still tracks the white ball and ends its clean record at an object-ball or pocket interaction.
+
+The report's `cushion_segments` section lists all six physical segments at each of the first three bounce orders, including missing coverage. The per-contact CSV labels the segment, spin selection, signed incoming and outgoing angles, and speeds. With enough labeled shots, the spin study reports grouped-session angle error with and without the spin label. This is diagnostic and does not install a spin profile. Only explicitly centered new shots and legacy centered-protocol shots are eligible for the existing profile fitter.
 
 The worker uses SciPy robust least squares for wall planes and normal/tangential response. Scikit-learn grouped cross-validation selects candidates on training sessions. A separate holdout of newer sessions is replayed using the compiled `PhysicsEngine` and observed pockets. Initial validation needs at least three training sessions and two independent holdout sessions. A proposed correction also needs enough observations for that specific wall, angle range and rebound order. Stage two and stage three are evaluated only after the preceding stage passes.
 
