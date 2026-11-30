@@ -353,13 +353,16 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     const auto detectedCenter = cue->center;
     cv::Point2f motionCenter;
     TrajectoryPrecision::refineCueCenter(frame, *cue, mediaTime ? &motionCenter : nullptr);
-    const auto table = tableGeometry_.build(stats.tableRect, pockets, cue->radius);
+    // Filtering guide rings below can move or erase vector entries. Preserve
+    // the exact cue-ball sample used to build this frame's table and motion.
+    const auto refinedCue = *cue;
+    const auto table = tableGeometry_.build(stats.tableRect, pockets, refinedCue.radius);
     stats.geometryValid = table.valid;
     const auto collect = [&](const DetectedAim& aim, std::optional<float> power)
     {
         if (calibration_ && mediaTime && table.valid)
             calibration_->observe(std::chrono::duration<double>(*mediaTime).count(),
-                stats.tableRect, table, *cue, motionCenter, balls, aim, power, stats.motion);
+                stats.tableRect, table, refinedCue, motionCenter, balls, aim, power, stats.motion);
     };
 
     if (mediaTime && table.valid)
@@ -367,9 +370,9 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
         const cv::Point2f tableOffset(
             static_cast<float>(stats.tableRect.x - motionTable_.x),
             static_cast<float>(stats.tableRect.y - motionTable_.y));
-        if (motionTable_.empty() || cv::norm(tableOffset) > cue->radius ||
-            std::abs(stats.tableRect.width - motionTable_.width) > cue->radius ||
-            std::abs(stats.tableRect.height - motionTable_.height) > cue->radius)
+        if (motionTable_.empty() || cv::norm(tableOffset) > refinedCue.radius ||
+            std::abs(stats.tableRect.width - motionTable_.width) > refinedCue.radius ||
+            std::abs(stats.tableRect.height - motionTable_.height) > refinedCue.radius)
             motionTracker_.reset();
         motionTable_ = stats.tableRect;
         const double seconds = std::chrono::duration<double>(*mediaTime).count();
@@ -386,7 +389,7 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     // guide disappears during the last stationary frame before release.
     if (calibration_ && mediaTime && table.valid)
         stats.shotPower = readShotPower(frame, table.powerReferenceBounds);
-    const auto aim = aimDetector_.detect(frame, stats.tableRect, detectedCenter, cue->radius);
+    const auto aim = aimDetector_.detect(frame, stats.tableRect, detectedCenter, refinedCue.radius);
     stats.aimValid = aim.valid;
     stats.aimConfidence = aim.confidence;
     if (!table.valid || !aim.valid)
@@ -396,7 +399,6 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
         return stats;
     }
 
-    const auto refinedCue = *cue;
     std::erase_if(balls, [&](const DetectedBall& ball)
         { return isRailGuideRing(frame, table.bounds, aim, ball); });
     if (!calibration_ || !mediaTime)

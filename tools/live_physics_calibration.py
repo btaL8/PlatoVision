@@ -63,6 +63,16 @@ class Shot:
     def power(self):
         return self.meta[11]
 
+    @property
+    def cue_center_gap(self):
+        return float(np.linalg.norm(self.meta[5:7] - self.meta[7:9]))
+
+    @property
+    def cue_centers_consistent(self):
+        # Both estimates come from the same ball in one capture. A separation
+        # larger than half the recorded radius is incompatible with refinement.
+        return self.cue_center_gap <= 0.5 * self.radius
+
 
 @dataclass
 class Profile:
@@ -433,6 +443,8 @@ def launch_diagnostics(shot):
         "session": shot.session,
         "power_percent": float(100 * shot.power) if shot.power >= 0 else None,
         "wall_contacts": len(shot.contacts),
+        "cue_center_gap_px": shot.cue_center_gap,
+        "cue_centers_consistent": shot.cue_centers_consistent,
         "stored_aim_error_deg": float(meta[13]),
         "early_motion_aim_error_deg": fitted_error,
         "early_motion_residual_ball_radii": residual,
@@ -529,6 +541,8 @@ def measurement_summary(directory, shots):
     ambiguous = [r for r in rows if not r["wall_contacts"] and r["power_percent"] is None]
     gap = [r["launch_bracket_ms"] for r in rows if r["launch_bracket_ms"] is not None]
     intervals = np.concatenate([np.diff(s.points[:, 0]) for s in shots]) if shots else np.array([])
+    usable_rows = [r for r in rows if r["cue_centers_consistent"]]
+    usable_wall = [r for r in usable_rows if r["wall_contacts"]]
     return {
         "aim": {"all": angle_summary(rows), "wall_observed": angle_summary(wall),
                 "power_read_no_wall": angle_summary(charged), "unconfirmed_launch": angle_summary(ambiguous)},
@@ -537,30 +551,56 @@ def measurement_summary(directory, shots):
                    "median_launch_bracket_ms": float(np.median(gap)) if gap else None},
         "walls": wall_measurements(directory, shots),
         "power": {"readings": sum(r["power_percent"] is not None for r in rows),
-                  "launch_speed_widths_per_second": power_study(rows, shots, "early_speed_px_per_second"),
+                  "launch_speed_widths_per_second": power_study(usable_rows, shots, "early_speed_px_per_second"),
                   "stop_distance_no_wall_widths": power_study(
-                      [r for r in rows if not r["wall_contacts"]], shots, "complete_stop_path_px"),
-                  "stop_distance_after_wall_widths": power_study(wall, shots, "complete_stop_path_px"),
+                      [r for r in usable_rows if not r["wall_contacts"]], shots, "complete_stop_path_px"),
+                  "stop_distance_after_wall_widths": power_study(usable_wall, shots, "complete_stop_path_px"),
                   "deceleration_widths_per_second_squared": power_study(
-                      rows, shots, "deceleration_widths_per_second_squared", pixel_units=False)},
+                      usable_rows, shots, "deceleration_widths_per_second_squared", pixel_units=False)},
     }
 
 
+def replay_contacts_summary(rows):
+    result = []
+    for ordinal in range(1, 4):
+        contacts = [row for (_, i), row in rows.items() if i == ordinal]
+        if not contacts:
+            continue
+        errors = [float(r["endpoint_error_px"]) for r in contacts if r["status"] == "matched"]
+        result.append({"ordinal": ordinal, "contacts": len(contacts), "matched": len(errors),
+                       "median_endpoint_error_px": float(np.median(errors)) if errors else None,
+                       "p90_endpoint_error_px": float(np.quantile(errors, 0.9)) if errors else None})
+    return result
+
+
 def calibrate(directory, engine, shots, rejected):
-    bounces = [s for s in shots if s.contacts]
+    usable = [s for s in shots if s.cue_centers_consistent]
+    bounces = [s for s in usable if s.contacts]
     report = {"schema": SCHEMA, "shots": len(shots), "invalid_files": rejected, "stages": [],
-              "rebound_shots": len(bounces),
+              "rebound_shots": sum(bool(s.contacts) for s in shots),
+              "usable_rebound_shots": len(bounces),
+              "suspect_cue_records": [s.key for s in shots if not s.cue_centers_consistent],
               "mean_absolute_aim_error_deg": float(np.mean([abs(s.meta[13]) for s in shots])) if shots else None,
               **measurement_summary(directory, shots)}
     if not shots:
         report["status"] = "waiting_for_shots"
         return report
 
+    baseline = {}
+    if bounces:
+        with tempfile.TemporaryDirectory(dir=directory) as td:
+            replay_path = Path(td) / "baseline.csv"
+            write_replay(replay_path, bounces)
+            baseline = replay(engine, replay_path)
+        save_diagnostics(directory / "replay-baseline.csv", baseline)
+    else:
+        (directory / "replay-baseline.csv").unlink(missing_ok=True)
+    report["replay_baseline"] = replay_contacts_summary(baseline)
     sessions = sorted({s.session for s in bounces})
     report["sessions"] = len(sessions)
     if len(sessions) < 5:
         report["status"] = "waiting_for_independent_sessions"
-        report["drag"] = measure_drag(shots)
+        report["drag"] = measure_drag(usable)
         return report
 
     # All shots from a single recording session belong to only one partition.
@@ -577,20 +617,19 @@ def calibrate(directory, engine, shots, rejected):
     test = [s for s in bounces if s.session in test_sessions and fits_layout(s)]
     report["training_shots"], report["holdout_shots"] = len(train), len(test)
     report["drag"] = {
-        "training": measure_drag([s for s in shots if s.session in sessions and
+        "training": measure_drag([s for s in usable if s.session in sessions and
                                   s.session not in test_sessions and fits_layout(s)]),
-        "holdout": measure_drag([s for s in shots if s.session in test_sessions and fits_layout(s)]),
+        "holdout": measure_drag([s for s in usable if s.session in test_sessions and fits_layout(s)]),
     }
     if len(train) < 24 or len(test) < 10 or len({s.session for s in train}) < 3 or len({s.session for s in test}) < 2:
         report["status"] = "waiting_for_matching_layout_and_holdout"
         return report
 
     with tempfile.TemporaryDirectory(dir=directory) as td:
-        train_path, test_path, candidate_path = (Path(td) / name for name in ("train.csv", "test.csv", "candidate.profile"))
-        write_replay(train_path, train)
+        test_path, candidate_path = (Path(td) / name for name in ("test.csv", "candidate.profile"))
         write_replay(test_path, test)
-        train_reference = replay(engine, train_path)
-        reference = replay(engine, test_path)
+        train_reference = {(s.key, i): baseline[s.key, i] for s in train for i in range(1, len(s.contacts) + 1)}
+        reference = {(s.key, i): baseline[s.key, i] for s in test for i in range(1, len(s.contacts) + 1)}
         save_diagnostics(directory / "holdout-baseline.csv", reference)
         offsets = fit_offsets(train)
         kept_rules = []
