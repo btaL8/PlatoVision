@@ -4,6 +4,11 @@
 
 namespace
 {
+    bool woodColor(const cv::Vec3b& color)
+    {
+        return color[2] >= 130 && color[2] - color[1] >= 8 && color[2] - color[0] >= 18;
+    }
+
     bool looksLikeCueShaft(
         const cv::Mat& bgr,
         const cv::Point2f& start,
@@ -31,8 +36,7 @@ namespace
                     continue;
 
                 const auto& color = bgr.ptr<cv::Vec3b>(y)[x];
-                const int red = color[2];
-                if (red >= 130 && red - color[1] >= 8 && red - color[0] >= 18)
+                if (woodColor(color))
                 {
                     warm = true;
                     break;
@@ -63,6 +67,65 @@ namespace
 
         color = bgr.ptr<cv::Vec3b>(y)[x];
         return true;
+    }
+
+    DetectedAim aimFromRailSideShaft(const cv::Mat& frame, cv::Point2f center, float radius)
+    {
+        // The native guide can be shorter than a ball diameter at a cushion.
+        // Look behind the ball, including outside the felt, for a narrow shaft.
+        const int reach = cvCeil(13.0f * radius);
+        const cv::Rect window = cv::Rect(cvRound(center.x) - reach, cvRound(center.y) - reach,
+            2 * reach + 1, 2 * reach + 1) & cv::Rect({}, frame.size());
+        if (window.empty())
+            return {};
+        cv::Mat bgr = frame(window);
+        if (bgr.channels() == 4)
+            cv::cvtColor(frame(window), bgr, cv::COLOR_BGRA2BGR);
+        const auto local = center - cv::Point2f(window.tl());
+        auto woodAt = [&](cv::Point2f p)
+        {
+            cv::Vec3b color;
+            return sampleColor(bgr, p, color) && woodColor(color);
+        };
+
+        std::vector<cv::Point2f> best, run;
+        for (int deg = 0; deg < 360; deg += 2)
+        {
+            const double a = deg * CV_PI / 180.0;
+            const cv::Point2f back(static_cast<float>(std::cos(a)), static_cast<float>(std::sin(a)));
+            const cv::Point2f across(-back.y, back.x);
+            run.clear();
+            for (float d = 1.25f; d <= 12.0f; d += 0.5f)
+            {
+                const auto p = local + back * (d * radius);
+                // Both shoulders must be clear. A wide wooden rail fails this test.
+                if (!woodAt(p) || woodAt(p + across * (0.70f * radius)) ||
+                    woodAt(p - across * (0.70f * radius)))
+                    run.clear();
+                else
+                {
+                    float lo = 0.0f, hi = 0.0f;
+                    while (lo > -0.6f && woodAt(p + across * ((lo - 0.1f) * radius))) lo -= 0.1f;
+                    while (hi < 0.6f && woodAt(p + across * ((hi + 0.1f) * radius))) hi += 0.1f;
+                    run.push_back(p + across * ((lo + hi) * 0.5f * radius));
+                    if (run.size() >= 9 && run.size() > best.size() &&
+                        cv::norm(run.front() - local) <= 5.0f * radius)
+                        best = run;
+                }
+            }
+        }
+        if (best.empty())
+            return {};
+        cv::Vec4f fit;
+        cv::fitLine(best, fit, cv::DIST_HUBER, 0, 0.01, 0.001);
+        cv::Point2f axis(fit[0], fit[1]);
+        const cv::Point2f towardBall = local - cv::Point2f(fit[2], fit[3]);
+        if (std::abs(towardBall.cross(axis)) > 0.45f * radius)
+            return {};
+        if (towardBall.dot(axis) < 0.0f)
+            axis *= -1.0f;
+        return {center, center + axis * radius, axis,
+            static_cast<float>(std::atan2(axis.y, axis.x) * 180.0 / CV_PI), 0.65f, true};
     }
 
     bool isGreenFelt(const cv::Vec3b& color)
@@ -459,6 +522,13 @@ DetectedAim AimDetector::detect(
     const cv::Mat feltPixels = bgr(window);
     auto faintMask = faintGuideMask(feltPixels, ballRadius);
     result = detectGuide(feltPixels, faintMask, localCenter - windowOffset, ballRadius, true);
-    translateAim(result, roiOffset + windowOffset);
-    return result;
+    if (result.valid)
+    {
+        translateAim(result, roiOffset + windowOffset);
+        return result;
+    }
+    const float edgeDistance = (std::min)({localCenter.x, localCenter.y,
+        bgr.cols - localCenter.x, bgr.rows - localCenter.y});
+    return edgeDistance <= 6.0f * ballRadius
+        ? aimFromRailSideShaft(frame, cueBallCenter, ballRadius) : DetectedAim{};
 }

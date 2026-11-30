@@ -88,10 +88,10 @@ namespace
         float t = cross(offset, edge) / denominator;
         float u = cross(offset, direction) / denominator;
 
-        if (t < 0.0f || u < 0.0f || u > 1.0f)
+        if (t < -EPS || u < 0.0f || u > 1.0f)
             return false;
 
-        distance = t;
+        distance = (std::max)(0.0f, t);
         return true;
     }
 
@@ -220,6 +220,22 @@ namespace
         return best;
     }
 
+    // Ball detection can put a resting center a few pixels behind its contact
+    // plane. Only project onto an actual cushion, leaving pocket mouths open.
+    cv::Point2f resolveRailOverlap(const TableModel& table, cv::Point2f center, float radius)
+    {
+        for (const auto& rail : table.cushions)
+        {
+            const auto edge = rail.end - rail.start;
+            const auto offset = center - rail.start;
+            const float depth = -offset.dot(rail.normal);
+            const float along = offset.dot(edge);
+            if (depth > 0.0f && depth <= radius && along >= 0.0f && along <= edge.dot(edge))
+                center += rail.normal * depth;
+        }
+        return center;
+    }
+
     PhysicsCollision findTableExit(
         const cv::Rect2f& bounds, const cv::Point2f& origin, const cv::Point2f& direction)
     {
@@ -257,7 +273,8 @@ PhysicsResult PhysicsEngine::predict(
     const DetectedAim& aim,
     std::optional<float> shotPower,
     PredictionScope scope,
-    const LivePhysicsProfile* profile)
+    const LivePhysicsProfile* profile,
+    float sideSpin)
 {
     PhysicsResult result;
 
@@ -318,6 +335,7 @@ PhysicsResult PhysicsEngine::predict(
             if (cv::norm(dir) <= EPS)
                 return {};
 
+            origin = resolveRailOverlap(table, origin, radius);
             cv::Point2f segmentStart = origin;
             ReboundCalibration::ReboundState reboundState;
             cv::Point2f previousNormal{};
@@ -364,10 +382,15 @@ PhysicsResult PhysicsEngine::predict(
                         *remainingTravel -= collisionDistance;
                 }
 
-                // At the preview limit, only show the travel after the third
-                // cushion if the ball is predicted to stop before another hit.
-                if (!hit.valid || cushionContacts == MAX_CUSHION_CONTACTS)
+                if (!hit.valid)
                     return {};
+                // Draw the outgoing leg of rebound three even without a power
+                // reading. End at the next physical event without reflecting again.
+                if (cushionContacts == MAX_CUSHION_CONTACTS && hit.type == CollisionType::Cushion)
+                {
+                    hit.type = CollisionType::None;
+                    hit.normal = {};
+                }
 
                 if (bounce == 0 && firstHit != nullptr && hit.type != CollisionType::None)
                     *firstHit = hit;
@@ -395,8 +418,7 @@ PhysicsResult PhysicsEngine::predict(
                 }
 
                 ++cushionContacts;
-                if (cushionContacts == MAX_CUSHION_CONTACTS &&
-                    (scope != PredictionScope::CueAndObject || (!remainingTravel && !remainingTravelY)))
+                if (cushionContacts == MAX_CUSHION_CONTACTS && !livePreview)
                     return hit;
 
                 if (bounce == 0 && firstHit != nullptr)
@@ -435,6 +457,8 @@ PhysicsResult PhysicsEngine::predict(
                     if (auto adjusted = profile->rebound(reflected, hit.normal,
                         cushionContacts, previousNormal, shotPower))
                         dir = *adjusted;
+                if (ignoreA == cueIndex)
+                    dir = ReboundCalibration::applySideSpin(dir, hit.normal, sideSpin, cushionContacts - 1);
                 previousNormal = hit.normal;
 
                 if (cv::norm(dir) <= EPS)
@@ -536,7 +560,7 @@ PhysicsResult PhysicsEngine::predict(
         }
     }
 
-    result.valid = !result.cuePath.empty();
+    result.valid = !result.cuePath.empty() || !result.objectPath.empty();
 
     return result;
 }

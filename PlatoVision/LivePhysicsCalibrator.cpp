@@ -251,11 +251,12 @@ std::shared_ptr<const LivePhysicsProfile> LivePhysicsProfile::load(const std::fi
     file.imbue(std::locale::classic());
     std::string tag;
     auto profile = std::make_shared<LivePhysicsProfile>();
-    if (!(file >> tag >> profile->aspect_ >> profile->radiusFraction_) || tag != schema ||
+    if (!(file >> tag >> profile->aspect_ >> profile->radiusFraction_) || (tag != schema && tag != "plato-profile-v2") ||
         !inRange(profile->aspect_, 1.75f, 2.15f) ||
         !inRange(profile->radiusFraction_, 0.01f, 0.06f))
         return {};
 
+    profile->legacyBounds_ = tag == schema;
     for (auto& offset : profile->offsets_)
         if (!(file >> offset) || !inRange(offset, -0.01f, 0.01f))
             return {};
@@ -448,7 +449,7 @@ struct LivePhysicsCalibrator::State
     };
     std::atomic<std::shared_ptr<const SpinRegion>> selectedRegion;
     std::shared_ptr<const SpinRegion> lastRegion;
-    std::optional<SpinReading> previousTip, stableTip;
+    std::optional<SpinReading> previousTip, stableTip, previewTip;
     std::atomic<int> nextSpinKey{0};
     std::atomic<std::shared_ptr<const LivePhysicsProfile>> activeProfile;
     std::jthread worker;
@@ -482,11 +483,22 @@ void LivePhysicsCalibrator::labelNextShot(int key) noexcept
         state_->nextSpinKey.store(key, std::memory_order_relaxed);
 }
 
+float LivePhysicsCalibrator::previewSideSpin(double timestamp) const
+{
+    const int key = state_->nextSpinKey.load(std::memory_order_relaxed);
+    const auto& tip = state_->previewTip;
+    if (tip && timestamp >= tip->timestamp && timestamp - tip->timestamp <= 0.20 &&
+        (!key || tip->key() == key))
+        return tip->tip.x;
+    return keypadSideSpin(key);
+}
+
 void LivePhysicsCalibrator::interrupt()
 {
     auto& s = *state_;
     s.finish();
     s.last.reset();
+    s.previewTip.reset();
     s.previousTip.reset();
     s.stableTip.reset();
     s.armed.reset();
@@ -566,16 +578,24 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
     {
         s.previousTip.reset();
         s.stableTip.reset();
+        s.previewTip.reset();
         s.lastRegion = region;
     }
-    if (region && !motion.moving && !changed && !s.waitingForRest &&
+    if (!motion.moving && !changed && !s.waitingForRest &&
         (!s.armed || cv::norm(position - s.armed->stationaryCenter) <= 0.16 * radius))
     {
         std::optional<SpinReading> reading;
-        if (!frame.empty() && std::abs(double(frame.cols) / frame.rows - region->frameAspect)
+        if (!region)
+            reading = readTableSpinIndicator(frame, rect, timestamp);
+        else if (!frame.empty() && std::abs(double(frame.cols) / frame.rows - region->frameAspect)
                 < 0.01 * region->frameAspect)
             reading = readSpinIndicator(frame, region->bounds, timestamp);
-        s.stableTip.reset();
+        if (reading)
+            s.previewTip = reading;
+        // The dial can disappear just before movement. Retain the last
+        // confirmed value until its launch freshness window expires.
+        if (reading || (s.stableTip && timestamp - s.stableTip->timestamp > 0.20))
+            s.stableTip.reset();
         if (reading && s.previousTip && timestamp - s.previousTip->timestamp <= 0.20 &&
             cv::norm(reading->tip - s.previousTip->tip) <= 0.08 && reading->key() == s.previousTip->key())
             s.stableTip = reading;
@@ -620,12 +640,14 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
             s.shot = Shot{std::move(*s.armed), timestamp, std::move(s.launchSamples), {}, false,
                 s.nextSpinKey.exchange(0, std::memory_order_relaxed), std::nullopt};
             const auto& launch = s.shot->launch;
-            if (!s.shot->spinKey && s.stableTip && s.stableTip->timestamp <= launch.lastStationary &&
+            if (s.stableTip && (!s.shot->spinKey || s.shot->spinKey == s.stableTip->key()) &&
+                s.stableTip->timestamp <= launch.lastStationary &&
                 launch.firstMoving - s.stableTip->timestamp <= 0.20)
             {
                 s.shot->spinReading = s.stableTip;
                 s.shot->spinKey = s.stableTip->key();
             }
+            s.previewTip.reset();
             s.previousTip.reset();
             s.stableTip.reset();
             s.armed.reset();

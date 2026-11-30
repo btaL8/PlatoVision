@@ -36,7 +36,7 @@ REPLAY_HEADER = [
     f"{name}{ordinal}{suffix}"
     for ordinal in range(1, 4)
     for name, suffix in (("wall", ""), ("x", ""), ("y", ""), ("in", "_deg"), ("out", "_deg"))
-] + [f"p{i}_{field}" for i in range(6) for field in ("x", "y", "r")]
+] + [f"p{i}_{field}" for i in range(6) for field in ("x", "y", "r")] + ["side_spin"]
 
 
 @dataclass
@@ -98,7 +98,7 @@ class Profile:
         return max([1] + [rule[0] for rule in self.rules])
 
     def text(self):
-        lines = [f"{SCHEMA} {self.aspect:.9g} {self.radius_fraction:.9g}",
+        lines = [f"plato-profile-v2 {self.aspect:.9g} {self.radius_fraction:.9g}",
                  " ".join(f"{v:.9g}" for v in self.offsets)]
         for ordinal, previous, wall, *values in self.rules:
             lines.append(f"bounce {ordinal} {previous} {wall} " +
@@ -202,7 +202,9 @@ def write_replay(path, shots):
                 row += [WALLS[int(c[1])], *c[2:4], *c[8:10]]
             row += [""] * (5 * (3 - len(shot.contacts)))
             row += [item for pocket in shot.pockets for item in pocket]
-            writer.writerow(row)
+            side = shot.spin_tip[0] if shot.spin_tip is not None else (
+                0.6 * ((shot.spin_key - 1) % 3 - 1) if shot.spin_key else "")
+            writer.writerow([*row, side])
 
 
 def replay(engine, path, profile=None):
@@ -280,7 +282,7 @@ def fit_rules(shots, baseline, ordinal):
     return rules
 
 
-def fit_offsets(shots):
+def fit_offsets(shots, baseline):
     offsets = []
     for wall in range(4):
         values = []
@@ -289,8 +291,11 @@ def fit_offsets(shots):
             if c[1] != wall:
                 continue
             axis = wall // 2
-            plane = s.bounds[axis] + (s.bounds[axis + 2] if wall % 2 else 0)
-            values.append((s.session, s.meta[axis + 2], c[axis + 2] - plane, s.radius))
+            error = baseline[s.key, 1]["plane_error_px"]
+            if error:
+                # Native replay uses the current contact planes for old captures too.
+                shift = -float(error) * NORMALS[wall, axis]
+                values.append((s.session, s.meta[axis + 2], shift, s.radius))
         if len(values) < 24 or len({v[0] for v in values}) < 3:
             offsets.append(0.0)
             continue
@@ -731,7 +736,7 @@ def calibrate(directory, engine, shots, rejected):
         train_reference = {(s.key, i): baseline[s.key, i] for s in train for i in range(1, len(s.contacts) + 1)}
         reference = {(s.key, i): baseline[s.key, i] for s in test for i in range(1, len(s.contacts) + 1)}
         save_diagnostics(directory / "holdout-baseline.csv", reference)
-        offsets = fit_offsets(train)
+        offsets = fit_offsets(train, train_reference)
         kept_rules = []
         accepted = None
         for stage in (1, 2, 3):

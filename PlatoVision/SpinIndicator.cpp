@@ -80,3 +80,23 @@ std::optional<SpinReading> readSpinIndicator(const cv::Mat& frame,
     }
     return reading;
 }
+
+float keypadSideSpin(int key)
+{
+    return key >= 1 && key <= 9 ? 0.6f * ((key - 1) % 3 - 1) : 0.0f;
+}
+
+std::optional<SpinReading> readTableSpinIndicator(const cv::Mat& frame,
+    const cv::Rect& table, double timestamp)
+{
+    if (frame.empty() || table.empty() ||
+        std::abs(double(table.height) / table.width - 1.94) > 0.10)
+        return std::nullopt;
+
+    // In the OBS capture the felt is 264 x 511 and the white dial is 42 px.
+    const double side = table.width * (42.0 / 264.0);
+    return readSpinIndicator(frame, {
+        (table.x + table.width * (310.0 / 264.0) - side / 2) / frame.cols,
+        (table.y + table.height * (270.0 / 511.0) - side / 2) / frame.rows,
+        side / frame.cols, side / frame.rows}, timestamp);
+}

@@ -14,6 +14,7 @@ public:
     static std::shared_ptr<const LivePhysicsProfile> load(const std::filesystem::path& path);
 
     bool matches(const cv::Rect& table, float ballRadius) const;
+    bool usesLegacyBounds() const { return legacyBounds_; }
     cv::Rect2f adjustBounds(const cv::Rect2f& bounds, const cv::Rect& table) const;
 
     std::optional<cv::Point2f> rebound(const cv::Point2f& reflected, const cv::Point2f& normal,
@@ -33,6 +34,7 @@ private:
         float maxPower;
     };
 
+    bool legacyBounds_ = false;
     float aspect_ = 0.0f;
     float radiusFraction_ = 0.0f;
     std::array<float, 4> offsets_{};
@@ -56,6 +58,7 @@ public:
         const cv::Mat& frame = {});
     int selectSpinIndicator(cv::Rect region, cv::Size selectionFrame, const cv::Mat& preview = {});
     void labelNextShot(int key) noexcept;
+    float previewSideSpin(double timestamp) const; // Analysis thread only.
     void interrupt();
     std::shared_ptr<const LivePhysicsProfile> profile() const;
 

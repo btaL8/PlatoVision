@@ -712,7 +712,7 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
         {
             calibration = std::make_unique<LivePhysicsCalibrator>(calibrationOutput);
             std::cout << "Live physics calibration logging to " << calibrationOutput
-                << "\nPress S to select the white spin indicator for automatic readings."
+                << "\nPortrait spin dial is automatic. Press S to select a custom spin dial."
                 << "\nSpin label for next shot (match cue tip; 0 clears):"
                 << "\n7 8 9\n4 5 6\n1 2 3\n";
         }
@@ -896,6 +896,8 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                         << " | Prediction: " << stats.predictionValid;
                     if (stats.shotPower)
                         std::cout << " | Power: " << std::lround(100.0f * *stats.shotPower) << '%';
+                    if (stats.predictionValid)
+                        std::cout << " | Preview side spin: " << cvRound(100.0f * stats.previewSideSpin) << "%";
                     if (stats.motion.velocity)
                         std::cout << " | Cue speed: " << cv::norm(*stats.motion.velocity) << " px/s";
                     std::cout << '\n';

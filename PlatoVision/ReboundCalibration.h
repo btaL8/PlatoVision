@@ -9,6 +9,7 @@ namespace ReboundCalibration
     {
         cv::Rect2f measured;
         cv::Rect2f reference;
+        cv::Rect2f legacyMeasured;
     };
 
     struct ReboundState
@@ -27,6 +28,8 @@ namespace ReboundCalibration
         const cv::Point2f* firstNormal,
         std::optional<float> shotPower,
         ReboundState& state);
+
+    cv::Point2f applySideSpin(cv::Point2f outgoing, cv::Point2f normal, float sideSpin, int priorContacts);
 
     cv::Point2f adjustFirstObjectDirection(
         cv::Point2f reflectedDirection, cv::Point2f normal);

@@ -28,9 +28,9 @@ The launcher opens the timestamped mode and runs the Python worker in a separate
 
 ## Read the spin indicator
 
-Once per session, show the white spin indicator on the phone and press **S** in the preview. Drag a tight square around the entire circular indicator in the frozen image, then press Enter. Select the small indicator that stays visible while aiming when available. The box follows proportional video resizing. Select it again if the interface moves or rotates.
+The preview reads the small white dial beside the portrait table automatically. For a different placement in live calibration mode, show the white spin indicator on the phone and press **S** in the preview. Drag a tight square around the entire circular indicator in the frozen image, then press Enter. Select the small indicator that stays visible while aiming when available. The box follows proportional video resizing. Select it again if the interface moves or rotates.
 
-The collector looks for one red marker on a white disk in that box. Two consistent stationary frames and a fresh reading at launch are required. The CSV stores the capture time and tip coordinates in dial radii, with right and up positive. The report counts indicator, manual and unknown readings under `spin_sources`. A manual label takes precedence for one detected launch. Auto readings must fall within 0.08 radii of the center to enter the centered-tip fitter. The trial detector still needs validation on actual phone captures.
+The collector looks for one red marker on a white disk in that box. Two consistent stationary frames and a fresh reading at launch are required. The CSV stores the capture time and tip coordinates in dial radii, with right and up positive. The report counts indicator, manual and unknown readings under `spin_sources`. A manual label takes precedence for one detected launch. Auto readings must fall within 0.08 radii of the center to enter the centered-tip fitter. The preview uses the horizontal offset continuously for the cue ball on all six cushion segments. Right and left shift the outgoing direction in opposite senses around the table. The initial aim stays fixed. Missing readings briefly retain the last fresh selection in calibration mode (up to 0.20 seconds), then the preview uses center. The vertical offset is recorded for analysis.
 
 ## Label spin before a shot
 
@@ -42,7 +42,7 @@ Focus the Analysis window and press the digit matching the tip position you sele
 1 2 3  bottom
 ```
 
-For example, use 5 for center, 4 for left, and 9 for top-right. The label applies to the next detected launch only. Use 0 to clear it. Unlabeled shots still contribute to coverage and diagnostics. When automatic readings are unavailable, label each centered shot with 5 if it should count toward the existing centered-tip calibration. The label gives direction and placement region, and a recording does not supply the exact tip offset or angular velocity.
+For example, use 5 for center, 4 for left, and 9 for top-right. The label applies to the next detected launch only. The preview uses the indicated magnitude if the dial agrees with the key. Otherwise it uses a representative lateral offset of 0.6 radii for a side key. Use 0 to clear it. Unlabeled shots still contribute to coverage and diagnostics. When automatic readings are unavailable, label each centered shot with 5 if it should count toward the existing centered-tip calibration. The label gives direction and placement region, and a recording does not supply the exact tip offset or angular velocity.
 
 ## Measurements and validation
 
@@ -63,3 +63,13 @@ The worker uses SciPy robust least squares for wall planes and normal/tangential
 An approved profile is loaded in this training mode for the matching layout and supported shot conditions. The original built-in response supplies the prediction outside that coverage. Profile versions are saved under `profiles`; `approved.profile` is written atomically. Removing that file disables the local profile. The conventional PlatoVision launch and the previous video-analysis workflows remain available.
 
 The fitted normal and tangential coefficients are used to predict the outbound direction. The report also gives held-out outgoing-speed error in pixels per second and estimates deceleration on verified straight portions in table widths per second squared. These speed and deceleration estimates remain diagnostic until full-range stopping distances can be validated.
+
+## Check the recorded spin paths
+
+The following command replays five reference shots. Four rows use the shot CSVs with the horizontal tip offset read from the matching pre-launch video frames. The OBS-right row uses the cue centers tracked in the video at 66.9–67.9 seconds. Its first rebound at the right cushion provides a check on the gain fitted at the left cushion.
+
+```powershell
+.\x64\Release\PlatoVision.exe --analyze-cue-replays .\tools\tests\video_spin_replays.csv
+```
+
+The signed `isolated_rebound_error_deg` compares the predicted outgoing direction at a wall with the recorded direction, using the measured incoming direction. The endpoint error also includes errors that accumulated earlier in the shot. The lateral gain comes from two left-spin launches. The retention estimate comes from two three-rail sequences, one in each spin direction. Other spin magnitudes use the same response scaled by the dial offset.
