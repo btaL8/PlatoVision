@@ -94,6 +94,10 @@ namespace
         bool observedRest = false;
         int spinKey = 0;
         std::optional<SpinReading> spinReading;
+        // Without a reading: seconds from the last confirmed dial reading to the
+        // first moving frame, or no value when the dial was not read since the
+        // layout was set. Saved for diagnosis only.
+        std::optional<double> dialAge;
         // Samples after the last certified contact. They are saved only so the
         // contact can be measured again offline and never enter a fit.
         std::vector<MotionSample> tail;
@@ -157,6 +161,8 @@ namespace
         if (shot.spinReading)
             out << "spin_tip," << shot.spinReading->tip.x << ',' << shot.spinReading->tip.y
                 << ',' << shot.spinReading->timestamp << '\n';
+        else
+            out << "spin_age," << shot.dialAge.value_or(-1.0) << '\n';
         out << "bounds," << bounds.x << ',' << bounds.y << ',' << bounds.width << ','
             << bounds.height << '\n';
         for (const auto& pocket : launch.table.pockets)
@@ -500,6 +506,7 @@ struct LivePhysicsCalibrator::State
     std::shared_ptr<const SpinRegion> lastRegion;
     SpinIndicatorHistory previewTip;
     std::optional<SpinReading> stableTip;
+    std::optional<double> lastConfirmedDial;
     std::atomic<int> nextSpinKey{0};
     std::atomic<std::shared_ptr<const LivePhysicsProfile>> activeProfile;
     std::jthread worker;
@@ -566,6 +573,7 @@ void LivePhysicsCalibrator::interrupt()
     s.last.reset();
     s.previewTip = {};
     s.stableTip.reset();
+    s.lastConfirmedDial.reset();
     s.armed.reset();
     s.resetLaunchMotion();
     s.stationarySince.reset();
@@ -657,6 +665,7 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
     if (region != s.lastRegion || (s.armed && !sameLayout(rect, s.armed->rect)))
     {
         s.stableTip.reset();
+        s.lastConfirmedDial.reset();
         s.previewTip = {};
         s.lastRegion = region;
     }
@@ -673,7 +682,10 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
         // The dial can disappear just before movement. Retain the last
         // confirmed value until its launch freshness window expires.
         if (confirmed)
+        {
             s.stableTip = s.previewTip.latest(timestamp);
+            s.lastConfirmedDial = timestamp;
+        }
         else if (s.stableTip && (timestamp - s.stableTip->timestamp > 0.20 ||
             (reading && (reading->key() != s.stableTip->key() ||
                 cv::norm(reading->tip - s.stableTip->tip) > 0.08))))
@@ -741,6 +753,8 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
                 s.shot->spinReading = s.stableTip;
                 s.shot->spinKey = s.stableTip->key();
             }
+            else if (s.lastConfirmedDial)
+                s.shot->dialAge = launch.firstMoving - *s.lastConfirmedDial;
             s.previewTip = {};
             s.stableTip.reset();
             s.armed.reset();

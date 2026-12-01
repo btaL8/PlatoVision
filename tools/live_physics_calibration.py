@@ -114,8 +114,9 @@ def read_shot(path):
         if next(rows, None) != [SCHEMA]:
             raise ValueError("unexpected shot schema")
         # tail_point rows follow the last contact for offline re-measurement only.
+        # spin_age is a diagnostic for shots saved without a dial reading.
         values = {"shot": [], "bounds": [], "pocket": [], "contact": [], "point": [], "tail_point": [],
-                  "capture": [], "spin": [], "spin_tip": []}
+                  "capture": [], "spin": [], "spin_tip": [], "spin_age": []}
         for tag, *data in rows:
             matrix = np.array(data, dtype=float)
             if not np.all(np.isfinite(matrix)):

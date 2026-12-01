@@ -87,16 +87,21 @@ TEST(recorder_keeps_samples_after_the_last_contact)
     CHECK(std::filesystem::exists(shotFile));
     const auto rows = readRows(shotFile);
     double storedContact = -1.0, lastPoint = 0.0;
+    std::optional<double> dialAge;
     std::vector<double> tail;
     for (const auto& row : rows)
     {
-        if (row.kind == "contact")
+        if (row.kind == "spin_age")
+            dialAge = row.values[0];
+        else if (row.kind == "contact")
             storedContact = row.values[0];
         else if (row.kind == "point")
             lastPoint = row.values[0];
         else if (row.kind == "tail_point")
             tail.push_back(row.values[0]);
     }
+    // No dial was drawn, so the shot records that none was read.
+    CHECK(dialAge.has_value() && *dialAge == -1.0);
     CHECK_NEAR(storedContact, contact, 0.005);
     // Points used for fitting still end at the contact.
     CHECK(lastPoint <= storedContact);

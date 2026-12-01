@@ -88,9 +88,13 @@ Built with the CMake build (`-DPLATOVISION_BUILD_TOOLS=OFF` skips them):
 ```text
 pipeline_benchmark <video> [max_frames] [--no-media-time] [--serial-aim]
 remeasure_contacts <live-calibration-data/sessions> [contacts.csv]
+rebound_error_map <live-calibration-data/sessions> > contacts.csv
 ```
 
 `pipeline_benchmark` times each stage of `TrajectoryPipeline` on a recorded video and prints a
 digest of every drawn frame, so two builds or settings can be checked for identical output.
 `remeasure_contacts` replays recorded shots through the current `MotionTracker` (see
-[tools/CalibrationRevalidation.md](tools/CalibrationRevalidation.md)).
+[tools/CalibrationRevalidation.md](tools/CalibrationRevalidation.md)). `rebound_error_map` and
+`tools/tests/rebound_error_report.py` measure the rebound response on every recorded contact (see
+[tools/PhysicsAccuracy.md](tools/PhysicsAccuracy.md)). The `reference_shot_predictions` test fails
+if any of the recorded reference shots is predicted differently.

@@ -63,6 +63,8 @@ option(PLATOVISION_BUILD_TOOLS "Build offline analysis tools" ON)
 if(PLATOVISION_BUILD_TOOLS)
     add_executable(remeasure_contacts tools/tests/remeasure_contacts.cpp)
     target_link_libraries(remeasure_contacts PRIVATE platovision_core)
+    add_executable(rebound_error_map tools/tests/rebound_error_map.cpp)
+    target_link_libraries(rebound_error_map PRIVATE platovision_core)
     find_package(OpenCV REQUIRED COMPONENTS videoio)
     add_executable(pipeline_benchmark tools/tests/pipeline_benchmark.cpp)
     target_link_libraries(pipeline_benchmark PRIVATE platovision_core ${OpenCV_LIBS})
@@ -74,4 +76,15 @@ if(PLATOVISION_BUILD_TESTS)
         tests/SpinIndicatorTests.cpp tests/LiveRecorderTests.cpp)
     target_link_libraries(platovision_tests PRIVATE platovision_core)
     add_test(NAME platovision_tests COMMAND platovision_tests)
+
+    # Recorded reference shots must keep their exact predictions. See
+    # tools/tests/check_replay_guard.py to review and accept a change.
+    find_package(Python3 COMPONENTS Interpreter)
+    if(PLATOVISION_BUILD_APP AND Python3_Interpreter_FOUND)
+        add_test(NAME reference_shot_predictions
+            COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/check_replay_guard.py
+                $<TARGET_FILE:PlatoVision>
+                ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/video_spin_replays.csv
+                ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/video_spin_replays.expected.csv)
+    endif()
 endif()
