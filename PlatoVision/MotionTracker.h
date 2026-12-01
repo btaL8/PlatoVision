@@ -4,9 +4,22 @@
 #include <opencv2/opencv.hpp>
 #include <optional>
 #include <vector>
-#include "PhysicsCalibrator.h"
 
 struct TableModel;
+
+struct MotionSample
+{
+    cv::Point2f position{};
+    double timestamp = 0.0;
+};
+
+struct BounceSample
+{
+    cv::Point2f incomingVelocity{};
+    cv::Point2f outgoingVelocity{};
+    cv::Point2f cushionNormal{};
+    cv::Point2f impactPosition{};
+};
 
 struct ObservedCushionContact
 {

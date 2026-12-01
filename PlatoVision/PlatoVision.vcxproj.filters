@@ -27,13 +27,7 @@
     <ClCompile Include="TableGeometry.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="CueDetector.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
     <ClCompile Include="AimDetector.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="PhysicsCalibrator.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="LivePhysicsCalibrator.cpp">
@@ -71,9 +65,6 @@
     <ClInclude Include="TableGeometry.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="CueDetector.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
     <ClInclude Include="AimDetector.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -93,9 +84,6 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="PhysicsEngine.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="PhysicsCalibrator.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="LivePhysicsCalibrator.h">

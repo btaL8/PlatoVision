@@ -150,10 +150,8 @@
     <ClCompile Include="PhysicsEngine.cpp" />
     <ClCompile Include="AimDetector.cpp" />
     <ClCompile Include="BallDetector.cpp" />
-    <ClCompile Include="CueDetector.cpp" />
     <ClCompile Include="main.cpp" />
     <ClCompile Include="MotionTracker.cpp" />
-    <ClCompile Include="PhysicsCalibrator.cpp" />
     <ClCompile Include="LivePhysicsCalibrator.cpp" />
     <ClCompile Include="PocketDetector.cpp" />
     <ClCompile Include="TableGeometry.cpp" />
@@ -161,9 +159,7 @@
   <ItemGroup>
     <ClInclude Include="AimDetector.h" />
     <ClInclude Include="BallDetector.h" />
-    <ClInclude Include="CueDetector.h" />
     <ClInclude Include="MotionTracker.h" />
-    <ClInclude Include="PhysicsCalibrator.h" />
     <ClInclude Include="LivePhysicsCalibrator.h" />
     <ClInclude Include="ReboundCalibration.h" />
     <ClInclude Include="TrajectoryValidator.h" />
