@@ -47,10 +47,17 @@ jobs:
           path: vcpkg-cache
           key: vcpkg-${{ env.VCPKG_COMMIT }}-${{ hashFiles('.github/vcpkg/vcpkg.json') }}
           restore-keys: vcpkg-${{ env.VCPKG_COMMIT }}-
+      - name: Show toolchain
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -all -property displayName
+          $cmake = (cmake --version | Select-Object -First 1)
+          Write-Output "::notice title=Toolchain::$cmake; Visual Studio: $($vs -join ', ')"
+      # CMake picks the newest Visual Studio on the runner image.
       - name: Configure
         shell: pwsh
         run: >
-          cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+          cmake -S . -B build -A x64
           -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
           -DVCPKG_TARGET_TRIPLET=x64-windows
           -DVCPKG_MANIFEST_DIR="${{ github.workspace }}/.github/vcpkg"
@@ -65,3 +72,17 @@ jobs:
         run: cmake --build build --config Release --parallel
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
+      # Job logs need a signed-in viewer. Annotations do not, so repeat the end
+      # of each relevant log there.
+      - name: Report failure logs
+        if: failure()
+        shell: pwsh
+        run: |
+          $logs = @(Get-ChildItem build/CMakeFiles/CMakeConfigureLog.yaml, build/vcpkg-manifest-install.log -ErrorAction SilentlyContinue)
+          $logs += Get-ChildItem vcpkg/buildtrees -Recurse -Filter *-err.log -ErrorAction SilentlyContinue |
+            Where-Object Length -gt 0
+          $logs += Get-ChildItem build/Testing/Temporary/LastTest.log -ErrorAction SilentlyContinue
+          foreach ($log in $logs) {
+            $tail = (Get-Content $log.FullName -Tail 40) -join '%0A'
+            Write-Output "::error title=$($log.Name)::$tail"
+          }
