@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <optional>
+#include <cstring>
 
 namespace
 {
@@ -146,24 +147,22 @@ std::vector<DetectedBall> BallDetector::detect(
     double expectedRadius =
         std::min(roi.width, roi.height) * 0.028;
 
-    std::vector<cv::Vec3f> circles;
-
-    cv::HoughCircles(
-        gray,
-        circles,
-        cv::HOUGH_GRADIENT,
-        1.0,
-        expectedRadius * 1.6,
-        80,
-        9,
-        std::max(2, cvRound(expectedRadius * 0.75)),
-        std::max(3, cvRound(expectedRadius * 1.25))
-    );
+    // Spin and charge controls can change while every ball stays still.
+    // Hough uses only this blurred grayscale image and the ROI dimensions.
+    if (lastGray_.size() != gray.size() ||
+        std::memcmp(lastGray_.data, gray.data, gray.total()) != 0)
+    {
+        cv::HoughCircles(gray, circles_, cv::HOUGH_GRADIENT, 1.0,
+            expectedRadius * 1.6, 80, 9,
+            std::max(2, cvRound(expectedRadius * 0.75)),
+            std::max(3, cvRound(expectedRadius * 1.25)));
+        lastGray_ = gray;
+    }
 
     float bestWhiteScore = 0.0f;
     int cueIndex = -1;
 
-    for (const auto& circle : circles)
+    for (const auto& circle : circles_)
     {
         int x = cvRound(circle[0]);
         int y = cvRound(circle[1]);
@@ -262,4 +261,24 @@ std::vector<DetectedBall> BallDetector::detect(
             refineBlueCenter(frame, ball);
 
     return balls;
+}
+
+std::optional<DetectedBall> BallDetector::trackCue(const cv::Mat& frame, const cv::Rect& felt,
+    const DetectedBall& last, float maxTravel) const
+{
+    const float expected = (std::min)(felt.width, felt.height) * 0.028f;
+    const int reach = cvCeil(maxTravel + 2.0f * expected);
+    const cv::Rect search = cv::Rect(cvRound(last.center.x) - reach, cvRound(last.center.y) - reach,
+        2 * reach + 1, 2 * reach + 1) & felt & cv::Rect({}, frame.size());
+    if (search.empty())
+        return std::nullopt;
+    cv::Mat hsv;
+    cv::cvtColor(frame(search), hsv, cv::COLOR_BGR2HSV);
+    if (const auto disk = findWhiteDisk(hsv, expected))
+    {
+        const auto center = *disk + cv::Point2f(search.tl());
+        if (cv::norm(center - last.center) <= maxTravel)
+            return DetectedBall{center, last.radius, last.confidence, true};
+    }
+    return std::nullopt;
 }

@@ -26,6 +26,16 @@ Launch PlatoVision from the repository root in a second terminal.
 
 The launcher opens the timestamped mode and runs the Python worker in a separate, lower-priority process. It checks for new shots every two minutes and runs one final check when PlatoVision closes. Each restart creates a new session. Use similar table layouts across sessions and vary the approach angle. The validation split keeps every shot from a session in a single partition.
 
+## Capture and check 60 FPS
+
+Use the timestamped scrcpy command above. Set the game or emulator to 60 FPS and its display to at least 60 Hz where those settings are available. If you also record the preview in OBS, select 60 under Settings → Video → Common FPS Values.
+
+Training processes every decoded frame with a new capture timestamp in order. A four-frame buffer absorbs short stalls. Sustained load can delay the preview and slow the sender. Live preview outside training always uses the newest image. While the cue is moving, timed analysis checks its white core near the last measured position and regularly reacquires all balls at full resolution.
+
+Compare **Capture PTS FPS**, **Analysis FPS** and **Display FPS** in the console during play. The first measures the incoming cadence, the second counts completed analyses, and the third counts live-window updates. **Changed image FPS** counts decoded pictures whose pixels changed anywhere on the screen. Each 60 FPS analysis has a 16.67 ms budget. The phone controls how frequently it sends new frames, especially on a stationary screen.
+
+Each training session writes `timing/frames.csv`. Each row contains the source timestamp in microseconds, exact repeated-image flag, host queue and analysis time, and the cue center when detected. These rows include stationary captures. The shot CSVs continue to store movement samples for fitting. After the session closes, `frame_sessions` in `report.json` gives the measured source rate, repeat count, sequence gaps, largest capture-time gap, and number of analyses over budget.
+
 ## Read the spin indicator
 
 The preview reads the small white dial beside the portrait table automatically. For a different placement in live calibration mode, show the white spin indicator on the phone and press **S** in the preview. Drag a tight square around the entire circular indicator in the frozen image, then press Enter. Select the small indicator that stays visible while aiming when available. The box follows proportional video resizing. Select it again if the interface moves or rotates.
@@ -52,7 +62,7 @@ Files are stored in `live-calibration-data`. Each completed, usable shot is writ
 
 `launch-diagnostics.csv` compares the aim with the recorded path and a fit to its early timed samples. The report retains the overall error and gives separate counts and angle statistics for wall-observed, power-observed and unconfirmed movement. An unconfirmed movement can be a real shot or a movement associated with ball placement or missed pre-release frames. Old shot CSVs remain readable. If a recorded cue center differs from its corresponding motion center by more than half the ball radius, the worker lists it under `suspect_cue_records`. These raw records stay available for diagnosis, and usable records are used for fitting and replay. Newly captured shots include the aim and power timestamps, the launch time bracket and whether a trustworthy rest position was observed.
 
-The console reports the 0–100% reading when the charge marker is visible and counts decoded frames skipped by the latest-frame analysis loop. The recorded charge comes from before movement and expires when it is too old to assign to that launch. Power readings across the measurable range are logged when supported by the marker. Missing readings remain blank in the diagnostics. The console's decode, display and analysis rates measure different stages, and scrcpy's `max_fps=60` is a ceiling. Track sample intervals apply only to positions usable for measurement.
+The console reports the 0–100% reading when the charge marker is visible. The recorded charge comes from before movement and expires when it is too old to assign to that launch. Power readings across the measurable range are logged when supported by the marker. Missing readings remain blank in the diagnostics. The console's decode, display and analysis rates measure different stages, and scrcpy's `max_fps=60` is a ceiling. Track sample intervals apply only to positions usable for measurement.
 
 The report also summarizes wall offsets by bounce order. `wall-diagnostics.csv` includes power, angles and pre-/post-contact speeds. The grouped power study compares fits for early speed, complete stopping path and deceleration with simple baselines. These studies require repeated power levels across independent sessions. The existing validated charge model drives the preview within its coverage while additional observations are collected. Live calibration renders both the white-ball and black target paths before release. The collector still tracks the white ball and ends its clean record at an object-ball or pocket interaction.
 

@@ -784,6 +784,41 @@ def calibrate(directory, engine, shots, rejected):
     return report
 
 
+def summarize_frame_logs(directory):
+    sessions = {}
+    for path in sorted(directory.glob("sessions/*/timing/frames.csv")):
+        count = repeats = measured = over_budget = sequence_gaps = 0
+        first_pts = last_pts = None
+        max_gap = 0
+        previous_sequence = 0
+        try:
+            with path.open(newline="", encoding="ascii") as stream:
+                for row in csv.DictReader(stream):
+                    pts, sequence = int(row["capture_pts_us"]), int(row["sequence"])
+                    if sequence <= previous_sequence or (last_pts is not None and pts <= last_pts):
+                        raise ValueError("nonmonotonic frame timing")
+                    if first_pts is None:
+                        first_pts = pts
+                    if last_pts is not None:
+                        max_gap = max(max_gap, pts - last_pts)
+                    sequence_gaps += sequence - previous_sequence - 1
+                    count += 1
+                    repeats += int(row["same_pixels"])
+                    measured += bool(row["cue_x_px"]) and bool(row["cue_y_px"])
+                    over_budget += float(row["analysis_ms"]) > 1000 / 60
+                    previous_sequence, last_pts = sequence, pts
+        except (OSError, ValueError, KeyError, TypeError, csv.Error) as error:
+            sessions[path.parents[1].name] = {"error": str(error)}
+            continue
+        sessions[path.parents[1].name] = {
+            "analyzed_frames": count, "identical_pixel_frames": repeats, "measured_cue_frames": measured,
+            "source_pts_fps": (count - 1) * 1e6 / (last_pts - first_pts) if count > 1 else None,
+            "largest_pts_gap_ms": max_gap / 1000 if count > 1 else None,
+            "sequence_gaps": sequence_gaps, "frames_over_60fps_budget": over_budget,
+        }
+    return sessions
+
+
 def run(directory, engine, watch, interval):
     cache = {}
     previous = None
@@ -803,6 +838,8 @@ def run(directory, engine, watch, interval):
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
                 report = {"status": "validation_error", "error": str(error)[:1200]}
                 previous = None
+            if not watch:
+                report["frame_sessions"] = summarize_frame_logs(directory)
             atomic_write(directory / "report.json", json.dumps(report, indent=2, allow_nan=False) + "\n")
             print(f"Live calibration {report['status']} ({len(shots)} shots)", flush=True)
             if not watch and report["status"] == "validation_error":

@@ -59,6 +59,7 @@ public:
     int selectSpinIndicator(cv::Rect region, cv::Size selectionFrame, const cv::Mat& preview = {});
     void labelNextShot(int key) noexcept;
     float previewSideSpin(double timestamp) const; // Analysis thread only.
+    const std::filesystem::path& sessionDirectory() const;
     void interrupt();
     std::shared_ptr<const LivePhysicsProfile> profile() const;
 

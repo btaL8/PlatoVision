@@ -358,6 +358,7 @@ struct LivePhysicsCalibrator::State
                     {
                         item = std::move(pending.front());
                         pending.pop_front();
+                        ready.notify_all();
                     }
                     else if (stop.stop_requested())
                         break;
@@ -402,21 +403,25 @@ struct LivePhysicsCalibrator::State
         }
         catch (const std::exception& e)
         {
+            {
+                std::lock_guard lock(mutex);
+                workerFailed = true;
+            }
+            ready.notify_all();
             std::cerr << "Live calibration worker: " << e.what() << '\n';
         }
     }
 
-    void finish(bool flush = false)
+    void finish()
     {
         if (!shot)
             return;
         if (!shot->contacts.empty() || shot->samples.size() >= 3)
         {
-            // Bound the queue during analysis and flush the final shot at shutdown.
-            std::unique_lock lock(mutex, std::defer_lock);
-            if (flush)
-                lock.lock();
-            if ((flush || lock.try_lock()) && (flush || pending.size() < 8))
+            // Preserve finished shots even when the writer is briefly busy.
+            std::unique_lock lock(mutex);
+            ready.wait(lock, [&] { return workerFailed || pending.size() < 8; });
+            if (!workerFailed)
             {
                 pending.push_back(std::move(*shot));
                 ready.notify_one();
@@ -442,6 +447,7 @@ struct LivePhysicsCalibrator::State
     std::mutex mutex;
     std::condition_variable ready;
     std::deque<Shot> pending;
+    bool workerFailed = false;
     struct SpinRegion
     {
         cv::Rect2d bounds;
@@ -462,7 +468,7 @@ LivePhysicsCalibrator::LivePhysicsCalibrator(std::filesystem::path dir)
 
 LivePhysicsCalibrator::~LivePhysicsCalibrator()
 {
-    state_->finish(true);
+    state_->finish();
 }
 
 int LivePhysicsCalibrator::selectSpinIndicator(cv::Rect region, cv::Size size, const cv::Mat& preview)
@@ -491,6 +497,11 @@ float LivePhysicsCalibrator::previewSideSpin(double timestamp) const
         (!key || tip->key() == key))
         return tip->tip.x;
     return keypadSideSpin(key);
+}
+
+const std::filesystem::path& LivePhysicsCalibrator::sessionDirectory() const
+{
+    return state_->session;
 }
 
 void LivePhysicsCalibrator::interrupt()

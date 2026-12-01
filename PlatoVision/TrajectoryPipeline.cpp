@@ -331,6 +331,7 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
         previous_.reset();
         motionTracker_.reset();
         motionTable_ = {};
+        movingCue_.reset();
         if (calibration_)
             calibration_->interrupt();
         // The detector can cache temporarily occluded mouths within a scene.
@@ -338,10 +339,54 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
         return stats;
     }
 
-    auto balls = ballDetector_.detect(frame, stats.tableRect);
     const auto pockets = pocketDetector_.detect(frame, stats.tableRect);
-    stats.ballCount = balls.size();
     stats.pocketCount = pockets.size();
+    if (pockets.size() != 6)
+    {
+        // Menus, including the expanded spin picker, can look like felt.
+        // Six pocket anchors are required for every usable measurement.
+        movingCue_.reset();
+        previous_.reset();
+        return stats;
+    }
+    if (movingCue_ && mediaTime && *mediaTime > lastTrackTime_ &&
+        *mediaTime - lastTrackTime_ <= std::chrono::milliseconds(50) &&
+        *mediaTime - lastFullTime_ < std::chrono::milliseconds(250) &&
+        motionTable_ == stats.tableRect)
+    {
+        const auto dt = std::chrono::duration<float>(*mediaTime - lastTrackTime_).count();
+        const float maxTravel = 4.0f * stats.tableRect.height * dt + movingCue_->radius;
+        auto cue = ballDetector_.trackCue(frame, stats.tableRect, *movingCue_, maxTravel);
+        if (cue)
+        {
+            const auto table = tableGeometry_.build(stats.tableRect, pockets, cue->radius);
+            cv::Point2f center;
+            TrajectoryPrecision::refineCueCenter(frame, *cue, &center);
+            const double seconds = std::chrono::duration<double>(*mediaTime).count();
+            // Commit this observation only if it is still a moving-ball frame.
+            // A stop, obscured ball, or layout change takes the full path below.
+            auto tracker = motionTracker_;
+            const auto motion = table.valid ? tracker.observeCue(center, seconds, table) : TimedCueMotion{};
+            if (motion.moving && motion.velocity)
+            {
+                motionTracker_ = std::move(tracker);
+                movingCue_ = cue;
+                lastTrackTime_ = *mediaTime;
+                stats.motion = motion;
+                stats.measuredCue = center;
+                stats.cueFound = stats.localCueTrack = stats.geometryValid = true;
+                if (calibration_)
+                    calibration_->observe(seconds, stats.tableRect, table, *cue, center, {},
+                        {}, std::nullopt, motion, frame);
+                return stats;
+            }
+        }
+    }
+    movingCue_.reset();
+    if (mediaTime)
+        lastFullTime_ = *mediaTime;
+    auto balls = ballDetector_.detect(frame, stats.tableRect);
+    stats.ballCount = balls.size();
     const auto cue = std::find_if(balls.begin(), balls.end(),
         [](const DetectedBall& ball) { return ball.isCueBall; });
     if (cue == balls.end() || cue->radius <= 0.0f)
@@ -359,14 +404,19 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     const auto refinedCue = *cue;
     const auto table = tableGeometry_.build(stats.tableRect, pockets, refinedCue.radius);
     stats.geometryValid = table.valid;
+    if (!table.valid)
+    {
+        previous_.reset();
+        return stats;
+    }
     const auto collect = [&](const DetectedAim& aim, std::optional<float> power)
     {
-        if (calibration_ && mediaTime && table.valid)
+        if (calibration_ && mediaTime)
             calibration_->observe(std::chrono::duration<double>(*mediaTime).count(),
                 stats.tableRect, table, refinedCue, motionCenter, balls, aim, power, stats.motion, frame);
     };
 
-    if (mediaTime && table.valid)
+    if (mediaTime)
     {
         const cv::Point2f tableOffset(
             static_cast<float>(stats.tableRect.x - motionTable_.x),
@@ -377,9 +427,15 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
             motionTracker_.reset();
         motionTable_ = stats.tableRect;
         const double seconds = std::chrono::duration<double>(*mediaTime).count();
+        stats.measuredCue = motionCenter;
         stats.motion = motionTracker_.observeCue(motionCenter, seconds, table);
         if (stats.motion.moving)
         {
+            if (stats.motion.velocity)
+            {
+                lastTrackTime_ = *mediaTime;
+                movingCue_ = refinedCue;
+            }
             collect({}, std::nullopt);
             previous_.reset();
             return stats;
@@ -388,12 +444,12 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
 
     // Sample the charge marker on the same capture as the cue, even when the
     // guide disappears during the last stationary frame before release.
-    if (calibration_ && mediaTime && table.valid)
+    if (calibration_ && mediaTime)
         stats.shotPower = readShotPower(frame, table.powerReferenceBounds);
     const auto aim = aimDetector_.detect(frame, stats.tableRect, detectedCenter, refinedCue.radius);
     stats.aimValid = aim.valid;
     stats.aimConfidence = aim.confidence;
-    if (!table.valid || !aim.valid)
+    if (!aim.valid)
     {
         collect({}, stats.shotPower);
         previous_.reset();

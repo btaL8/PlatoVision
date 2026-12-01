@@ -13,6 +13,9 @@
 #include <thread>
 #include <mutex>
 #include <condition_variable>
+#include <deque>
+#include <fstream>
+#include <locale>
 #include <cstdint>
 #include <cstring>
 #include <optional>
@@ -410,10 +413,15 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
         std::uint64_t sequence = 0;
         Clock::time_point received{};
         std::optional<std::chrono::microseconds> mediaTime;
+        bool samePixels = false;
     };
 
     std::mutex mutex;
-    std::condition_variable frameReady;
+    // Live-only preview prioritizes the latest image. Training consumes
+    // accepted capture timestamps in order; four slots absorb brief stalls.
+    constexpr std::size_t trainingQueueSize = 4;
+    std::deque<Snapshot> trainingFrames;
+    std::condition_variable_any frameReady;
     Snapshot latest;
     Snapshot annotated;
     LiveAnalysisStats latestStats;
@@ -422,6 +430,8 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
     std::uint64_t skippedAnalysisFrames = 0;
     std::atomic<std::uint64_t> decodedCount{ 0 };
     std::atomic<std::uint64_t> repeatedCount{ 0 };
+    std::atomic<std::uint64_t> changedCount{ 0 };
+    std::atomic<std::uint64_t> invalidPtsCount{ 0 };
     std::atomic<std::uint64_t> analyzedCount{ 0 };
     std::atomic<bool> captureDone{ false };
     std::atomic<bool> captureFailed{ false };
@@ -433,6 +443,9 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
             av_strerror(code, message, sizeof(message));
             std::cerr << label << ": " << message << " (" << code << ")\n";
         };
+
+    // Leave CPU time for decode and the UI on machines with many logical cores.
+    cv::setNumThreads(std::clamp(cv::getNumThreads(), 1, 4));
 
     // FFmpeg and its buffers are owned exclusively by the capture thread.
     auto capture = [&](std::stop_token stop) -> int
@@ -555,11 +568,11 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                             if (!mediaEpoch)
                                 mediaEpoch = frame->pts;
                             const auto elapsed = std::chrono::microseconds(frame->pts - *mediaEpoch);
-                            if (elapsed.count() < 0)
+                            if (elapsed.count() < 0 || (lastMediaTime && elapsed <= *lastMediaTime))
                             {
                                 av_frame_unref(frame.get());
                                 ++decodedCount;
-                                ++repeatedCount;
+                                ++invalidPtsCount;
                                 continue;
                             }
                             if (elapsed > std::chrono::duration_cast<std::chrono::microseconds>(
@@ -568,6 +581,13 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                             mediaTime = elapsed;
                         }
 
+                        if (timedScrcpy && !mediaTime)
+                        {
+                            av_frame_unref(frame.get());
+                            ++decodedCount;
+                            ++invalidPtsCount;
+                            continue;
+                        }
                         const int width = frame->width;
                         const int height = frame->height;
                         if (width <= 0 || height <= 0)
@@ -583,7 +603,9 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
 
                         // Allocate a fresh image: readers may still own the previous
                         // cv::Mat. Published images are immutable.
-                        cv::Mat bgr(height, width, CV_8UC3);
+                        // libswscale's vectorized BGR writer needs a padded stride.
+                        cv::Mat storage(height, static_cast<int>(cv::alignSize(width, 32)), CV_8UC3);
+                        cv::Mat bgr = storage.colRange(0, width);
                         uint8_t* dst[] = { bgr.data, nullptr, nullptr, nullptr };
                         int stride[] = { static_cast<int>(bgr.step), 0, 0, 0 };
                         int rows = sws_scale(sws.get(), frame->data, frame->linesize,
@@ -593,21 +615,19 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                             return AVERROR_INVALIDDATA;
                         ++decodedCount;
 
-                        if (mediaTime && lastMediaTime && *mediaTime <= *lastMediaTime)
-                        {
-                            ++repeatedCount;
-                            continue;
-                        }
                         if (mediaTime)
                             lastMediaTime = mediaTime;
-                        // Exact decoded repeats are display duplicates, even
-                        // when the encoder assigns them different timestamps.
-                        if (!lastPublished.empty() && bgr.size() == lastPublished.size() &&
-                            std::memcmp(bgr.data, lastPublished.data, bgr.total() * bgr.elemSize()) == 0)
+                        bool samePixels = bgr.size() == lastPublished.size();
+                        for (int y = 0; samePixels && y < height; ++y)
+                            samePixels = std::memcmp(bgr.ptr(y), lastPublished.ptr(y), width * bgr.elemSize()) == 0;
+                        if (samePixels)
                         {
                             ++repeatedCount;
-                            continue;
+                            if (!calibrationOutput)
+                                continue;
                         }
+                        else
+                            ++changedCount;
                         lastPublished = bgr;
 
                         if (bgr.size() != lastSize)
@@ -618,13 +638,25 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                         }
 
                         {
-                            std::lock_guard<std::mutex> lock(mutex);
+                            std::unique_lock lock(mutex);
+                            if (calibrationOutput)
+                            {
+                                frameReady.wait(lock, stop, [&] {
+                                    return trainingFrames.size() < trainingQueueSize || analysisFailed.load();
+                                });
+                                if (analysisFailed.load())
+                                    return AVERROR_EXIT;
+                                // If stopping, finish publishing this decoded frame before draining.
+                            }
                             latest.image = std::move(bgr);
                             latest.received = received;
                             latest.mediaTime = mediaTime;
+                            latest.samePixels = samePixels;
                             ++latest.sequence;
+                            if (calibrationOutput)
+                                trainingFrames.push_back(latest);
                         }
-                        frameReady.notify_one();
+                        frameReady.notify_all();
                     }
                     return AVERROR_EXIT;
                 };
@@ -743,6 +775,17 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                 {
                     TrajectoryPipeline trajectoryPipeline(calibration.get());
                     std::uint64_t lastSequence = 0;
+                    std::ofstream timing;
+                    if (calibration)
+                    {
+                        const auto dir = calibration->sessionDirectory() / "timing";
+                        std::filesystem::create_directories(dir);
+                        timing.exceptions(std::ios::badbit | std::ios::failbit);
+                        timing.open(dir / "frames.csv");
+                        timing.imbue(std::locale::classic());
+                        timing << "sequence,capture_pts_us,same_pixels,queue_ms,analysis_ms,"
+                            "cue_x_px,cue_y_px,local_cue_track,aim_valid,prediction_valid\n";
+                    }
 
                     while (!stop.stop_requested())
                     {
@@ -763,10 +806,19 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                                     break;
                                 continue;
                             }
-                            source = latest;
+                            if (calibration)
+                            {
+                                source = std::move(trainingFrames.front());
+                                trainingFrames.pop_front();
+                            }
+                            else
+                                source = latest;
                             skipped = source.sequence - lastSequence - 1;
                             lastSequence = source.sequence;
                         }
+
+                        if (calibration)
+                            frameReady.notify_all();
 
                         // Analyze a private copy, never the live preview image.
                         const auto start = Clock::now();
@@ -775,6 +827,21 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                         double ms = std::chrono::duration<double, std::milli>(
                             Clock::now() - start).count();
 
+                        if (calibration)
+                        {
+                            const double queueMs = std::chrono::duration<double, std::milli>(
+                                start - source.received).count();
+                            timing << source.sequence << ',' << source.mediaTime->count() << ','
+                                << source.samePixels << ',' << queueMs << ',' << ms << ',';
+                            if (stats.measuredCue)
+                                timing << stats.measuredCue->x << ',' << stats.measuredCue->y;
+                            else
+                                timing << ',';
+                            timing << ',' << stats.localCueTrack << ',' << stats.aimValid << ','
+                                << stats.predictionValid << '\n';
+                            if (source.sequence % 60 == 0)
+                                timing.flush();
+                        }
                         {
                             std::lock_guard<std::mutex> lock(mutex);
                             annotated.image = std::move(output);
@@ -807,7 +874,7 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
         std::optional<double> shownContact;
         std::uint64_t displayCount = 0;
         std::uint64_t lastDecoded = 0, lastAnalyzed = 0, lastDisplayed = 0;
-        std::uint64_t lastPublishedSequence = 0;
+        std::uint64_t lastPublishedSequence = 0, lastChanged = 0;
         std::optional<std::chrono::microseconds> previousMediaTime;
         auto fpsStart = Clock::now();
 
@@ -862,11 +929,14 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
             {
                 auto decoded = decodedCount.load();
                 auto analyzed = analyzedCount.load();
+                const auto changed = changedCount.load();
                 std::cout << "Decode FPS: " << (decoded - lastDecoded) / elapsed
+                    << " | Changed image FPS: " << (changed - lastChanged) / elapsed
                     << " | Display FPS: " << (displayCount - lastDisplayed) / elapsed
                     << " | Analysis FPS: " << (analyzed - lastAnalyzed) / elapsed
                     << " | Total decoded: " << decoded
-                    << " | Repeated: " << repeatedCount.load()
+                    << " | Repeated pixels: " << repeatedCount.load()
+                    << " | Invalid PTS: " << invalidPtsCount.load()
                     << " | Total analyzed: " << analyzed
                     << " | Skipped by analysis: " << skipped;
                 if (live.mediaTime && previousMediaTime && *live.mediaTime > *previousMediaTime)
@@ -888,7 +958,12 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                         now - result.received).count();
                     std::cout << "Analysis last: " << analysisMs
                         << " ms | Result age (host): " << resultAge
-                        << " ms | Balls: " << stats.ballCount
+                        << " ms | Balls: ";
+                    if (stats.localCueTrack)
+                        std::cout << "cue track";
+                    else
+                        std::cout << stats.ballCount;
+                    std::cout
                         << " | Pockets: " << stats.pocketCount
                         << " | Cue: " << stats.cueFound
                         << " | Aim: " << stats.aimValid
@@ -903,6 +978,7 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                     std::cout << '\n';
                 }
                 std::cout << std::flush;
+                lastChanged = changed;
                 lastDecoded = decoded;
                 lastAnalyzed = analyzed;
                 lastDisplayed = displayCount;
@@ -941,9 +1017,12 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
         }
 
         captureThread.request_stop();
-        analysisThread.request_stop();
         frameReady.notify_all();
         captureThread.join();
+        // On EOF or Escape finish analyzing all frames accepted for training.
+        if (!calibration)
+            analysisThread.request_stop();
+        frameReady.notify_all();
         analysisThread.join();
         cv::destroyAllWindows();
     }

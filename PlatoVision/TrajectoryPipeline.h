@@ -18,6 +18,8 @@ struct LiveAnalysisStats
     bool cueFound = false;
     bool aimValid = false;
     float aimConfidence = 0.0f;
+    std::optional<cv::Point2f> measuredCue;
+    bool localCueTrack = false;
     bool geometryValid = false;
     bool predictionValid = false;
     std::optional<float> shotPower;
@@ -77,6 +79,8 @@ private:
     MotionTracker motionTracker_;
     LivePhysicsCalibrator* calibration_;
     cv::Rect motionTable_;
+    std::optional<DetectedBall> movingCue_;
+    std::chrono::microseconds lastTrackTime_{}, lastFullTime_{};
     std::optional<Sample> previous_;
     cv::Mat opacityMask_;
 };
