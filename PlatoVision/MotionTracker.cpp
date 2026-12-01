@@ -73,7 +73,13 @@ namespace
         return table.bounds.height <= 0.0f || cv::norm(velocity) <= 4.0 * table.bounds.height;
     }
 
-    std::optional<ObservedCushionContact> observeContact(
+    struct ContactCandidate
+    {
+        ObservedCushionContact contact;
+        double residual = 0.0;
+    };
+
+    std::optional<ContactCandidate> observeContact(
         std::span<const MotionSample> before, std::span<const MotionSample> after,
         const TableModel& table)
     {
@@ -89,7 +95,7 @@ namespace
             !plausibleVelocity(incoming.velocity, table) || !plausibleVelocity(outgoing.velocity, table))
             return std::nullopt;
 
-        std::optional<ObservedCushionContact> best;
+        std::optional<ContactCandidate> best;
         double bestDistance = 0.75 * radius;
         for (const auto& rail : table.cushions)
         {
@@ -114,7 +120,12 @@ namespace
             const double arrival = (impact - incoming.position).dot(rail.normal) / approach;
             const double departureTime = (impact - outgoing.position).dot(rail.normal) / departure;
             const double dt = 0.5 * (arrival + departureTime);
-            if (dt < -0.5 * gap || dt > 1.5 * gap || std::abs(arrival - departureTime) > gap)
+            // The contact must fall between the last incoming and the first
+            // outgoing sample. A wider window lets a sample from the other
+            // side of the rail into a fit and biases the measured rebound.
+            constexpr double timingSlack = 0.15;
+            if (dt < -timingSlack * gap || dt > (1.0 + timingSlack) * gap ||
+                std::abs(arrival - departureTime) > gap)
                 continue;
 
             const auto edge = rail.end - rail.start;
@@ -126,8 +137,9 @@ namespace
                 continue;
 
             bestDistance = distance;
-            best = ObservedCushionContact{origin + dt,
-                {incoming.velocity, outgoing.velocity, rail.normal, impact}};
+            best = ContactCandidate{{origin + dt,
+                {incoming.velocity, outgoing.velocity, rail.normal, impact}},
+                incoming.residual + outgoing.residual};
         }
         return best;
     }
@@ -195,38 +207,46 @@ TimedCueMotion MotionTracker::observeCue(
         // samples for each local fit instead of making the window shorter.
         constexpr double minContactSpan = 0.094;
         constexpr double preferredContactSpan = 0.12;
+        // Evaluate every admissible split and keep the one whose two straight
+        // fits agree best with the samples on each side.
+        std::optional<ContactCandidate> best;
+        double bestFirstAfter = 0.0;
         for (std::size_t split = points.size() - 3; split >= 3; --split)
         {
             const auto after = points.subspan(split);
             const double afterSpan = timestamp - after.front().timestamp;
-            if (afterSpan < minContactSpan)
+            // Also require the neighbouring split to be measurable, so the
+            // sample nearest the rail can be assigned to either side.
+            if (timestamp - points[split + 1].timestamp < minContactSpan)
                 continue;
             if (afterSpan > 0.19 && after.size() > 3)
                 break;
 
-            const auto fitBefore = [&](std::size_t count)
-            {
-                auto before = points.first(count);
-                while (before.size() > 3 &&
-                    before.back().timestamp - before.front().timestamp > preferredContactSpan)
-                    before = before.subspan(1);
-                if (before.back().timestamp - before.front().timestamp < minContactSpan)
-                    return std::optional<ObservedCushionContact>{};
-                return observeContact(before, after, table);
-            };
-            auto candidate = fitBefore(split);
-            if (!candidate && split > 3)
-                candidate = fitBefore(split - 1);
-            if (!candidate || (lastCushionTimestamp && candidate->timestamp <= *lastCushionTimestamp))
+            auto before = points.first(split);
+            while (before.size() > 3 &&
+                before.back().timestamp - before.front().timestamp > preferredContactSpan)
+                before = before.subspan(1);
+            if (before.back().timestamp - before.front().timestamp < minContactSpan)
                 continue;
 
-            result.contact = candidate;
-            lastCushionTimestamp = candidate->timestamp;
-            const double firstAfter = after.front().timestamp;
+            auto candidate = observeContact(before, after, table);
+            if (!candidate ||
+                (lastCushionTimestamp && candidate->contact.timestamp <= *lastCushionTimestamp))
+                continue;
+            if (!best || candidate->residual < best->residual)
+            {
+                best = candidate;
+                bestFirstAfter = after.front().timestamp;
+            }
+        }
+
+        if (best)
+        {
+            result.contact = best->contact;
+            lastCushionTimestamp = best->contact.timestamp;
             std::erase_if(samples, [=](const MotionSample& point)
-                { return point.timestamp < firstAfter; });
+                { return point.timestamp < bestFirstAfter; });
             points = std::span<const MotionSample>(samples);
-            break;
         }
     }
 
