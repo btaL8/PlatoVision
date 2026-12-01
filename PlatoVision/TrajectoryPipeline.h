@@ -75,6 +75,7 @@ private:
     MotionTracker motionTracker_;
     LivePhysicsCalibrator* calibration_;
     cv::Rect motionTable_;
+    cv::Rect lastTableRect_;
     std::optional<Sample> previous_;
     cv::Mat opacityMask_;
 };

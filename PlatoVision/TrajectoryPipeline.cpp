@@ -57,10 +57,11 @@ namespace
         return static_cast<float>(markerStart) / (barRows - 1);
     }
 
-    cv::Rect detectTableRect(const cv::Mat& frame)
+    // Largest green felt region inside the area, in frame coordinates.
+    cv::Rect largestFeltRegion(const cv::Mat& frame, const cv::Rect& area)
     {
         cv::Mat hsv, greenMask;
-        cv::cvtColor(frame, hsv, cv::COLOR_BGR2HSV);
+        cv::cvtColor(frame(area), hsv, cv::COLOR_BGR2HSV);
         cv::inRange(hsv, cv::Scalar(35, 50, 40), cv::Scalar(90, 255, 255), greenMask);
 
         std::vector<std::vector<cv::Point>> contours;
@@ -69,14 +70,40 @@ namespace
         double largestArea = 1000.0;
         for (const auto& contour : contours)
         {
-            const double area = cv::contourArea(contour);
-            if (area > largestArea)
+            const double contourArea = cv::contourArea(contour);
+            if (contourArea > largestArea)
             {
-                largestArea = area;
+                largestArea = contourArea;
                 tableRect = cv::boundingRect(contour);
             }
         }
+        if (!tableRect.empty())
+            tableRect += area.tl();
         return tableRect;
+    }
+
+    cv::Rect detectTableRect(const cv::Mat& frame, const cv::Rect& previous)
+    {
+        const cv::Rect frameBounds(0, 0, frame.cols, frame.rows);
+        if (!previous.empty())
+        {
+            // The table rarely moves. Search a margin around the previous
+            // rectangle first. A region that does not reach the margin is the
+            // same connected component a full-frame search would return.
+            const int margin = 8 + (std::max)(previous.width, previous.height) / 20;
+            const cv::Rect area = cv::Rect(previous.x - margin, previous.y - margin,
+                previous.width + 2 * margin, previous.height + 2 * margin) & frameBounds;
+            const cv::Rect found = largestFeltRegion(frame, area);
+            const auto touches = [&](int edge, int limit, int frameLimit)
+            { return edge == limit && limit != frameLimit; };
+            if (!found.empty() &&
+                !touches(found.x, area.x, 0) && !touches(found.y, area.y, 0) &&
+                !touches(found.x + found.width, area.x + area.width, frame.cols) &&
+                !touches(found.y + found.height, area.y + area.height, frame.rows) &&
+                found.area() * 2 >= previous.area())
+                return found;
+        }
+        return largestFeltRegion(frame, frameBounds);
     }
 
     float tableShortSide(const cv::Rect& tableRect)
@@ -201,8 +228,8 @@ namespace
             for (int x = cx - half; x <= cx + half; ++x)
             {
                 const cv::Point2f point(static_cast<float>(x), static_cast<float>(y));
-                const auto offset = point - c;
-                if (offset.dot(offset) > inner * inner ||
+                const auto fromCenter = point - c;
+                if (fromCenter.dot(fromCenter) > inner * inner ||
                     std::abs((point - aim.start).dot(across)) <= 0.18f * radius)
                     continue;
 
@@ -324,7 +351,8 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
 {
     LiveAnalysisStats stats;
     if (!frame.empty() && frame.type() == CV_8UC3)
-        stats.tableRect = detectTableRect(frame);
+        stats.tableRect = detectTableRect(frame, lastTableRect_);
+    lastTableRect_ = stats.tableRect;
     if (stats.tableRect.empty())
     {
         previous_.reset();
