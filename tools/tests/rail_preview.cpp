@@ -2,6 +2,7 @@
 #include "PhysicsEngine.h"
 #include "ReboundCalibration.h"
 #include "TrajectoryValidator.h"
+#include "TrajectoryPipeline.h"
 #include "SpinIndicator.h"
 
 #include <cmath>
@@ -126,6 +127,51 @@ namespace
         checkSecond(1.0f, -6.672f, -2.244f);
     }
 
+    void testLightChargeMarker()
+    {
+        const cv::Rect table(191, 638, 697, 1360);
+        cv::Mat frame(2200, 1080, CV_8UC3, cv::Scalar());
+        const auto bounds = ReboundCalibration::contactBounds(table).reference;
+        const auto x = cvRound(bounds.x - 76.0f / 298.0f * bounds.width);
+        const float y = bounds.y + 302.0f / 602.0f * bounds.height;
+        const float scale = bounds.height / 602.0f;
+        const int halfWidth = cvCeil(9 * bounds.width / 298.0f);
+        cv::rectangle(frame, {x - halfWidth, cvFloor(y)}, {x + halfWidth, cvCeil(y + 308 * scale)},
+            {18, 65, 215}, cv::FILLED);
+        cv::rectangle(frame, {x - halfWidth, cvFloor(y)}, {x + halfWidth, cvCeil(y + 100 * scale)},
+            {18, 215, 185}, cv::FILLED);
+        check(!TrajectoryPipeline::readShotPower(frame, table), "empty charge bar reported a pull");
+        cv::line(frame, {x, cvRound(y + 17 * scale)}, {x, cvRound(y + 70 * scale)}, {145, 165, 188}, 1);
+        const auto power = TrajectoryPipeline::readShotPower(frame, table);
+        check(power && std::abs(*power - 17.0f / 307) < 0.01f, "light charge clipped near top of bar");
+        frame /= 3;
+        check(!TrajectoryPipeline::readShotPower(frame, table), "inactive charge bar reported a pull");
+    }
+
+    void testPowerRange()
+    {
+        const cv::Rect felt(90, 70, 300, 586);
+        const auto table = practiceTable(felt);
+        DetectedBall cue{{200, 220}, 8, 1, true};
+        DetectedBall target{{200, 325}, 8, 1, false};
+        DetectedAim aim{};
+        aim.valid = true;
+        aim.direction = {0, 1};
+        auto predict = [&](float power) {
+            return PhysicsEngine{}.predict(table, {cue, target}, aim, power, PredictionScope::CueAndObject);
+        };
+        const auto weak = predict(0.10f), stronger = predict(0.30f);
+        check(weak.valid && weak.cuePath.size() == 1 && weak.cuePath.front().endType == CollisionType::Rest &&
+            weak.objectPath.empty(), "weak charge drew a target beyond the stopping point");
+        check(stronger.firstCollision.type == CollisionType::Ball && !stronger.objectPath.empty(),
+            "reachable target lost its line");
+        const auto range = [&](float power) {
+            return ReboundCalibration::shotTravelDistance(table.powerReferenceBounds, power).value();
+        };
+        check(range(0.0f) == 0.0f && range(0.20f) < range(0.30f) &&
+            std::abs(range(0.39999f) - range(0.40f)) < 0.1f, "weak travel discontinuity");
+    }
+
     void testThinCut()
     {
         TableModel table{};
@@ -171,6 +217,8 @@ int main()
 {
     testOppositeSideRails();
     testThinCut();
+    testPowerRange();
+    testLightChargeMarker();
     testDial();
     const cv::Rect felt(90, 70, 300, 586);
     const auto table = practiceTable(felt);

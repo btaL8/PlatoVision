@@ -324,7 +324,15 @@ namespace ReboundCalibration
         constexpr float slopePerRadius = 0.42f;
         // One retention factor fitted to the two observed three-rail paths.
         constexpr float retention = 0.83f;
-        const float gain = slopePerRadius * std::pow(retention, static_cast<float>(priorContacts));
+        float gain = slopePerRadius * std::pow(retention, static_cast<float>(priorContacts));
+        if (priorContacts == 0 && normal.y == 0.0f)
+        {
+            // First side-cushion contacts in session 1796113462902239.
+            // Taper outside the observed outgoing-angle range.
+            const float angle = std::atan2(std::abs(outgoing.y), std::abs(outgoing.x)) * RADIANS_TO_DEGREES;
+            const float coverage = calibrationWeight(angle, 0.0f, 51.75f);
+            gain += coverage * (0.466f - slopePerRadius);
+        }
         const cv::Point2f tangent(normal.y, -normal.x);
         // Ease out of the center deadband so moving the marker across one
         // threshold cannot jump the end of a long rebound by several pixels.
@@ -351,13 +359,22 @@ namespace ReboundCalibration
     std::optional<float> shotTravelDistance(
         const cv::Rect2f& powerReferenceBounds, std::optional<float> shotPower)
     {
-        if (!shotPower || !std::isfinite(*shotPower) || *shotPower < 0.40f ||
+        if (!shotPower || !std::isfinite(*shotPower) || *shotPower < 0.0f ||
             *shotPower > 1.0f || !std::isfinite(powerReferenceBounds.height) ||
             powerReferenceBounds.height <= 0.0f)
             return std::nullopt;
 
         // Normalize by the reference rail span. Fit charge and per-contact
         // travel loss jointly from the paths with measured charge and range.
+        constexpr float minMeasuredPower = 0.40f;
+        if (*shotPower < minMeasuredPower)
+        {
+            // Below the measured range, approximate roll distance by kinetic
+            // energy and anchor the estimate to the lowest measured pull.
+            const float fraction = *shotPower / minMeasuredPower;
+            return fraction * fraction * (3.41451f * minMeasuredPower - 0.65750f) *
+                powerReferenceBounds.height;
+        }
         return (3.41451f * *shotPower - 0.65750f) * powerReferenceBounds.height;
     }
 

@@ -251,11 +251,12 @@ std::shared_ptr<const LivePhysicsProfile> LivePhysicsProfile::load(const std::fi
     file.imbue(std::locale::classic());
     std::string tag;
     auto profile = std::make_shared<LivePhysicsProfile>();
-    if (!(file >> tag >> profile->aspect_ >> profile->radiusFraction_) || (tag != schema && tag != "plato-profile-v2") ||
+    if (!(file >> tag >> profile->aspect_ >> profile->radiusFraction_) || (tag != schema && tag != "plato-profile-v2" && tag != "plato-profile-v3") ||
         !inRange(profile->aspect_, 1.75f, 2.15f) ||
         !inRange(profile->radiusFraction_, 0.01f, 0.06f))
         return {};
 
+    const bool supportsPowerCurve = tag == "plato-profile-v3";
     profile->legacyBounds_ = tag == schema;
     for (auto& offset : profile->offsets_)
         if (!(file >> offset) || !inRange(offset, -0.01f, 0.01f))
@@ -264,7 +265,8 @@ std::shared_ptr<const LivePhysicsProfile> LivePhysicsProfile::load(const std::fi
     while (file >> tag)
     {
         Rule r{};
-        if (tag != "bounce" || profile->rules_.size() >= 72 ||
+        r.variesWithPower = supportsPowerCurve && tag == "power_bounce";
+        if ((!r.variesWithPower && tag != "bounce") || profile->rules_.size() >= 72 ||
             !(file >> r.ordinal >> r.previous >> r.wall >> r.restitution >> r.tangential >>
                 r.minAngle >> r.maxAngle >> r.minPower >> r.maxPower) ||
             r.ordinal < 1 || r.ordinal > 3 || r.wall < 0 || r.wall >= 4 ||
@@ -273,6 +275,10 @@ std::shared_ptr<const LivePhysicsProfile> LivePhysicsProfile::load(const std::fi
             !inRange(r.minAngle, 0.0f, 89.0f) || !inRange(r.maxAngle, r.minAngle, 89.0f) ||
             ((r.minPower != -1.0f || r.maxPower != -1.0f) &&
                 (!inRange(r.minPower, 0.0f, 1.0f) || !inRange(r.maxPower, r.minPower, 1.0f))))
+            return {};
+        if (r.variesWithPower && (r.minPower < 0 || r.maxPower <= r.minPower ||
+            !(file >> r.highRestitution >> r.highTangential) ||
+            !inRange(r.highRestitution, 0.05f, 1.0f) || !inRange(r.highTangential, 0.05f, 1.0f)))
             return {};
         profile->rules_.push_back(r);
     }
@@ -313,7 +319,14 @@ std::optional<cv::Point2f> LivePhysicsProfile::rebound(const cv::Point2f& reflec
 
         const auto alongNormal = normal * reflected.dot(normal);
         const auto tangent = reflected - alongNormal;
-        const auto adjusted = alongNormal * r.restitution + tangent * r.tangential;
+        float restitution = r.restitution, tangential = r.tangential;
+        if (r.variesWithPower)
+        {
+            const float t = (*power - r.minPower) / (r.maxPower - r.minPower);
+            restitution = std::lerp(restitution, r.highRestitution, t);
+            tangential = std::lerp(tangential, r.highTangential, t);
+        }
+        const auto adjusted = alongNormal * restitution + tangent * tangential;
         const auto length = cv::norm(adjusted);
         if (length > 0.0)
             return adjusted * static_cast<float>(1.0 / length);
@@ -438,6 +451,8 @@ struct LivePhysicsCalibrator::State
 
     std::filesystem::path directory, session;
     std::optional<Launch> armed;
+    struct ChargeSample { double time; float power; };
+    std::deque<ChargeSample> missedCharges;
     std::optional<MotionSample> last;
     std::vector<MotionSample> launchSamples;
     std::optional<double> lastAtLaunch;
@@ -504,10 +519,22 @@ const std::filesystem::path& LivePhysicsCalibrator::sessionDirectory() const
     return state_->session;
 }
 
+void LivePhysicsCalibrator::observeSkippedPower(double timestamp, const cv::Rect& table, float power)
+{
+    auto& s = *state_;
+    if (!s.armed || !sameLayout(table, s.armed->rect) || !inRange(power, 0.0f, 1.0f) ||
+        timestamp < s.armed->aimTime || timestamp - s.armed->aimTime > 0.38)
+        return;
+    while (!s.missedCharges.empty() && timestamp - s.missedCharges.front().time > 0.20)
+        s.missedCharges.pop_front();
+    s.missedCharges.push_back({timestamp, power});
+}
+
 void LivePhysicsCalibrator::interrupt()
 {
     auto& s = *state_;
     s.finish();
+    s.missedCharges.clear();
     s.last.reset();
     s.previewTip = {};
     s.stableTip.reset();
@@ -602,10 +629,12 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
         const bool confirmed = s.previewTip.observe(reading);
         // The dial can disappear just before movement. Retain the last
         // confirmed value until its launch freshness window expires.
-        if (reading || (s.stableTip && timestamp - s.stableTip->timestamp > 0.20))
-            s.stableTip.reset();
         if (confirmed)
             s.stableTip = s.previewTip.latest(timestamp);
+        else if (s.stableTip && (timestamp - s.stableTip->timestamp > 0.20 ||
+            (reading && (reading->key() != s.stableTip->key() ||
+                cv::norm(reading->tip - s.stableTip->tip) > 0.08))))
+            s.stableTip.reset();
     }
 
     if (s.armed && (timestamp - s.armed->timestamp > 0.38 || !sameLayout(rect, s.armed->rect)))
@@ -640,8 +669,24 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
             s.armed->firstMoving = s.launchSamples.empty() ? now.timestamp : s.launchSamples.front().timestamp;
             s.armed->lastStationary = s.lastAtLaunch.value_or(s.armed->aimTime);
             s.armed->timestamp = 0.5 * (s.armed->lastStationary + s.armed->firstMoving);
+            // A skipped capture can contain the release setting. Only accept
+            // readings between this aim and the last verified stationary cue.
+            for (auto it = s.missedCharges.rbegin(); it != s.missedCharges.rend(); ++it)
+            {
+                if (it->time < s.armed->aimTime || it->time <= s.armed->powerTime)
+                    break;
+                if (it->time <= s.armed->lastStationary)
+                {
+                    s.armed->power = it->power;
+                    s.armed->powerTime = it->time;
+                    break;
+                }
+            }
+            // The bar often vanishes before the first moving frame. Bound
+            // both sides of that interval and keep the original reading time.
             if (s.armed->powerTime > s.armed->lastStationary ||
-                s.armed->firstMoving - s.armed->powerTime > 0.12)
+                s.armed->lastStationary - s.armed->powerTime > 0.12 ||
+                s.armed->firstMoving - s.armed->powerTime > 0.20)
                 s.armed->power.reset();
             s.shot = Shot{std::move(*s.armed), timestamp, std::move(s.launchSamples), {}, false,
                 s.nextSpinKey.exchange(0, std::memory_order_relaxed), std::nullopt};
@@ -684,6 +729,19 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
             power = s.armed->power;
             powerTime = s.armed->powerTime;
         }
+        if (s.armed && !s.missedCharges.empty() && sameLayout(rect, s.armed->rect) &&
+            cv::norm(position - s.armed->stationaryCenter) <= 0.16 * radius &&
+            std::abs(TrajectoryValidator::signedDirectionError(s.armed->aim.direction, aim.direction)) < 0.25)
+        {
+            const auto& sample = s.missedCharges.back();
+            if (sample.time >= s.armed->aimTime && sample.time <= timestamp && timestamp - sample.time <= 0.12 &&
+                (!power || sample.time > powerTime))
+            {
+                power = sample.power;
+                powerTime = sample.time;
+            }
+        }
+        s.missedCharges.clear();
         s.armed = Launch{rect, table, cue, position, aim, power, powerTime,
             {balls.begin(), balls.end()}, timestamp, timestamp};
         s.launchSamples.clear();

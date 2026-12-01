@@ -2,6 +2,7 @@
 #include "LivePhysicsCalibrator.h"
 
 #include "TrajectoryPrecision.h"
+#include "ReboundCalibration.h"
 #include "TrajectoryValidator.h"
 
 #include <algorithm>
@@ -9,54 +10,64 @@
 #include <cmath>
 #include <span>
 
-namespace
+std::optional<float> TrajectoryPipeline::readShotPower(const cv::Mat& frame, const cv::Rect& tableRect)
 {
-    std::optional<float> readShotPower(
-        const cv::Mat& frame,
-        const cv::Rect2f& bounds)
+    const auto bounds = ReboundCalibration::contactBounds(tableRect).reference;
+    if (frame.type() != CV_8UC3 || bounds.width <= 0 || bounds.height <= 0)
+        return std::nullopt;
+
+    // Positions relative to the calibrated cushion bounds in the reference capture.
+    constexpr int barRows = 308;
+    const float centerX = bounds.x - 76.0f / 298.0f * bounds.width;
+    const float topY = bounds.y + 302.0f / 602.0f * bounds.height;
+    const float scaleY = bounds.height / 602.0f;
+    const float scaleX = bounds.width / 298.0f;
+    const int left = cvRound(centerX - 3.0f * scaleX);
+    const int right = cvRound(centerX + 3.0f * scaleX);
+    const int outerLeft = cvRound(centerX - 7.0f * scaleX);
+    const int outerRight = cvRound(centerX + 7.0f * scaleX);
+    if (outerLeft < 0 || outerRight >= frame.cols || cvRound(topY) < 0 ||
+        cvRound(topY + (barRows - 1) * scaleY) >= frame.rows)
+        return std::nullopt;
+
+    int yellowRows = 0, redRows = 0;
+    int markerStart = -1;
+    int markerRun = 0;
+    for (int row = 0; row < barRows; ++row)
     {
-        if (frame.type() != CV_8UC3 || bounds.width <= 0 || bounds.height <= 0)
-            return std::nullopt;
-
-        // Positions relative to the calibrated cushion bounds in the reference capture.
-        constexpr int barRows = 308;
-        const float centerX = bounds.x - 76.0f / 298.0f * bounds.width;
-        const float topY = bounds.y + 302.0f / 602.0f * bounds.height;
-        const float scaleY = bounds.height / 602.0f;
-        const float scaleX = bounds.width / 298.0f;
-        const int left = cvRound(centerX - 3.0f * scaleX);
-        const int right = cvRound(centerX + 3.0f * scaleX);
-        if (left < 0 || right >= frame.cols || cvRound(topY) < 0 ||
-            cvRound(topY + (barRows - 1) * scaleY) >= frame.rows)
-            return std::nullopt;
-
-        int litRows = 0;
-        int markerStart = -1;
-        int markerRun = 0;
-        for (int row = 0; row < barRows; ++row)
+        const auto* pixels = frame.ptr<cv::Vec3b>(cvRound(topY + row * scaleY));
+        // The bright gradient persists on both flanks even when the
+        // central stick obscures most of the bar during a light pull.
+        const auto& a = pixels[outerLeft];
+        const auto& b = pixels[outerRight];
+        const auto yellow = [](cv::Vec3b p) {
+            return p[2] > 105 && p[1] > 145 && p[1] - p[0] > 70 && p[2] - p[0] > 55;
+        };
+        const auto red = [](cv::Vec3b p) {
+            return p[2] > 145 && p[2] - p[1] > 65 && p[2] - p[0] > 75;
+        };
+        if (row >= 12 && row < 85 && yellow(a) && yellow(b)) ++yellowRows;
+        if (row >= 220 && row < 298 && red(a) && red(b)) ++redRows;
+        bool markerPixel = false;
+        for (int x = left; x <= right; ++x)
         {
-            const auto* pixels = frame.ptr<cv::Vec3b>(cvRound(topY + row * scaleY));
-            int litPixels = 0;
-            bool markerPixel = false;
-            for (int x = left; x <= right; ++x)
-            {
-                const auto& pixel = pixels[x];
-                litPixels += pixel[2] > 170;
-                markerPixel |= pixel[0] > 120 && pixel[2] > 155;
-            }
-            litRows += litPixels * 2 >= right - left + 1;
-
-            markerRun = markerPixel && row >= 30 ? markerRun + 1 : 0;
-            if (markerRun == 3 && markerStart < 0)
-                markerStart = row - 2;
+            const auto& pixel = pixels[x];
+            markerPixel |= pixel[0] > 90 && pixel[2] > 150 &&
+                pixel[0] > (a[0] + b[0]) / 2 + 55;
         }
-
-        if (litRows < 190 || markerStart < 0)
-            return std::nullopt;
-
-        return static_cast<float>(markerStart) / (barRows - 1);
+        markerRun = markerPixel ? markerRun + 1 : 0;
+        if (markerRun == 3 && markerStart < 0)
+            markerStart = row - 2;
     }
 
+    if (yellowRows < 48 || redRows < 51 || markerStart < 0)
+        return std::nullopt;
+
+    return static_cast<float>(markerStart) / (barRows - 1);
+}
+
+namespace
+{
     cv::Rect detectTableRect(const cv::Mat& frame)
     {
         cv::Mat hsv, greenMask;
@@ -354,6 +365,10 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
         previous_.reset();
         return stats;
     }
+    // Log the raw control while the six pockets identify the layout, even
+    // when the cue or guide disappears between charging and release.
+    if (calibration_ && mediaTime)
+        stats.shotPower = readShotPower(frame, stats.tableRect);
     if (movingCue_ && mediaTime && *mediaTime > lastTrackTime_ &&
         *mediaTime - lastTrackTime_ <= std::chrono::milliseconds(50) &&
         *mediaTime - lastFullTime_ < std::chrono::milliseconds(250) &&
@@ -449,10 +464,6 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
         }
     }
 
-    // Sample the charge marker on the same capture as the cue, even when the
-    // guide disappears during the last stationary frame before release.
-    if (calibration_ && mediaTime)
-        stats.shotPower = readShotPower(frame, table.powerReferenceBounds);
     const auto aim = aimDetector_.detect(frame, stats.tableRect, detectedCenter, refinedCue.radius);
     stats.aimValid = aim.valid;
     stats.aimConfidence = aim.confidence;
@@ -466,7 +477,7 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     std::erase_if(balls, [&](const DetectedBall& ball)
         { return isRailGuideRing(frame, table.bounds, aim, ball); });
     if (!calibration_ || !mediaTime)
-        stats.shotPower = readShotPower(frame, table.powerReferenceBounds);
+        stats.shotPower = readShotPower(frame, stats.tableRect);
     const auto power = stats.shotPower;
     collect(aim, power);
     auto profile = calibration_ ? calibration_->profile() : nullptr;

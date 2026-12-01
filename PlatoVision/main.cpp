@@ -421,6 +421,8 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
         std::uint64_t sequence;
         std::chrono::microseconds pts;
         bool samePixels;
+        cv::Rect powerTable;
+        std::optional<float> power;
     };
     std::vector<CaptureStamp> pendingStamps;
     std::mutex mutex;
@@ -640,6 +642,21 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                             lastSize = bgr.size();
                         }
 
+                        cv::Rect powerTable;
+                        std::optional<float> power;
+                        if (calibrationOutput)
+                        {
+                            {
+                                std::lock_guard lock(mutex);
+                                if (annotated.image.size() == bgr.size() && latestStats.pocketCount == 6 &&
+                                    annotated.mediaTime && *mediaTime >= *annotated.mediaTime &&
+                                    *mediaTime - *annotated.mediaTime <= std::chrono::milliseconds(200))
+                                    powerTable = latestStats.tableRect;
+                            }
+                            if (!powerTable.empty())
+                                power = TrajectoryPipeline::readShotPower(bgr, powerTable);
+                        }
+
                         {
                             std::lock_guard lock(mutex);
                             latest.image = std::move(bgr);
@@ -647,7 +664,7 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                             latest.mediaTime = mediaTime;
                             ++latest.sequence;
                             if (calibrationOutput)
-                                pendingStamps.push_back({latest.sequence, *mediaTime, samePixels});
+                                pendingStamps.push_back({latest.sequence, *mediaTime, samePixels, powerTable, power});
                         }
                         frameReady.notify_all();
                     }
@@ -779,7 +796,7 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                         timing.open(dir / "frames.csv");
                         timing.imbue(std::locale::classic());
                         timing << "sequence,capture_pts_us,same_pixels,queue_ms,analysis_ms,"
-                            "cue_x_px,cue_y_px,local_cue_track,aim_valid,prediction_valid,analyzed,preview_side_spin\n";
+                            "cue_x_px,cue_y_px,local_cue_track,aim_valid,prediction_valid,analyzed,preview_side_spin,shot_power\n";
                     }
 
                     while (!stop.stop_requested())
@@ -808,6 +825,11 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                             lastSequence = source.sequence;
                         }
 
+                        for (const auto& stamp : stamps)
+                            if (stamp.sequence != source.sequence && stamp.power)
+                                calibration->observeSkippedPower(std::chrono::duration<double>(stamp.pts).count(),
+                                    stamp.powerTable, *stamp.power);
+
                         // Analyze a private copy, never the live preview image.
                         const auto start = Clock::now();
                         cv::Mat output = source.image.clone();
@@ -824,7 +846,10 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                                 timing << stamp.sequence << ',' << stamp.pts.count() << ',' << stamp.samePixels;
                                 if (stamp.sequence != source.sequence)
                                 {
-                                    timing << ",,,,,,,,0,\n";
+                                    timing << ",,,,,,,,0,,";
+                                    if (stamp.power)
+                                        timing << *stamp.power;
+                                    timing << '\n';
                                     continue;
                                 }
                                 timing << ',' << queueMs << ',' << ms << ',';
@@ -836,6 +861,9 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                                     << stats.predictionValid << ",1,";
                                 if (stats.predictionValid)
                                     timing << stats.previewSideSpin;
+                                timing << ',';
+                                if (stats.shotPower)
+                                    timing << *stats.shotPower;
                                 timing << '\n';
                             }
                             stamps.clear();

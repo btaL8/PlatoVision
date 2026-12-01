@@ -35,6 +35,8 @@ public:
     explicit TrajectoryPipeline(LivePhysicsCalibrator* calibration = nullptr)
         : calibration_(calibration) {}
 
+    static std::optional<float> readShotPower(const cv::Mat& frame, const cv::Rect& tableRect);
+
     LiveAnalysisStats process(cv::Mat& frame, Clock::time_point captured = Clock::now(),
         std::optional<std::chrono::microseconds> mediaTime = std::nullopt);
 

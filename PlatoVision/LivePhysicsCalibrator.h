@@ -32,6 +32,8 @@ private:
         float maxAngle;
         float minPower;
         float maxPower;
+        float highRestitution, highTangential;
+        bool variesWithPower;
     };
 
     bool legacyBounds_ = false;
@@ -56,6 +58,7 @@ public:
         const DetectedBall& cue, cv::Point2f position, std::span<const DetectedBall> balls,
         const DetectedAim& aim, std::optional<float> power, const TimedCueMotion& motion,
         const cv::Mat& frame = {});
+    void observeSkippedPower(double timestamp, const cv::Rect& table, float power);
     int selectSpinIndicator(cv::Rect region, cv::Size selectionFrame, const cv::Mat& preview = {});
     void labelNextShot(int key) noexcept;
     float previewSideSpin(double timestamp) const; // Analysis thread only.

@@ -98,10 +98,12 @@ class Profile:
         return max([1] + [rule[0] for rule in self.rules])
 
     def text(self):
-        lines = [f"plato-profile-v2 {self.aspect:.9g} {self.radius_fraction:.9g}",
+        version = 3 if any(len(rule) == 11 for rule in self.rules) else 2
+        lines = [f"plato-profile-v{version} {self.aspect:.9g} {self.radius_fraction:.9g}",
                  " ".join(f"{v:.9g}" for v in self.offsets)]
         for ordinal, previous, wall, *values in self.rules:
-            lines.append(f"bounce {ordinal} {previous} {wall} " +
+            tag = "power_bounce" if len(values) == 8 else "bounce"
+            lines.append(f"{tag} {ordinal} {previous} {wall} " +
                          " ".join(f"{v:.9g}" for v in values))
         return "\n".join(lines) + "\n"
 
@@ -246,14 +248,22 @@ def observations(shots, baseline, ordinal):
             yield s, c, wall, previous, components, row
 
 
-def fit_coefficients(data):
+def coefficients_at(coefficients, fraction):
+    if fraction is None:
+        return coefficients
+    return coefficients[:2] + np.asarray(fraction)[..., None] * (coefficients[2:] - coefficients[:2])
+
+
+def fit_coefficients(data, fraction=None):
     def residual(p):
-        return (data[:, :2] * p - data[:, 2:]).ravel()
-    return least_squares(residual, (0.8, 0.7), bounds=(0.05, 1), loss="soft_l1", f_scale=0.04).x
+        return (data[:, :2] * coefficients_at(p, fraction) - data[:, 2:]).ravel()
+    initial = (0.8, 0.7) if fraction is None else (0.8, 0.7, 0.8, 0.7)
+    return least_squares(residual, initial, bounds=(0.05, 1), loss="soft_l1", f_scale=0.04).x
 
 
 def angle_mae(data, p):
-    predicted = np.degrees(np.arctan2(data[:, 1] * p[1], data[:, 0] * p[0]))
+    outgoing = data[:, :2] * p
+    predicted = np.degrees(np.arctan2(outgoing[:, 1], outgoing[:, 0]))
     observed = np.degrees(np.arctan2(data[:, 3], data[:, 2]))
     return mean_absolute_error(observed, predicted)
 
@@ -268,17 +278,34 @@ def fit_rules(shots, baseline, ordinal):
         groups, powers, angles, components, baseline_angle = map(np.asarray, zip(*items))
         if len(items) < 24 or len(set(groups)) < 3 or np.ptp(angles) < 10:
             continue
-        cross_errors = []
+        # Only compare low and high charge where several sessions sampled
+        # both at overlapping angles. This keeps a changed aim from standing
+        # in for a changed pull.
+        mid = (min(powers) + max(powers)) / 2
+        low = powers < mid
+        varied = (known_power and np.ptp(powers) >= 0.20 and
+                  len(set(groups[low]) & set(groups[~low])) >= 3 and
+                  min(np.max(angles[low]), np.max(angles[~low])) -
+                  max(np.min(angles[low]), np.min(angles[~low])) >= 10)
+        fixed_errors, curve_errors, original_errors, weights = [], [], [], []
         for train, test in GroupKFold(n_splits=3).split(components, groups=groups):
-            cross_errors.append((len(test), angle_mae(components[test], fit_coefficients(components[train])),
-                                 np.mean(baseline_angle[test])))
-        weights, fitted, original = zip(*cross_errors)
-        if np.average(fitted, weights=weights) >= 0.9 * np.average(original, weights=weights):
+            weights.append(len(test))
+            original_errors.append(np.mean(baseline_angle[test]))
+            fixed = fit_coefficients(components[train])
+            fixed_errors.append(angle_mae(components[test], fixed))
+            if varied and np.ptp(powers[train]) >= 0.20:
+                lo, hi = min(powers[train]), max(powers[train])
+                curve = fit_coefficients(components[train], (powers[train] - lo) / (hi - lo))
+                t = np.clip((powers[test] - lo) / (hi - lo), 0, 1)
+                curve_errors.append(angle_mae(components[test], coefficients_at(curve, t)))
+        use_curve = (len(curve_errors) == len(fixed_errors) and
+                     np.average(curve_errors, weights=weights) < 0.90 * np.average(fixed_errors, weights=weights))
+        errors = curve_errors if use_curve else fixed_errors
+        if np.average(errors, weights=weights) >= 0.90 * np.average(original_errors, weights=weights):
             continue
-        restitution, tangent = fit_coefficients(components)
-        rules.append((ordinal, previous, wall, restitution, tangent,
-                      min(angles), max(angles), min(powers) if known_power else -1,
-                      max(powers) if known_power else -1))
+        lo, hi = min(powers), max(powers)
+        fitted = fit_coefficients(components, (powers - lo) / (hi - lo) if use_curve else None)
+        rules.append((ordinal, previous, wall, *fitted[:2], min(angles), max(angles), lo, hi, *fitted[2:]))
     return rules
 
 
@@ -373,7 +400,7 @@ def score_stage(stage, reference, proposed, shots, offsets, rules):
     for ordinal, previous, wall, *p in rules:
         if ordinal != stage:
             continue
-        min_angle, max_angle, min_power, max_power = p[2:]
+        min_angle, max_angle, min_power, max_power = p[2:6]
         rows = [(s, c) for s, c, w, prev, _, _ in observations(shots, reference, ordinal)
                 if w == wall and prev == previous and min_angle <= abs(c[8]) <= max_angle and
                 ((s.power < 0 and min_power < 0) or 0 <= min_power <= s.power <= max_power)]
@@ -384,13 +411,24 @@ def score_stage(stage, reference, proposed, shots, offsets, rules):
         if not group_improvement(old, new, np.asarray([s.session for s, _ in rows])):
             return False, {"reason": "rebound angle did not improve on holdout", "wall": WALLS[wall],
                            "old_angle_deg": float(np.mean(old)), "new_angle_deg": float(np.mean(new))}
+        if len(p) == 8:
+            # Check independent shots on both sides of a graded rule.
+            low = np.asarray([s.power < (min_power + max_power) * 0.5 for s, _ in rows])
+            for mask in (low, ~low):
+                sessions = {s.session for (s, _), use in zip(rows, mask) if use}
+                if len(sessions) < 2 or np.mean(np.asarray(new)[mask]) >= np.mean(np.asarray(old)[mask]):
+                    return False, {"reason": "power range not confirmed on holdout", "wall": WALLS[wall]}
         normal = NORMALS[wall]
         tangent = abs(normal[::-1])
         observed_speeds, fitted_speeds = [], []
-        for _, contact in rows:
+        for shot, contact in rows:
+            coefficients = p[:2]
+            if len(p) == 8:
+                fraction = (shot.power - min_power) / (max_power - min_power)
+                coefficients = coefficients_at(np.asarray(p[:2] + p[6:]), fraction)
             incoming, outgoing = contact[4:6], contact[6:8]
             observed_speeds.append(np.linalg.norm(outgoing))
-            fitted_speeds.append(math.hypot(p[0] * (incoming @ normal), p[1] * (incoming @ tangent)))
+            fitted_speeds.append(math.hypot(coefficients[0] * (incoming @ normal), coefficients[1] * (incoming @ tangent)))
         isolated_reports.append({"wall": WALLS[wall], "previous": WALLS[previous] if previous >= 0 else None,
                                  "n": len(rows), "old_angle_deg": float(np.mean(old)),
                                  "new_angle_deg": float(np.mean(new)),
@@ -788,13 +826,16 @@ def summarize_frame_logs(directory):
     sessions = {}
     for path in sorted(directory.glob("sessions/*/timing/frames.csv")):
         count = analyzed = repeats = measured = over_budget = sequence_gaps = 0
+        charge_frames = skipped_charge_frames = 0
         first_pts = last_pts = None
         first_analyzed_pts = last_analyzed_pts = None
         max_gap = max_analyzed_gap = 0
         previous_sequence = 0
         try:
             with path.open(newline="", encoding="ascii") as stream:
-                for row in csv.DictReader(stream):
+                reader = csv.DictReader(stream)
+                logs_charge = "shot_power" in (reader.fieldnames or ())
+                for row in reader:
                     pts, sequence = int(row["capture_pts_us"]), int(row["sequence"])
                     if sequence <= previous_sequence or (last_pts is not None and pts <= last_pts):
                         raise ValueError("nonmonotonic frame timing")
@@ -805,6 +846,9 @@ def summarize_frame_logs(directory):
                     sequence_gaps += sequence - previous_sequence - 1
                     count += 1
                     repeats += int(row["same_pixels"])
+                    if row.get("shot_power"):
+                        charge_frames += 1
+                        skipped_charge_frames += row.get("analyzed") == "0"
                     # Older logs contain analyzed rows only.
                     if row.get("analyzed", "1") == "1":
                         if first_analyzed_pts is None:
@@ -822,6 +866,8 @@ def summarize_frame_logs(directory):
         sessions[path.parents[1].name] = {
             "logged_frames": count, "analyzed_frames": analyzed, "skipped_analysis_frames": count - analyzed,
             "identical_pixel_frames": repeats, "measured_cue_frames": measured,
+            "charge_frames": charge_frames if logs_charge else None,
+            "charge_on_skipped_frames": skipped_charge_frames if logs_charge else None,
             "source_pts_fps": (count - 1) * 1e6 / (last_pts - first_pts) if count > 1 else None,
             "analyzed_pts_fps": ((analyzed - 1) * 1e6 / (last_analyzed_pts - first_analyzed_pts)
                                  if analyzed > 1 else None),
