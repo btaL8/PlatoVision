@@ -4,6 +4,8 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <fstream>
+#include <locale>
 #include <cstdint>
 #include <cstring>
 #include <iostream>
@@ -129,6 +131,17 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
         std::optional<std::chrono::microseconds> mediaTime;
     };
 
+    // Keep timestamps for training even if analysis misses an image. Capture
+    // publishes the newest image without waiting for vision or disk writes.
+    struct CaptureStamp
+    {
+        std::uint64_t sequence;
+        std::chrono::microseconds pts;
+        bool samePixels;
+        cv::Rect powerTable;
+        std::optional<float> power;
+    };
+    std::vector<CaptureStamp> pendingStamps;
     std::mutex mutex;
     std::condition_variable frameReady;
     Snapshot latest;
@@ -139,6 +152,8 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
     std::uint64_t skippedAnalysisFrames = 0;
     std::atomic<std::uint64_t> decodedCount{ 0 };
     std::atomic<std::uint64_t> repeatedCount{ 0 };
+    std::atomic<std::uint64_t> changedCount{ 0 };
+    std::atomic<std::uint64_t> invalidPtsCount{ 0 };
     std::atomic<std::uint64_t> analyzedCount{ 0 };
     std::atomic<bool> captureDone{ false };
     std::atomic<bool> captureFailed{ false };
@@ -150,6 +165,9 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
             av_strerror(code, message, sizeof(message));
             std::cerr << label << ": " << message << " (" << code << ")\n";
         };
+
+    // Leave CPU time for decode and the UI on machines with many logical cores.
+    cv::setNumThreads(std::clamp(cv::getNumThreads(), 1, 4));
 
     // FFmpeg and its buffers are owned exclusively by the capture thread.
     auto capture = [&](std::stop_token stop) -> int
@@ -272,11 +290,11 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                             if (!mediaEpoch)
                                 mediaEpoch = frame->pts;
                             const auto elapsed = std::chrono::microseconds(frame->pts - *mediaEpoch);
-                            if (elapsed.count() < 0)
+                            if (elapsed.count() < 0 || (lastMediaTime && elapsed <= *lastMediaTime))
                             {
                                 av_frame_unref(frame.get());
                                 ++decodedCount;
-                                ++repeatedCount;
+                                ++invalidPtsCount;
                                 continue;
                             }
                             if (elapsed > std::chrono::duration_cast<std::chrono::microseconds>(
@@ -285,6 +303,13 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                             mediaTime = elapsed;
                         }
 
+                        if (timedScrcpy && !mediaTime)
+                        {
+                            av_frame_unref(frame.get());
+                            ++decodedCount;
+                            ++invalidPtsCount;
+                            continue;
+                        }
                         const int width = frame->width;
                         const int height = frame->height;
                         if (width <= 0 || height <= 0)
@@ -300,7 +325,9 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
 
                         // Allocate a fresh image: readers may still own the previous
                         // cv::Mat. Published images are immutable.
-                        cv::Mat bgr(height, width, CV_8UC3);
+                        // libswscale's vectorized BGR writer needs a padded stride.
+                        cv::Mat storage(height, static_cast<int>(cv::alignSize(width, 32)), CV_8UC3);
+                        cv::Mat bgr = storage.colRange(0, width);
                         uint8_t* dst[] = { bgr.data, nullptr, nullptr, nullptr };
                         int stride[] = { static_cast<int>(bgr.step), 0, 0, 0 };
                         int rows = sws_scale(sws.get(), frame->data, frame->linesize,
@@ -310,21 +337,19 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                             return AVERROR_INVALIDDATA;
                         ++decodedCount;
 
-                        if (mediaTime && lastMediaTime && *mediaTime <= *lastMediaTime)
-                        {
-                            ++repeatedCount;
-                            continue;
-                        }
                         if (mediaTime)
                             lastMediaTime = mediaTime;
-                        // Exact decoded repeats are display duplicates, even
-                        // when the encoder assigns them different timestamps.
-                        if (!lastPublished.empty() && bgr.size() == lastPublished.size() &&
-                            std::memcmp(bgr.data, lastPublished.data, bgr.total() * bgr.elemSize()) == 0)
+                        bool samePixels = bgr.size() == lastPublished.size();
+                        for (int y = 0; samePixels && y < height; ++y)
+                            samePixels = std::memcmp(bgr.ptr(y), lastPublished.ptr(y), width * bgr.elemSize()) == 0;
+                        if (samePixels)
                         {
                             ++repeatedCount;
-                            continue;
+                            if (!calibrationOutput)
+                                continue;
                         }
+                        else
+                            ++changedCount;
                         lastPublished = bgr;
 
                         if (bgr.size() != lastSize)
@@ -334,14 +359,31 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                             lastSize = bgr.size();
                         }
 
+                        cv::Rect powerTable;
+                        std::optional<float> power;
+                        if (calibrationOutput)
                         {
-                            std::lock_guard<std::mutex> lock(mutex);
+                            {
+                                std::lock_guard lock(mutex);
+                                if (annotated.image.size() == bgr.size() && latestStats.pocketCount == 6 &&
+                                    annotated.mediaTime && *mediaTime >= *annotated.mediaTime &&
+                                    *mediaTime - *annotated.mediaTime <= std::chrono::milliseconds(200))
+                                    powerTable = latestStats.tableRect;
+                            }
+                            if (!powerTable.empty())
+                                power = TrajectoryPipeline::readShotPower(bgr, powerTable);
+                        }
+
+                        {
+                            std::lock_guard lock(mutex);
                             latest.image = std::move(bgr);
                             latest.received = received;
                             latest.mediaTime = mediaTime;
                             ++latest.sequence;
+                            if (calibrationOutput)
+                                pendingStamps.push_back({latest.sequence, *mediaTime, samePixels, powerTable, power});
                         }
-                        frameReady.notify_one();
+                        frameReady.notify_all();
                     }
                     return AVERROR_EXIT;
                 };
@@ -424,6 +466,16 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
         cv::moveWindow(liveWindow, 30, 40);
         cv::moveWindow(analysisWindow, 420, 40);
 
+        std::unique_ptr<LivePhysicsCalibrator> calibration;
+        if (calibrationOutput)
+        {
+            calibration = std::make_unique<LivePhysicsCalibrator>(calibrationOutput);
+            std::cout << "Live physics calibration logging to " << calibrationOutput
+                << "\nPortrait spin dial is automatic. Press S to select a custom spin dial."
+                << "\nSpin label for next shot (match cue tip; 0 clears):"
+                << "\n7 8 9\n4 5 6\n1 2 3\n";
+        }
+
         std::jthread captureThread([&](std::stop_token stop)
             {
                 try
@@ -448,14 +500,21 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
             {
                 try
                 {
-                    std::unique_ptr<LivePhysicsCalibrator> calibration;
-                    if (calibrationOutput)
-                    {
-                        calibration = std::make_unique<LivePhysicsCalibrator>(calibrationOutput);
-                        std::cout << "Live physics calibration logging to " << calibrationOutput << '\n';
-                    }
                     TrajectoryPipeline trajectoryPipeline(calibration.get());
                     std::uint64_t lastSequence = 0;
+                    std::ofstream timing;
+                    std::vector<CaptureStamp> stamps;
+                    std::uint64_t lastFlush = 0;
+                    if (calibration)
+                    {
+                        const auto dir = calibration->sessionDirectory() / "timing";
+                        std::filesystem::create_directories(dir);
+                        timing.exceptions(std::ios::badbit | std::ios::failbit);
+                        timing.open(dir / "frames.csv");
+                        timing.imbue(std::locale::classic());
+                        timing << "sequence,capture_pts_us,same_pixels,queue_ms,analysis_ms,"
+                            "cue_x_px,cue_y_px,local_cue_track,aim_valid,prediction_valid,analyzed,preview_side_spin,shot_power\n";
+                    }
 
                     while (!stop.stop_requested())
                     {
@@ -477,9 +536,16 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                                 continue;
                             }
                             source = latest;
+                            if (calibration)
+                                stamps.swap(pendingStamps);
                             skipped = source.sequence - lastSequence - 1;
                             lastSequence = source.sequence;
                         }
+
+                        for (const auto& stamp : stamps)
+                            if (stamp.sequence != source.sequence && stamp.power)
+                                calibration->observeSkippedPower(std::chrono::duration<double>(stamp.pts).count(),
+                                    stamp.powerTable, *stamp.power);
 
                         // Analyze a private copy, never the live preview image.
                         const auto start = Clock::now();
@@ -488,6 +554,42 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                         double ms = std::chrono::duration<double, std::milli>(
                             Clock::now() - start).count();
 
+                        if (calibration)
+                        {
+                            const double queueMs = std::chrono::duration<double, std::milli>(
+                                start - source.received).count();
+                            for (const auto& stamp : stamps)
+                            {
+                                timing << stamp.sequence << ',' << stamp.pts.count() << ',' << stamp.samePixels;
+                                if (stamp.sequence != source.sequence)
+                                {
+                                    timing << ",,,,,,,,0,,";
+                                    if (stamp.power)
+                                        timing << *stamp.power;
+                                    timing << '\n';
+                                    continue;
+                                }
+                                timing << ',' << queueMs << ',' << ms << ',';
+                                if (stats.measuredCue)
+                                    timing << stats.measuredCue->x << ',' << stats.measuredCue->y;
+                                else
+                                    timing << ',';
+                                timing << ',' << stats.localCueTrack << ',' << stats.aimValid << ','
+                                    << stats.predictionValid << ",1,";
+                                if (stats.predictionValid)
+                                    timing << stats.previewSideSpin;
+                                timing << ',';
+                                if (stats.shotPower)
+                                    timing << *stats.shotPower;
+                                timing << '\n';
+                            }
+                            stamps.clear();
+                            if (source.sequence - lastFlush >= 60)
+                            {
+                                timing.flush();
+                                lastFlush = source.sequence;
+                            }
+                        }
                         {
                             std::lock_guard<std::mutex> lock(mutex);
                             annotated.image = std::move(output);
@@ -520,7 +622,7 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
         std::optional<double> shownContact;
         std::uint64_t displayCount = 0;
         std::uint64_t lastDecoded = 0, lastAnalyzed = 0, lastDisplayed = 0;
-        std::uint64_t lastPublishedSequence = 0;
+        std::uint64_t lastPublishedSequence = 0, lastChanged = 0;
         std::optional<std::chrono::microseconds> previousMediaTime;
         auto fpsStart = Clock::now();
 
@@ -575,11 +677,14 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
             {
                 auto decoded = decodedCount.load();
                 auto analyzed = analyzedCount.load();
+                const auto changed = changedCount.load();
                 std::cout << "Decode FPS: " << (decoded - lastDecoded) / elapsed
+                    << " | Changed image FPS: " << (changed - lastChanged) / elapsed
                     << " | Display FPS: " << (displayCount - lastDisplayed) / elapsed
                     << " | Analysis FPS: " << (analyzed - lastAnalyzed) / elapsed
                     << " | Total decoded: " << decoded
-                    << " | Repeated: " << repeatedCount.load()
+                    << " | Repeated pixels: " << repeatedCount.load()
+                    << " | Invalid PTS: " << invalidPtsCount.load()
                     << " | Total analyzed: " << analyzed
                     << " | Skipped by analysis: " << skipped;
                 if (live.mediaTime && previousMediaTime && *live.mediaTime > *previousMediaTime)
@@ -593,15 +698,24 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                 previousMediaTime = live.mediaTime;
                 lastPublishedSequence = live.sequence;
 
-                if (result.sequence != 0)
+                if (timedScrcpy && live.sequence != 0 && now - live.received >= std::chrono::seconds(1))
                 {
-                    // This is time since local BGR publication, NOT USB or
-                    // phone-to-screen latency. It also grows on a static scene.
+                    const auto idle = std::chrono::duration<double>(now - live.received).count();
+                    std::cout << "Waiting for a new source frame | Last received " << idle << " s ago\n";
+                }
+                else if (result.sequence != 0)
+                {
+                    // Result age on this host, measured from decode to the present.
                     double resultAge = std::chrono::duration<double, std::milli>(
                         now - result.received).count();
                     std::cout << "Analysis last: " << analysisMs
                         << " ms | Result age (host): " << resultAge
-                        << " ms | Balls: " << stats.ballCount
+                        << " ms | Balls: ";
+                    if (stats.localCueTrack)
+                        std::cout << "cue track";
+                    else
+                        std::cout << stats.ballCount;
+                    std::cout
                         << " | Pockets: " << stats.pocketCount
                         << " | Cue: " << stats.cueFound
                         << " | Aim: " << stats.aimValid
@@ -609,18 +723,45 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                         << " | Prediction: " << stats.predictionValid;
                     if (stats.shotPower)
                         std::cout << " | Power: " << std::lround(100.0f * *stats.shotPower) << '%';
+                    if (stats.predictionValid)
+                        std::cout << " | Preview side spin: " << cvRound(100.0f * stats.previewSideSpin) << "%";
                     if (stats.motion.velocity)
                         std::cout << " | Cue speed: " << cv::norm(*stats.motion.velocity) << " px/s";
                     std::cout << '\n';
                 }
                 std::cout << std::flush;
+                lastChanged = changed;
                 lastDecoded = decoded;
                 lastAnalyzed = analyzed;
                 lastDisplayed = displayCount;
                 fpsStart = now;
             }
 
-            if (cv::waitKey(1) == 27 ||
+            const int key = cv::waitKey(1);
+            if (calibration && (key == 's' || key == 'S') && !live.image.empty())
+            {
+                // This frozen, scaled image is only used to choose the on-screen control.
+                cv::Mat picker;
+                double scale = std::min({1.0, 720.0 / live.image.cols, 800.0 / live.image.rows});
+                cv::resize(live.image, picker, {}, scale, scale, cv::INTER_AREA);
+                const char* title = "Box the white spin dial, then press Enter";
+                const auto box = cv::selectROI(title, picker, false, false);
+                cv::destroyWindow(title);
+                if (!box.empty())
+                {
+                    const int spin = calibration->selectSpinIndicator(box, picker.size(), live.image);
+                    if (spin)
+                        std::cout << "Spin dial visible | Key: " << spin << '\n';
+                    else
+                        std::cout << "Spin box saved. No marker visible here; press S to reselect.\n";
+                }
+            }
+            if (calibration && key >= '0' && key <= '9')
+            {
+                calibration->labelNextShot(key - '0');
+                std::cout << "Next shot spin label: " << static_cast<char>(key) << '\n';
+            }
+            if (key == 27 ||
                 cv::getWindowProperty(liveWindow, cv::WND_PROP_VISIBLE) < 1 ||
                 cv::getWindowProperty(analysisWindow, cv::WND_PROP_VISIBLE) < 1 ||
                 captureDone.load() || analysisFailed.load())
@@ -628,9 +769,12 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
         }
 
         captureThread.request_stop();
-        analysisThread.request_stop();
         frameReady.notify_all();
         captureThread.join();
+        // Drain the last training snapshot and its remaining timestamps after capture ends.
+        if (!calibration)
+            analysisThread.request_stop();
+        frameReady.notify_all();
         analysisThread.join();
         cv::destroyAllWindows();
     }

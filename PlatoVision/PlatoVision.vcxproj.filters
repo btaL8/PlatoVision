@@ -48,6 +48,9 @@
     <ClCompile Include="TrajectoryPrecision.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="SpinIndicator.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="TrajectoryPipeline.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -78,6 +81,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="TrajectoryPrecision.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="SpinIndicator.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="TrajectoryPipeline.h">

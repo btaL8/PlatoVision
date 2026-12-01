@@ -22,6 +22,7 @@ set(PLATOVISION_SOURCES
     PlatoVision/PhysicsEngine.cpp
     PlatoVision/PocketDetector.cpp
     PlatoVision/ReboundCalibration.cpp
+    PlatoVision/SpinIndicator.cpp
     PlatoVision/TableGeometry.cpp
     PlatoVision/TrajectoryErrorAnalyzer.cpp
     PlatoVision/TrajectoryPipeline.cpp
@@ -60,7 +61,8 @@ endif()
 
 if(PLATOVISION_BUILD_TESTS)
     enable_testing()
-    add_executable(platovision_tests tests/main.cpp tests/PhysicsTests.cpp tests/VisionTests.cpp)
+    add_executable(platovision_tests tests/main.cpp tests/PhysicsTests.cpp tests/VisionTests.cpp
+        tests/SpinIndicatorTests.cpp)
     target_link_libraries(platovision_tests PRIVATE platovision_core)
     add_test(NAME platovision_tests COMMAND platovision_tests)
 endif()

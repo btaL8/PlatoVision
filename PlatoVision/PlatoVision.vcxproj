@@ -146,6 +146,7 @@
     <ClCompile Include="TrajectoryValidator.cpp" />
     <ClCompile Include="TrajectoryErrorAnalyzer.cpp" />
     <ClCompile Include="TrajectoryPrecision.cpp" />
+    <ClCompile Include="SpinIndicator.cpp" />
     <ClCompile Include="TrajectoryPipeline.cpp" />
     <ClCompile Include="PhysicsEngine.cpp" />
     <ClCompile Include="AimDetector.cpp" />
@@ -165,6 +166,7 @@
     <ClInclude Include="TrajectoryValidator.h" />
     <ClInclude Include="TrajectoryErrorAnalyzer.h" />
     <ClInclude Include="TrajectoryPrecision.h" />
+    <ClInclude Include="SpinIndicator.h" />
     <ClInclude Include="TrajectoryPipeline.h" />
     <ClInclude Include="PhysicsEngine.h" />
     <ClInclude Include="PocketDetector.h" />

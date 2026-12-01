@@ -27,7 +27,8 @@ TableModel TableGeometry::build(
 
     const auto bounds = ReboundCalibration::contactBounds(tableRect);
     const bool useProfile = profile && profile->matches(tableRect, ballRadius);
-    model.bounds = useProfile ? profile->adjustBounds(bounds.measured, tableRect) : bounds.measured;
+    model.bounds = useProfile ? profile->adjustBounds(
+        profile->usesLegacyBounds() ? bounds.legacyMeasured : bounds.measured, tableRect) : bounds.measured;
     model.powerReferenceBounds = bounds.reference;
 
     model.ballRadius = ballRadius;

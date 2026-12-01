@@ -62,6 +62,7 @@ public:
         const DetectedAim& aim,
         std::optional<float> shotPower = std::nullopt,
         PredictionScope scope = PredictionScope::Full,
-        const LivePhysicsProfile* profile = nullptr
+        const LivePhysicsProfile* profile = nullptr,
+        float sideSpin = 0.0f
     );
 };

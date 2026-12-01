@@ -76,7 +76,7 @@ namespace ReboundCalibration
             calibratedBottom - calibratedTop
         );
 
-        bounds.measured = bounds.reference;
+        bounds.legacyMeasured = bounds.measured = bounds.reference;
         constexpr float referenceAspectRatio = REF_H / REF_W;
         if (std::abs(h / w - referenceAspectRatio) <= 0.05f * referenceAspectRatio)
         {
@@ -85,9 +85,17 @@ namespace ReboundCalibration
             const float measuredRight = x + 0.95295542f * w;
             const float measuredTop = y + 0.01471454f * h;
             const float measuredBottom = y + 0.97702868f * h;
-            bounds.measured = cv::Rect2f(
+            bounds.legacyMeasured = cv::Rect2f(
                 measuredLeft, measuredTop,
                 measuredRight - measuredLeft, measuredBottom - measuredTop);
+            // Medians of the first contacts in the first two live sessions.
+            // Equal weight with the previous fit limits sensitivity to sparse rails.
+            const float left = 0.5f * (measuredLeft + x + 0.044321f * w);
+            // The OBS tracks and the early CSV median straddle the existing right plane.
+            const float right = measuredRight;
+            const float top = 0.5f * (measuredTop + y + 0.016464f * h);
+            const float bottom = 0.5f * (measuredBottom + y + 0.972215f * h);
+            bounds.measured = {left, top, right - left, bottom - top};
         }
         return bounds;
     }
@@ -110,9 +118,9 @@ namespace ReboundCalibration
             if (reboundIndex == 0)
             {
                 // New direct shots confirm the existing slope through 29.24°
-                // at the top rail and 23.39° at the bottom rail.
+                // at the top rail and 25.72° at the bottom rail (video-confirmed center).
                 constexpr float fadeDegrees = 2.0f;
-                const float measuredLimit = normal.y > 0.0f ? 29.24f : 23.39f;
+                const float measuredLimit = normal.y > 0.0f ? 29.24f : 25.72f;
                 const float angle = std::atan2(std::abs(dir.x), std::abs(dir.y))
                     * RADIANS_TO_DEGREES;
                 const float weight = 1.0f - std::clamp((angle - measuredLimit) / fadeDegrees, 0.0f, 1.0f);
@@ -203,6 +211,14 @@ namespace ReboundCalibration
                     slopeScale = 0.84f;
                 }
 
+                if (leftCushion)
+                {
+                    // Older direct trials at 49.6 and 54.3 degrees give a
+                    // median outgoing/incoming tangential slope ratio of 0.897.
+                    const float weight = calibrationWeight(angle, 47.5f, 56.5f);
+                    slopeScale += weight * (0.897f - slopeScale);
+                }
+
                 if (!leftCushion)
                 {
                     // First right-rail rebound, fitted from recorded cue-ball paths.
@@ -245,10 +261,13 @@ namespace ReboundCalibration
             {
                 const float angle = std::atan2(std::abs(dir.y), std::abs(dir.x))
                     * RADIANS_TO_DEGREES;
-                if (angle >= 7.0f && angle <= 27.0f)
+                if (angle <= 27.0f)
                 {
-                    const float slopeScale =
-                        0.37438f + 0.025564f * std::max(angle - 16.0f, 0.0f);
+                    // At 3.15 degrees the recorded outgoing slope was 0.53
+                    // of the incoming slope. Join the existing fit at 7 degrees.
+                    const float shallow = std::clamp((7.0f - angle) / (7.0f - 3.15f), 0.0f, 1.0f);
+                    const float slopeScale = 0.37438f + (0.53f - 0.37438f) * shallow
+                        + 0.025564f * std::max(angle - 16.0f, 0.0f);
                     dir = normalize({ dir.x, dir.y * slopeScale });
                 }
             }
@@ -260,10 +279,13 @@ namespace ReboundCalibration
                 // Second rebound from the left rail after a right-rail rebound.
                 const float angle = std::atan2(std::abs(dir.y), std::abs(dir.x))
                     * RADIANS_TO_DEGREES;
-                const float weight = calibrationWeight(angle, 8.299922f, 27.989577f);
+                // The second session measured 7.01 -> 2.50 degrees on this rail.
+                // Blend its near-normal slope into the established oblique fit.
+                const float shallow = std::clamp((10.30f - angle) / (10.30f - 7.01f), 0.0f, 1.0f);
+                const float weight = std::clamp((27.989577f - angle) / 2.0f, 0.0f, 1.0f);
                 if (weight > 0.0f)
                 {
-                    constexpr float fittedSlopeScale = 0.425689f;
+                    const float fittedSlopeScale = 0.425689f + (0.356f - 0.425689f) * shallow;
                     const float slopeScale = 1.0f + weight * (fittedSlopeScale - 1.0f);
                     dir = normalize({ dir.x, dir.y * slopeScale });
                 }
@@ -291,6 +313,34 @@ namespace ReboundCalibration
         return dir;
     }
 
+    cv::Point2f applySideSpin(cv::Point2f outgoing, cv::Point2f normal, float sideSpin, int priorContacts)
+    {
+        constexpr float centerNoise = 0.025f;
+        if (!std::isfinite(sideSpin) || std::abs(sideSpin) <= centerNoise)
+            return outgoing;
+
+        // Change tangent/normal slope. The two video-matched left-cushion
+        // launches at x = -0.56 give gains 0.38 and 0.46 per dial radius.
+        constexpr float slopePerRadius = 0.42f;
+        // One retention factor fitted to the two observed three-rail paths.
+        constexpr float retention = 0.83f;
+        float gain = slopePerRadius * std::pow(retention, static_cast<float>(priorContacts));
+        if (priorContacts == 0 && normal.y == 0.0f)
+        {
+            // First side-cushion contacts in session 1796113462902239.
+            // Taper outside the observed outgoing-angle range.
+            const float angle = std::atan2(std::abs(outgoing.y), std::abs(outgoing.x)) * RADIANS_TO_DEGREES;
+            const float coverage = calibrationWeight(angle, 0.0f, 51.75f);
+            gain += coverage * (0.466f - slopePerRadius);
+        }
+        const cv::Point2f tangent(normal.y, -normal.x);
+        // Ease out of the center deadband so moving the marker across one
+        // threshold cannot jump the end of a long rebound by several pixels.
+        const float weight = std::clamp((std::abs(sideSpin) - centerNoise) / (0.08f - centerNoise), 0.0f, 1.0f);
+        return normalize(outgoing + tangent * (outgoing.dot(normal) * gain *
+            std::clamp(sideSpin, -1.0f, 1.0f) * weight));
+    }
+
     cv::Point2f adjustFirstObjectDirection(cv::Point2f dir, cv::Point2f normal)
     {
         if (normal.x != -1.0f || normal.y != 0.0f)
@@ -309,13 +359,22 @@ namespace ReboundCalibration
     std::optional<float> shotTravelDistance(
         const cv::Rect2f& powerReferenceBounds, std::optional<float> shotPower)
     {
-        if (!shotPower || !std::isfinite(*shotPower) || *shotPower < 0.40f ||
+        if (!shotPower || !std::isfinite(*shotPower) || *shotPower < 0.0f ||
             *shotPower > 1.0f || !std::isfinite(powerReferenceBounds.height) ||
             powerReferenceBounds.height <= 0.0f)
             return std::nullopt;
 
         // Normalize by the reference rail span. Fit charge and per-contact
         // travel loss jointly from the paths with measured charge and range.
+        constexpr float minMeasuredPower = 0.40f;
+        if (*shotPower < minMeasuredPower)
+        {
+            // Below the measured range, approximate roll distance by kinetic
+            // energy and anchor the estimate to the lowest measured pull.
+            const float fraction = *shotPower / minMeasuredPower;
+            return fraction * fraction * (3.41451f * minMeasuredPower - 0.65750f) *
+                powerReferenceBounds.height;
+        }
         return (3.41451f * *shotPower - 0.65750f) * powerReferenceBounds.height;
     }
 

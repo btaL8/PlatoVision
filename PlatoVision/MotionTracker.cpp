@@ -136,9 +136,14 @@ namespace
                 extent < 0.0f || extent > edge.dot(edge))
                 continue;
 
+            // Six physical segments, including the two pieces on each long side.
+            const float middleY = table.bounds.y + table.bounds.height * 0.5f;
+            const bool lower = (rail.start.y + rail.end.y) * 0.5f > middleY;
+            const int segment = rail.normal.y != 0.0f ? (rail.normal.y > 0.0f ? 0 : 1)
+                : (rail.normal.x > 0.0f ? 2 : 4) + static_cast<int>(lower);
             bestDistance = distance;
             best = ContactCandidate{{origin + dt,
-                {incoming.velocity, outgoing.velocity, rail.normal, impact}},
+                {incoming.velocity, outgoing.velocity, rail.normal, impact}, segment},
                 incoming.residual + outgoing.residual};
         }
         return best;

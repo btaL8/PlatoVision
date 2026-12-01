@@ -1,6 +1,6 @@
 # PlatoVision live training calibration
 
-Build `Release x64` in Visual Studio. Use this mode in practice with the tip centered and no spin. Video can measure motion, but a timestamped stream alone cannot reliably verify that the tip was centered.
+Build `Release x64` in Visual Studio. Use this mode in practice to collect centered-tip and spin shots. Video measures the cue ball's motion. The collector can read the spin indicator from the phone capture or accept a manual label.
 
 ## Start a training session
 
@@ -26,6 +26,34 @@ Launch PlatoVision from the repository root in a second terminal.
 
 The launcher opens the timestamped mode and runs the Python worker in a separate, lower-priority process. It checks for new shots every two minutes and runs one final check when PlatoVision closes. Each restart creates a new session. Use similar table layouts across sessions and vary the approach angle. The validation split keeps every shot from a session in a single partition.
 
+## Capture and check 60 FPS
+
+Use the timestamped scrcpy command above. Set the game or emulator to 60 FPS and its display to at least 60 Hz where those settings are available. If you also record the preview in OBS, select 60 under Settings → Video → Common FPS Values.
+
+The live window follows the newest decoded picture in both preview and training. Training records every accepted capture timestamp. When analysis finishes, it takes the latest picture, so an expensive detection cannot hold up the phone stream. The Analysis window shows each prediction on the exact picture used to compute it. While the cue is moving, timed analysis checks its white core near the last measured position and regularly reacquires all balls at full resolution.
+
+Compare **Capture PTS FPS**, **Analysis FPS** and **Display FPS** in the console during play. The first measures the incoming cadence, the second counts completed analyses, and the third counts live-window updates. **Changed image FPS** counts decoded pictures whose pixels changed anywhere on the screen. Each 60 FPS analysis has a 16.67 ms budget. The phone controls how frequently it sends new frames, especially on a stationary screen. If analysis falls behind, **Skipped by analysis** counts pictures passed over while the live window keeps updating. After a second without a new decoded source frame, the console reports how long it has been waiting.
+
+Each training session writes `timing/frames.csv`. Each row contains the source timestamp in microseconds, exact repeated-image flag and an `analyzed` flag. Analyzed rows include host queue and analysis time, the cue center when detected, and the lateral spin used on each drawn prediction (negative for left, positive for right). The capture thread also checks the power bar on incoming pictures using the last verified table layout. A skipped picture can carry a raw `shot_power` value from 0 to 1. An empty field means the bar could not be read. These rows include stationary captures. The shot CSVs continue to store movement samples for fitting. After the session closes, `frame_sessions` in `report.json` reports the frame rate and largest timestamp gap separately for the source and for analyzed pictures. It also counts frames with a readable charge, including those skipped by full analysis, repeated pictures, missing sequence numbers and analyses over budget.
+
+## Read the spin indicator
+
+The preview reads the small white dial beside the portrait table automatically. It averages two adjacent readings for small marker jitter and follows a side change on the first readable frame. A briefly hidden dial retains the last offset for up to 200 ms. For a different placement in live calibration mode, show the white spin indicator on the phone and press **S** in the preview. Drag a tight square around the entire circular indicator in the frozen image, then press Enter. Select the small indicator that stays visible while aiming when available. The box follows proportional video resizing. Select it again if the interface moves or rotates.
+
+The collector looks for one red marker on a white disk in that box. Two consistent stationary frames and a fresh reading at launch are required. The CSV stores the capture time and tip coordinates in dial radii, with right and up positive. The report counts indicator, manual and unknown readings under `spin_sources`. A manual label takes precedence for one detected launch. Auto readings must fall within 0.08 radii of the center to enter the centered-tip fitter. The preview uses the horizontal offset continuously for the cue ball on all six cushion segments. Right and left shift the outgoing direction in opposite senses around the table. The initial aim stays fixed. Missing readings briefly retain the last fresh selection in calibration mode (up to 0.20 seconds), then the preview uses center. The vertical offset is recorded for analysis.
+
+## Label spin before a shot
+
+Focus the Analysis window and press the digit matching the tip position you selected on the phone:
+
+```text
+7 8 9  top
+4 5 6  middle
+1 2 3  bottom
+```
+
+For example, use 5 for center, 4 for left, and 9 for top-right. The label applies to the next detected launch only. The preview uses the indicated magnitude if the dial agrees with the key. Otherwise it uses a representative lateral offset of 0.6 radii for a side key. Use 0 to clear it. Unlabeled shots still contribute to coverage and diagnostics. When automatic readings are unavailable, label each centered shot with 5 if it should count toward the existing centered-tip calibration. The label gives direction and placement region, and a recording does not supply the exact tip offset or angular velocity.
+
 ## Measurements and validation
 
 Files are stored in `live-calibration-data`. Each completed, usable shot is written as a separate CSV with source timestamps, an estimated launch time, aim and measured direction, measured cushion contacts, speeds in pixels per second, and the sampled center of the white ball. Uncertain tracks and contacts near other balls or pockets are excluded or cut to a verified prefix. No image recording is required.
@@ -34,15 +62,27 @@ Files are stored in `live-calibration-data`. Each completed, usable shot is writ
 
 `launch-diagnostics.csv` compares the aim with the recorded path and a fit to its early timed samples. The report retains the overall error and gives separate counts and angle statistics for wall-observed, power-observed and unconfirmed movement. An unconfirmed movement can be a real shot or a movement associated with ball placement or missed pre-release frames. Old shot CSVs remain readable. If a recorded cue center differs from its corresponding motion center by more than half the ball radius, the worker lists it under `suspect_cue_records`. These raw records stay available for diagnosis, and usable records are used for fitting and replay. Newly captured shots include the aim and power timestamps, the launch time bracket and whether a trustworthy rest position was observed.
 
-The console reports the 0–100% reading when the charge marker is visible and counts decoded frames skipped by the latest-frame analysis loop. The recorded charge comes from before movement and expires when it is too old to assign to that launch. Power readings across the measurable range are logged when supported by the marker. Missing readings remain blank in the diagnostics. The console's decode, display and analysis rates measure different stages, and scrcpy's `max_fps=60` is a ceiling. Track sample intervals apply only to positions usable for measurement.
+The console reports the 0–100% reading when the charge marker is visible. The collector can recover a pull seen between two analyzed frames of a stationary aim. It keeps the original capture timestamp and discards readings more than 120 ms before the last stationary cue sample or 200 ms before first motion. Below the lowest measured pull of 40%, the preview estimates rolling distance from squared relative charge, joining the measured range at 40%. Power readings across the measurable range are logged when supported by the marker. Missing readings remain blank in the diagnostics. The console's decode, display and analysis rates measure different stages, and scrcpy's `max_fps=60` is a ceiling. Track sample intervals apply only to positions usable for measurement.
 
-The report also summarizes wall offsets by bounce order. `wall-diagnostics.csv` includes power, angles and pre-/post-contact speeds. The grouped power study compares fits for early speed, complete stopping path and deceleration with simple baselines. These studies require repeated power levels across independent sessions. The existing validated charge model drives the preview within its coverage while additional observations are collected. Live calibration renders the white-ball path.
+The report also summarizes wall offsets by bounce order. `wall-diagnostics.csv` includes power, angles and pre-/post-contact speeds. The grouped power study compares fits for early speed, complete stopping path and deceleration with simple baselines. These studies require repeated power levels across independent sessions. The existing validated charge model drives the preview within its coverage while additional observations are collected. Live calibration renders both the white-ball and black target paths before release. The collector still tracks the white ball and ends its clean record at an object-ball or pocket interaction.
+
+The report's `cushion_segments` section lists all six physical segments at each of the first three bounce orders, including missing coverage. The per-contact CSV labels the segment, spin selection, signed incoming and outgoing angles, and speeds. With enough labeled shots, the spin study reports grouped-session angle error with and without the spin label. This is diagnostic and does not install a spin profile. Only explicitly centered new shots and legacy centered-protocol shots are eligible for the existing profile fitter.
 
 The worker uses SciPy robust least squares for wall planes and normal/tangential response. Scikit-learn grouped cross-validation selects candidates on training sessions. A separate holdout of newer sessions is replayed using the compiled `PhysicsEngine` and observed pockets. Initial validation needs at least three training sessions and two independent holdout sessions. A proposed correction also needs enough observations for that specific wall, angle range and rebound order. Stage two and stage three are evaluated only after the preceding stage passes.
 
 An approved profile is loaded in this training mode for the matching layout and supported shot conditions. The original built-in response supplies the prediction outside that coverage. Profile versions are saved under `profiles`; `approved.profile` is written atomically. Removing that file disables the local profile. The conventional PlatoVision launch and the previous video-analysis workflows remain available.
 
-The fitted normal and tangential coefficients are used to predict the outbound direction. The report also gives held-out outgoing-speed error in pixels per second and estimates deceleration on verified straight portions in table widths per second squared. These speed and deceleration estimates remain diagnostic until full-range stopping distances can be validated.
+The worker tests whether the outgoing angle changes with charge when shots cover overlapping angles and multiple charge levels across sessions. A validated power-dependent profile interpolates the normal and tangential coefficients within the observed charge interval. Independent sessions must support the improvement at both lower and higher charge. Earlier constant-coefficient profiles remain readable. The report also gives held-out outgoing-speed error in pixels per second and estimates deceleration on verified straight portions in table widths per second squared. These speed and deceleration estimates remain diagnostic until full-range stopping distances can be validated.
+
+## Check the recorded spin paths
+
+The following command replays five reference shots. Four rows use the shot CSVs with the horizontal tip offset read from the matching pre-launch video frames. The OBS-right row uses the cue centers tracked in the video at 66.9–67.9 seconds. Its first rebound at the right cushion provides a check on the gain fitted at the left cushion.
+
+```powershell
+.\x64\Release\PlatoVision.exe --analyze-cue-replays .\tools\tests\video_spin_replays.csv
+```
+
+The signed `isolated_rebound_error_deg` compares the predicted outgoing direction at a wall with the recorded direction, using the measured incoming direction. The endpoint error also includes errors that accumulated earlier in the shot. The initial gain comes from two video-matched left-spin launches. The first side-cushion adjustment also uses nine launches with measured left and right offsets in session 1796113462902239. The retention estimate comes from two three-rail sequences, one in each spin direction. Other spin magnitudes use the same response scaled by the dial offset.
 
 ## Data recorded before the contact-measurement fix
 

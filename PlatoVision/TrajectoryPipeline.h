@@ -2,6 +2,7 @@
 
 #include "PhysicsEngine.h"
 #include "MotionTracker.h"
+#include "SpinIndicator.h"
 
 #include <chrono>
 #include <cstddef>
@@ -18,9 +19,12 @@ struct LiveAnalysisStats
     bool cueFound = false;
     bool aimValid = false;
     float aimConfidence = 0.0f;
+    std::optional<cv::Point2f> measuredCue;
+    bool localCueTrack = false;
     bool geometryValid = false;
     bool predictionValid = false;
     std::optional<float> shotPower;
+    float previewSideSpin = 0.0f;
     TimedCueMotion motion;
 };
 
@@ -30,6 +34,8 @@ public:
     using Clock = std::chrono::steady_clock;
     explicit TrajectoryPipeline(LivePhysicsCalibrator* calibration = nullptr)
         : calibration_(calibration) {}
+
+    static std::optional<float> readShotPower(const cv::Mat& frame, const cv::Rect& tableRect);
 
     LiveAnalysisStats process(cv::Mat& frame, Clock::time_point captured = Clock::now(),
         std::optional<std::chrono::microseconds> mediaTime = std::nullopt);
@@ -41,6 +47,7 @@ private:
         cv::Point2f center;
         cv::Point2f direction;
         std::optional<float> power;
+        float sideSpin;
         Clock::time_point time;
     };
 
@@ -52,7 +59,7 @@ private:
         const DetectedAim& aim,
         std::optional<float> power,
         Clock::time_point captured,
-        const LivePhysicsProfile* profile = nullptr);
+        const LivePhysicsProfile* profile, float sideSpin);
 
     bool drawPrediction(
         cv::Mat& frame,
@@ -76,6 +83,10 @@ private:
     LivePhysicsCalibrator* calibration_;
     cv::Rect motionTable_;
     cv::Rect lastTableRect_;
+    std::optional<DetectedBall> movingCue_;
+    std::chrono::microseconds lastTrackTime_{}, lastFullTime_{};
     std::optional<Sample> previous_;
+    SpinIndicatorHistory previewDial_;
+    cv::Rect dialTable_;
     cv::Mat opacityMask_;
 };

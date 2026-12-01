@@ -214,47 +214,31 @@ std::vector<DetectedPocket> PocketDetector::detect(
         }
     }
 
-    // Correct partially occluded side pockets
-    // using the opposite pocket and table symmetry.
-
-    if (valid[0] && valid[1] &&
-        valid[2] && valid[3] &&
-        valid[4] && valid[5])
+    // A shaft or ball can partially or fully cover one side pocket.
+    // Prefer the cached layout for a missing mouth. On a cold start the
+    // opposite side and all four corners constrain its position.
+    bool inferredMissing = false;
+    if (valid[0] && valid[1] && valid[2] && valid[3])
     {
-        const int weak =
-            detected[4].radius < detected[5].radius
-            ? 4 : 5;
-
+        const int weak = detected[4].radius < detected[5].radius ? 4 : 5;
         const int strong = weak == 4 ? 5 : 4;
-
-        if (detected[weak].radius <
-            detected[strong].radius * 0.82f &&
-            shapeQuality[strong] >= 0.75f &&
-            detected[strong].radius >=
-            shortSide * 0.043f)
+        if (valid[strong] && (valid[weak] || !cacheValid) &&
+            detected[weak].radius < detected[strong].radius * 0.82f &&
+            shapeQuality[strong] >= 0.75f && detected[strong].radius >= shortSide * 0.043f)
         {
-            cv::Point2f axis(0.0f, 0.0f);
-
+            cv::Point2f axis{};
             for (int i = 0; i < 4; ++i)
-                axis += detected[i].center;
-
-            axis *= 0.25f;
-
-            cv::Point2f corrected =
-                detected[strong].center;
-
+                axis += detected[i].center * 0.25f;
+            inferredMissing = !valid[weak];
+            auto& pocket = detected[weak];
+            const float confidence = valid[weak] ? pocket.confidence : detected[strong].confidence;
+            pocket = detected[strong];
             if (vertical)
-                corrected.x =
-                2.0f * axis.x - corrected.x;
+                pocket.center.x = 2.0f * axis.x - pocket.center.x;
             else
-                corrected.y =
-                2.0f * axis.y - corrected.y;
-
-            detected[weak].center = corrected;
-            detected[weak].radius =
-                detected[strong].radius;
-
-            detected[weak].confidence *= 0.8f;
+                pocket.center.y = 2.0f * axis.y - pocket.center.y;
+            pocket.confidence = 0.8f * confidence;
+            valid[weak] = true;
         }
     }
 
@@ -264,7 +248,7 @@ std::vector<DetectedPocket> PocketDetector::detect(
             pockets.push_back(detected[i]);
     }
 
-    if (pockets.size() == 6)
+    if (pockets.size() == 6 && !inferredMissing)
     {
         cachedPockets = pockets;
         cachedTableRect = tableRect;

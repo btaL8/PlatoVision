@@ -45,7 +45,15 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
-On Windows add `-DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake`.
+On Windows (tested with Visual Studio 2026 and vcpkg in `C:\vcpkg`):
+
+```powershell
+cmake -S . -B build -G "Visual Studio 18 2026" -A x64 -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake -DVCPKG_TARGET_TRIPLET=x64-windows
+cmake --build build --config Release
+ctest --test-dir build -C Release --output-on-failure
+```
+
+vcpkg copies the OpenCV and FFmpeg DLLs next to `build\Release\PlatoVision.exe`.
 
 ## Run
 
@@ -66,4 +74,5 @@ training workflow.
 (reflection, ghost-ball and cut angles, pockets, power-limited travel, three-cushion limit), table
 geometry, path validation, the live profile format, cushion-contact measurement in
 `MotionTracker` (a statistical check over 400 random rebounds with detection noise), and the
-vision stack on synthetic table frames (pockets, cue ball, guide direction, full pipeline).
+vision stack on synthetic table frames (pockets, cue ball, guide direction, full pipeline), and
+the spin dial reader with its confirmation history.

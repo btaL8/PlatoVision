@@ -37,31 +37,28 @@ namespace
         if (radius <= EPS || !std::isfinite(radius))
             return false;
 
-        cv::Point2f offset = origin - center;
+        // Work in ray coordinates. At long range subtracting two squared
+        // distances in float can turn a grazing miss into a target hit.
+        const cv::Point2d offset = cv::Point2d(center) - cv::Point2d(origin);
+        const cv::Point2d ray(direction);
+        const double lengthSquared = ray.dot(ray);
+        const double along = offset.dot(ray);
+        if (!(along > 0.0) || !(lengthSquared > 0.0))
+            return false;
 
-        float b = offset.dot(direction);
-        float c = offset.dot(offset) - radius * radius;
-
-        if (c <= EPS)
+        const double radiusSquared = double(radius) * radius;
+        if (offset.dot(offset) - radiusSquared <= EPS)
         {
-            if (b >= 0.0f)
-                return false;
-
             distance = 0.0f;
             return true;
         }
 
-        float discriminant = b * b - c;
-
-        if (discriminant < 0.0f)
+        const double across = offset.cross(ray);
+        const double discriminant = radiusSquared * lengthSquared - across * across;
+        if (!(discriminant >= 0.0))
             return false;
 
-        float t = -b - std::sqrt(discriminant);
-
-        if (t < 0.0f)
-            return false;
-
-        distance = t;
+        distance = static_cast<float>((along - std::sqrt(discriminant)) / lengthSquared);
         return true;
     }
 
@@ -88,10 +85,10 @@ namespace
         float t = cross(offset, edge) / denominator;
         float u = cross(offset, direction) / denominator;
 
-        if (t < 0.0f || u < 0.0f || u > 1.0f)
+        if (t < -EPS || u < 0.0f || u > 1.0f)
             return false;
 
-        distance = t;
+        distance = (std::max)(0.0f, t);
         return true;
     }
 
@@ -104,6 +101,26 @@ namespace
         return normalize(
             direction - n * (2.0f * direction.dot(n))
         );
+    }
+
+    // Ball detection can put a resting center a few pixels behind its contact
+    // plane. Only project onto an actual cushion, leaving pocket mouths open.
+    cv::Point2f resolveRailOverlap(const TableModel& table, cv::Point2f center, float radius)
+    {
+        if (center.x >= table.bounds.x && center.x <= table.bounds.x + table.bounds.width &&
+            center.y >= table.bounds.y && center.y <= table.bounds.y + table.bounds.height)
+            return center;
+
+        for (const auto& rail : table.cushions)
+        {
+            const auto edge = rail.end - rail.start;
+            const auto offset = center - rail.start;
+            const float depth = -offset.dot(rail.normal);
+            const float along = offset.dot(edge);
+            if (depth > 0.0f && depth <= radius && along >= 0.0f && along <= edge.dot(edge))
+                center += rail.normal * depth;
+        }
+        return center;
     }
 
     PhysicsCollision findCollision(
@@ -147,12 +164,13 @@ namespace
             if (ball.radius <= EPS)
                 continue;
 
+            const auto center = resolveRailOverlap(table, ball.center, ball.radius);
             float distance;
 
             if (rayCircle(
                 origin,
                 direction,
-                ball.center,
+                center,
                 movingRadius + ball.radius,
                 distance))
             {
@@ -162,7 +180,7 @@ namespace
                 update(
                     CollisionType::Ball,
                     distance,
-                    normalize(position - ball.center),
+                    normalize(position - center),
                     i
                 );
             }
@@ -257,7 +275,8 @@ PhysicsResult PhysicsEngine::predict(
     const DetectedAim& aim,
     std::optional<float> shotPower,
     PredictionScope scope,
-    const LivePhysicsProfile* profile)
+    const LivePhysicsProfile* profile,
+    float sideSpin)
 {
     PhysicsResult result;
 
@@ -318,6 +337,7 @@ PhysicsResult PhysicsEngine::predict(
             if (cv::norm(dir) <= EPS)
                 return {};
 
+            origin = resolveRailOverlap(table, origin, radius);
             cv::Point2f segmentStart = origin;
             ReboundCalibration::ReboundState reboundState;
             cv::Point2f previousNormal{};
@@ -364,10 +384,15 @@ PhysicsResult PhysicsEngine::predict(
                         *remainingTravel -= collisionDistance;
                 }
 
-                // At the preview limit, only show the travel after the third
-                // cushion if the ball is predicted to stop before another hit.
-                if (!hit.valid || cushionContacts == MAX_CUSHION_CONTACTS)
+                if (!hit.valid)
                     return {};
+                // Draw the outgoing leg of rebound three even without a power
+                // reading. End at the next physical event without reflecting again.
+                if (cushionContacts == MAX_CUSHION_CONTACTS && hit.type == CollisionType::Cushion)
+                {
+                    hit.type = CollisionType::None;
+                    hit.normal = {};
+                }
 
                 if (bounce == 0 && firstHit != nullptr && hit.type != CollisionType::None)
                     *firstHit = hit;
@@ -395,8 +420,7 @@ PhysicsResult PhysicsEngine::predict(
                 }
 
                 ++cushionContacts;
-                if (cushionContacts == MAX_CUSHION_CONTACTS &&
-                    (scope != PredictionScope::CueAndObject || (!remainingTravel && !remainingTravelY)))
+                if (cushionContacts == MAX_CUSHION_CONTACTS && !livePreview)
                     return hit;
 
                 if (bounce == 0 && firstHit != nullptr)
@@ -435,6 +459,8 @@ PhysicsResult PhysicsEngine::predict(
                     if (auto adjusted = profile->rebound(reflected, hit.normal,
                         cushionContacts, previousNormal, shotPower))
                         dir = *adjusted;
+                if (ignoreA == cueIndex)
+                    dir = ReboundCalibration::applySideSpin(dir, hit.normal, sideSpin, cushionContacts - 1);
                 previousNormal = hit.normal;
 
                 if (cv::norm(dir) <= EPS)
@@ -484,9 +510,7 @@ PhysicsResult PhysicsEngine::predict(
         result.ghostBall = collision.position;
         result.ghostBallValid = true;
 
-        cv::Point2f objectDirection = normalize(
-            target.center - collision.position
-        );
+        const cv::Point2f objectDirection = -collision.normal;
 
         float transfer = incomingDirection.dot(
             objectDirection
@@ -536,7 +560,7 @@ PhysicsResult PhysicsEngine::predict(
         }
     }
 
-    result.valid = !result.cuePath.empty();
+    result.valid = !result.cuePath.empty() || !result.objectPath.empty();
 
     return result;
 }

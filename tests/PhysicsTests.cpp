@@ -177,14 +177,28 @@ TEST(shot_power_limits_rolling_distance_with_cushion_loss)
     CHECK_NEAR(length(result.cuePath[1]), expected, 0.5);
 }
 
-TEST(power_outside_the_measured_range_is_ignored)
+TEST(invalid_power_is_ignored)
 {
     const cv::Rect2f bounds(0, 0, 600, 1200);
     CHECK(!ReboundCalibration::shotTravelDistance(bounds, std::nullopt));
-    CHECK(!ReboundCalibration::shotTravelDistance(bounds, 0.2f));
+    CHECK(!ReboundCalibration::shotTravelDistance(bounds, -0.1f));
     CHECK(!ReboundCalibration::shotTravelDistance(bounds, 1.2f));
     CHECK(!ReboundCalibration::shotTravelDistance(bounds, std::nanf("")));
     CHECK(ReboundCalibration::shotTravelDistance(bounds, 1.0f).has_value());
+}
+
+TEST(weak_power_scales_travel_by_kinetic_energy)
+{
+    // Below the lowest measured pull (0.40) travel follows power squared and
+    // joins the fitted range without a step.
+    const cv::Rect2f bounds(0, 0, 600, 1200);
+    const auto atLimit = ReboundCalibration::shotTravelDistance(bounds, 0.40f);
+    const auto justBelow = ReboundCalibration::shotTravelDistance(bounds, 0.3999f);
+    const auto half = ReboundCalibration::shotTravelDistance(bounds, 0.20f);
+    CHECK(atLimit && justBelow && half);
+    CHECK_NEAR(*justBelow, *atLimit, 0.01 * *atLimit);
+    CHECK_NEAR(*half, 0.25f * *atLimit, 0.01 * *atLimit);
+    CHECK(*ReboundCalibration::shotTravelDistance(bounds, 0.0f) == 0.0f);
 }
 
 TEST(invalid_input_produces_no_prediction)

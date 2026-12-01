@@ -25,6 +25,7 @@ struct ObservedCushionContact
 {
     double timestamp = 0.0;
     BounceSample sample;
+    int cushionSegment = -1;
 };
 
 struct TimedCueMotion

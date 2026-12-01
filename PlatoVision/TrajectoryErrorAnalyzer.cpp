@@ -41,6 +41,7 @@ namespace
         DetectedAim aim;
         cv::Point2f observedStart;
         std::optional<float> power;
+        float sideSpin = 0.0f;
         std::vector<ObservedCushion> contacts;
         std::vector<DetectedPocket> pockets;
     };
@@ -82,11 +83,12 @@ namespace
             tangent * static_cast<float>(std::sin(radians));
     }
 
-    bool parseReplay(std::string_view line, Replay& replay, bool livePockets)
+    bool parseReplay(std::string_view line, Replay& replay, bool livePockets, bool withSpin)
     {
-        std::array<std::string_view, 47> fields;
+        std::array<std::string_view, 48> fields;
         constexpr std::size_t contactEnd = 29;
-        const auto count = livePockets ? fields.size() : contactEnd;
+        const auto pocketEnd = livePockets ? contactEnd + 18 : contactEnd;
+        const auto count = pocketEnd + static_cast<int>(withSpin);
         for (std::size_t i = 0; i < count; ++i)
         {
             const auto comma = line.find(',');
@@ -143,7 +145,10 @@ namespace
             replay.contacts.push_back({point, *normal, bearing(*normal, incoming, true),
                 bearing(*normal, outgoing, false)});
         }
-        for (std::size_t j = contactEnd; j < count; j += 3)
+        if (withSpin && !fields[pocketEnd].empty() &&
+            (!parse(fields[pocketEnd], replay.sideSpin) || std::abs(replay.sideSpin) > 1.0f))
+            return false;
+        for (std::size_t j = contactEnd; j < pocketEnd; j += 3)
         {
             DetectedPocket pocket{};
             if (!parse(fields[j], pocket.center.x) || !parse(fields[j + 1], pocket.center.y) ||
@@ -208,7 +213,7 @@ namespace
         {
             const auto scope = replay.pockets.empty() ? PredictionScope::CueCushions :
                 PredictionScope::CueAndObject;
-            return engine.predict(table, {cue}, aim, replay.power, scope, profile);
+            return engine.predict(table, {cue}, aim, replay.power, scope, profile, replay.sideSpin);
         };
 
         const auto predicted = predict(replay.cue, replay.aim);
@@ -245,6 +250,7 @@ namespace
                 if (auto adjusted = profile->rebound(reflected, observed.normal, static_cast<int>(i + 1),
                     i == 0 ? cv::Point2f{} : replay.contacts[i - 1].normal, replay.power))
                     isolated = *adjusted;
+            isolated = ReboundCalibration::applySideSpin(isolated, observed.normal, replay.sideSpin, static_cast<int>(i));
             const auto& check = checks[i];
             const auto printComparison = [](const ContactCheck& item)
             {
@@ -306,6 +312,9 @@ int TrajectoryErrorAnalyzer::analyzeCsv(const char* path, const LivePhysicsProfi
     }
     if (!line.empty() && line.back() == '\r')
         line.pop_back();
+    const bool withSpin = line.ends_with(",side_spin");
+    if (withSpin)
+        line.resize(line.size() - std::string_view(",side_spin").size());
     const bool livePockets = line == std::string(replayHeader) + std::string(pocketHeader);
     if (line != replayHeader && !livePockets)
     {
@@ -328,7 +337,7 @@ int TrajectoryErrorAnalyzer::analyzeCsv(const char* path, const LivePhysicsProfi
         if (!line.empty() && line.back() == '\r')
             line.pop_back();
         Replay replay;
-        if (!parseReplay(line, replay, livePockets))
+        if (!parseReplay(line, replay, livePockets, withSpin))
         {
             std::cerr << "Invalid replay CSV at row " << row << '\n';
             return 2;

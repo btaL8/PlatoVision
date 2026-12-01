@@ -2,6 +2,7 @@
 #include "LivePhysicsCalibrator.h"
 
 #include "TrajectoryPrecision.h"
+#include "ReboundCalibration.h"
 #include "TrajectoryValidator.h"
 
 #include <algorithm>
@@ -9,54 +10,64 @@
 #include <cmath>
 #include <span>
 
-namespace
+std::optional<float> TrajectoryPipeline::readShotPower(const cv::Mat& frame, const cv::Rect& tableRect)
 {
-    std::optional<float> readShotPower(
-        const cv::Mat& frame,
-        const cv::Rect2f& bounds)
+    const auto bounds = ReboundCalibration::contactBounds(tableRect).reference;
+    if (frame.type() != CV_8UC3 || bounds.width <= 0 || bounds.height <= 0)
+        return std::nullopt;
+
+    // Positions relative to the calibrated cushion bounds in the reference capture.
+    constexpr int barRows = 308;
+    const float centerX = bounds.x - 76.0f / 298.0f * bounds.width;
+    const float topY = bounds.y + 302.0f / 602.0f * bounds.height;
+    const float scaleY = bounds.height / 602.0f;
+    const float scaleX = bounds.width / 298.0f;
+    const int left = cvRound(centerX - 3.0f * scaleX);
+    const int right = cvRound(centerX + 3.0f * scaleX);
+    const int outerLeft = cvRound(centerX - 7.0f * scaleX);
+    const int outerRight = cvRound(centerX + 7.0f * scaleX);
+    if (outerLeft < 0 || outerRight >= frame.cols || cvRound(topY) < 0 ||
+        cvRound(topY + (barRows - 1) * scaleY) >= frame.rows)
+        return std::nullopt;
+
+    int yellowRows = 0, redRows = 0;
+    int markerStart = -1;
+    int markerRun = 0;
+    for (int row = 0; row < barRows; ++row)
     {
-        if (frame.type() != CV_8UC3 || bounds.width <= 0 || bounds.height <= 0)
-            return std::nullopt;
-
-        // Positions relative to the calibrated cushion bounds in the reference capture.
-        constexpr int barRows = 308;
-        const float centerX = bounds.x - 76.0f / 298.0f * bounds.width;
-        const float topY = bounds.y + 302.0f / 602.0f * bounds.height;
-        const float scaleY = bounds.height / 602.0f;
-        const float scaleX = bounds.width / 298.0f;
-        const int left = cvRound(centerX - 3.0f * scaleX);
-        const int right = cvRound(centerX + 3.0f * scaleX);
-        if (left < 0 || right >= frame.cols || cvRound(topY) < 0 ||
-            cvRound(topY + (barRows - 1) * scaleY) >= frame.rows)
-            return std::nullopt;
-
-        int litRows = 0;
-        int markerStart = -1;
-        int markerRun = 0;
-        for (int row = 0; row < barRows; ++row)
+        const auto* pixels = frame.ptr<cv::Vec3b>(cvRound(topY + row * scaleY));
+        // The bright gradient persists on both flanks even when the
+        // central stick obscures most of the bar during a light pull.
+        const auto& a = pixels[outerLeft];
+        const auto& b = pixels[outerRight];
+        const auto yellow = [](cv::Vec3b p) {
+            return p[2] > 105 && p[1] > 145 && p[1] - p[0] > 70 && p[2] - p[0] > 55;
+        };
+        const auto red = [](cv::Vec3b p) {
+            return p[2] > 145 && p[2] - p[1] > 65 && p[2] - p[0] > 75;
+        };
+        if (row >= 12 && row < 85 && yellow(a) && yellow(b)) ++yellowRows;
+        if (row >= 220 && row < 298 && red(a) && red(b)) ++redRows;
+        bool markerPixel = false;
+        for (int x = left; x <= right; ++x)
         {
-            const auto* pixels = frame.ptr<cv::Vec3b>(cvRound(topY + row * scaleY));
-            int litPixels = 0;
-            bool markerPixel = false;
-            for (int x = left; x <= right; ++x)
-            {
-                const auto& pixel = pixels[x];
-                litPixels += pixel[2] > 170;
-                markerPixel |= pixel[0] > 120 && pixel[2] > 155;
-            }
-            litRows += litPixels * 2 >= right - left + 1;
-
-            markerRun = markerPixel && row >= 30 ? markerRun + 1 : 0;
-            if (markerRun == 3 && markerStart < 0)
-                markerStart = row - 2;
+            const auto& pixel = pixels[x];
+            markerPixel |= pixel[0] > 90 && pixel[2] > 150 &&
+                pixel[0] > (a[0] + b[0]) / 2 + 55;
         }
-
-        if (litRows < 190 || markerStart < 0)
-            return std::nullopt;
-
-        return static_cast<float>(markerStart) / (barRows - 1);
+        markerRun = markerPixel ? markerRun + 1 : 0;
+        if (markerRun == 3 && markerStart < 0)
+            markerStart = row - 2;
     }
 
+    if (yellowRows < 48 || redRows < 51 || markerStart < 0)
+        return std::nullopt;
+
+    return static_cast<float>(markerStart) / (barRows - 1);
+}
+
+namespace
+{
     // Largest green felt region inside the area, in frame coordinates.
     cv::Rect largestFeltRegion(const cv::Mat& frame, const cv::Rect& area)
     {
@@ -353,11 +364,17 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     if (!frame.empty() && frame.type() == CV_8UC3)
         stats.tableRect = detectTableRect(frame, lastTableRect_);
     lastTableRect_ = stats.tableRect;
+    if (dialTable_ != stats.tableRect)
+    {
+        previewDial_ = {};
+        dialTable_ = stats.tableRect;
+    }
     if (stats.tableRect.empty())
     {
         previous_.reset();
         motionTracker_.reset();
         motionTable_ = {};
+        movingCue_.reset();
         if (calibration_)
             calibration_->interrupt();
         // The detector can cache temporarily occluded mouths within a scene.
@@ -365,10 +382,60 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
         return stats;
     }
 
-    auto balls = ballDetector_.detect(frame, stats.tableRect);
     const auto pockets = pocketDetector_.detect(frame, stats.tableRect);
-    stats.ballCount = balls.size();
     stats.pocketCount = pockets.size();
+    if (pockets.size() != 6)
+    {
+        previewDial_ = {};
+        // Menus, including the expanded spin picker, can look like felt.
+        // Six pocket anchors are required for every usable measurement.
+        movingCue_.reset();
+        previous_.reset();
+        return stats;
+    }
+    // Log the raw control while the six pockets identify the layout, even
+    // when the cue or guide disappears between charging and release.
+    if (calibration_ && mediaTime)
+        stats.shotPower = readShotPower(frame, stats.tableRect);
+    if (movingCue_ && mediaTime && *mediaTime > lastTrackTime_ &&
+        *mediaTime - lastTrackTime_ <= std::chrono::milliseconds(50) &&
+        *mediaTime - lastFullTime_ < std::chrono::milliseconds(250) &&
+        motionTable_ == stats.tableRect)
+    {
+        const auto dt = std::chrono::duration<float>(*mediaTime - lastTrackTime_).count();
+        const float maxTravel = 4.0f * stats.tableRect.height * dt + movingCue_->radius;
+        auto cue = ballDetector_.trackCue(frame, stats.tableRect, *movingCue_, maxTravel);
+        if (cue)
+        {
+            const auto table = tableGeometry_.build(stats.tableRect, pockets, cue->radius);
+            cv::Point2f center;
+            TrajectoryPrecision::refineCueCenter(frame, *cue, &center);
+            const double seconds = std::chrono::duration<double>(*mediaTime).count();
+            // Commit this observation only if it is still a moving-ball frame.
+            // A stop, obscured ball, or layout change takes the full path below.
+            auto tracker = motionTracker_;
+            const auto motion = table.valid ? tracker.observeCue(center, seconds, table) : TimedCueMotion{};
+            if (motion.moving && motion.velocity)
+            {
+                previewDial_ = {};
+                motionTracker_ = std::move(tracker);
+                movingCue_ = cue;
+                lastTrackTime_ = *mediaTime;
+                stats.motion = motion;
+                stats.measuredCue = center;
+                stats.cueFound = stats.localCueTrack = stats.geometryValid = true;
+                if (calibration_)
+                    calibration_->observe(seconds, stats.tableRect, table, *cue, center, {},
+                        {}, std::nullopt, motion, frame);
+                return stats;
+            }
+        }
+    }
+    movingCue_.reset();
+    if (mediaTime)
+        lastFullTime_ = *mediaTime;
+    auto balls = ballDetector_.detect(frame, stats.tableRect);
+    stats.ballCount = balls.size();
     const auto cue = std::find_if(balls.begin(), balls.end(),
         [](const DetectedBall& ball) { return ball.isCueBall; });
     if (cue == balls.end() || cue->radius <= 0.0f)
@@ -386,14 +453,19 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     const auto refinedCue = *cue;
     const auto table = tableGeometry_.build(stats.tableRect, pockets, refinedCue.radius);
     stats.geometryValid = table.valid;
+    if (!table.valid)
+    {
+        previous_.reset();
+        return stats;
+    }
     const auto collect = [&](const DetectedAim& aim, std::optional<float> power)
     {
-        if (calibration_ && mediaTime && table.valid)
+        if (calibration_ && mediaTime)
             calibration_->observe(std::chrono::duration<double>(*mediaTime).count(),
-                stats.tableRect, table, refinedCue, motionCenter, balls, aim, power, stats.motion);
+                stats.tableRect, table, refinedCue, motionCenter, balls, aim, power, stats.motion, frame);
     };
 
-    if (mediaTime && table.valid)
+    if (mediaTime)
     {
         const cv::Point2f tableOffset(
             static_cast<float>(stats.tableRect.x - motionTable_.x),
@@ -404,23 +476,26 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
             motionTracker_.reset();
         motionTable_ = stats.tableRect;
         const double seconds = std::chrono::duration<double>(*mediaTime).count();
+        stats.measuredCue = motionCenter;
         stats.motion = motionTracker_.observeCue(motionCenter, seconds, table);
         if (stats.motion.moving)
         {
+            previewDial_ = {};
+            if (stats.motion.velocity)
+            {
+                lastTrackTime_ = *mediaTime;
+                movingCue_ = refinedCue;
+            }
             collect({}, std::nullopt);
             previous_.reset();
             return stats;
         }
     }
 
-    // Sample the charge marker on the same capture as the cue, even when the
-    // guide disappears during the last stationary frame before release.
-    if (calibration_ && mediaTime && table.valid)
-        stats.shotPower = readShotPower(frame, table.powerReferenceBounds);
     const auto aim = aimDetector_.detect(frame, stats.tableRect, detectedCenter, refinedCue.radius);
     stats.aimValid = aim.valid;
     stats.aimConfidence = aim.confidence;
-    if (!table.valid || !aim.valid)
+    if (!aim.valid)
     {
         collect({}, stats.shotPower);
         previous_.reset();
@@ -430,7 +505,7 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     std::erase_if(balls, [&](const DetectedBall& ball)
         { return isRailGuideRing(frame, table.bounds, aim, ball); });
     if (!calibration_ || !mediaTime)
-        stats.shotPower = readShotPower(frame, table.powerReferenceBounds);
+        stats.shotPower = readShotPower(frame, stats.tableRect);
     const auto power = stats.shotPower;
     collect(aim, power);
     auto profile = calibration_ ? calibration_->profile() : nullptr;
@@ -442,8 +517,19 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     const auto& predictionTable = profile ? *adjustedTable : table;
     const auto sampleTime = mediaTime
         ? Clock::time_point(std::chrono::duration_cast<Clock::duration>(*mediaTime)) : captured;
+    const double seconds = std::chrono::duration<double>(sampleTime.time_since_epoch()).count();
+    float sideSpin = 0.0f;
+    if (calibration_ && mediaTime)
+        sideSpin = calibration_->previewSideSpin(seconds);
+    else
+    {
+        previewDial_.observe(readTableSpinIndicator(frame, stats.tableRect, seconds));
+        if (auto dial = previewDial_.latest(seconds))
+            sideSpin = dial->tip.x;
+    }
+    stats.previewSideSpin = sideSpin;
     const auto prediction = predictCue(stats.tableRect, predictionTable, balls, refinedCue, aim,
-        power, sampleTime, profile.get());
+        power, sampleTime, profile.get(), sideSpin);
     stats.predictionValid = drawPrediction(frame, stats.tableRect, predictionTable, prediction);
     return stats;
 }
@@ -456,19 +542,19 @@ PhysicsResult TrajectoryPipeline::predictCue(
     const DetectedAim& aim,
     std::optional<float> power,
     Clock::time_point captured,
-    const LivePhysicsProfile* profile)
+    const LivePhysicsProfile* profile, float sideSpin)
 {
-    auto current = physicsEngine_.predict(table, balls, aim, power, PredictionScope::CueAndObject, profile);
+    auto current = physicsEngine_.predict(table, balls, aim, power, PredictionScope::CueAndObject, profile, sideSpin);
     const auto prior = previous_;
     previous_.reset();
     if (!current.valid || hasBallOrPocketContact(current))
         return current;
 
-    previous_ = Sample{tableRect, cue.center, aim.direction, power, captured};
+    previous_ = Sample{tableRect, cue.center, aim.direction, power, sideSpin, captured};
     // Cap the change to half a pixel at the recording scale. Real aim changes,
     // missed frames, and configuration changes use their current result immediately.
     const float tolerance = 0.5f * tableShortSide(tableRect) / 307.0f;
-    if (!prior || prior->tableRect != tableRect || prior->power != power ||
+    if (!prior || prior->tableRect != tableRect || prior->power != power || prior->sideSpin != sideSpin ||
         captured <= prior->time || captured - prior->time > std::chrono::milliseconds(100) ||
         cv::norm(cue.center - prior->center) > tolerance)
         return current;
@@ -484,7 +570,7 @@ PhysicsResult TrajectoryPipeline::predictCue(
     DetectedAim stabilizedAim = aim;
     stabilizedAim.direction = aim.direction + prior->direction;
     auto stabilized = physicsEngine_.predict(
-        table, balls, stabilizedAim, power, PredictionScope::CueAndObject, profile);
+        table, balls, stabilizedAim, power, PredictionScope::CueAndObject, profile, sideSpin);
     if (stabilized.valid && !hasBallOrPocketContact(stabilized) &&
         sameVisibleRoute(current, stabilized, table, tolerance))
         return stabilized;
@@ -500,7 +586,7 @@ bool TrajectoryPipeline::drawPrediction(
     if (!prediction.valid)
         return false;
 
-    const bool targetDrawn = !calibration_ && drawPath(frame, tableRect, table, prediction.objectPath, true);
+    const bool targetDrawn = drawPath(frame, tableRect, table, prediction.objectPath, true);
     const bool cueDrawn = drawPath(frame, tableRect, table, prediction.cuePath, false);
     return targetDrawn || cueDrawn;
 }

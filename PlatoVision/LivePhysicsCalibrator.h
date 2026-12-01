@@ -14,6 +14,7 @@ public:
     static std::shared_ptr<const LivePhysicsProfile> load(const std::filesystem::path& path);
 
     bool matches(const cv::Rect& table, float ballRadius) const;
+    bool usesLegacyBounds() const { return legacyBounds_; }
     cv::Rect2f adjustBounds(const cv::Rect2f& bounds, const cv::Rect& table) const;
 
     std::optional<cv::Point2f> rebound(const cv::Point2f& reflected, const cv::Point2f& normal,
@@ -31,8 +32,11 @@ private:
         float maxAngle;
         float minPower;
         float maxPower;
+        float highRestitution, highTangential;
+        bool variesWithPower;
     };
 
+    bool legacyBounds_ = false;
     float aspect_ = 0.0f;
     float radiusFraction_ = 0.0f;
     std::array<float, 4> offsets_{};
@@ -52,7 +56,13 @@ public:
     // loading are done by the worker.
     void observe(double timestamp, const cv::Rect& rect, const TableModel& table,
         const DetectedBall& cue, cv::Point2f position, std::span<const DetectedBall> balls,
-        const DetectedAim& aim, std::optional<float> power, const TimedCueMotion& motion);
+        const DetectedAim& aim, std::optional<float> power, const TimedCueMotion& motion,
+        const cv::Mat& frame = {});
+    void observeSkippedPower(double timestamp, const cv::Rect& table, float power);
+    int selectSpinIndicator(cv::Rect region, cv::Size selectionFrame, const cv::Mat& preview = {});
+    void labelNextShot(int key) noexcept;
+    float previewSideSpin(double timestamp) const; // Analysis thread only.
+    const std::filesystem::path& sessionDirectory() const;
     void interrupt();
     std::shared_ptr<const LivePhysicsProfile> profile() const;
 

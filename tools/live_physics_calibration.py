@@ -26,6 +26,8 @@ from sklearn.model_selection import GroupKFold
 
 SCHEMA = "plato-live-v1"
 WALLS = ("left", "right", "top", "bottom")
+SEGMENTS = ("top", "bottom", "left_upper", "left_lower", "right_upper", "right_lower")
+SEGMENT_WALLS = (2, 3, 0, 0, 1, 1)
 NORMALS = np.array(((1, 0), (-1, 0), (0, 1), (0, -1)))
 REPLAY_HEADER = [
     "clip", "partition", "table_x", "table_y", "table_width", "table_height", "ball_radius",
@@ -34,7 +36,7 @@ REPLAY_HEADER = [
     f"{name}{ordinal}{suffix}"
     for ordinal in range(1, 4)
     for name, suffix in (("wall", ""), ("x", ""), ("y", ""), ("in", "_deg"), ("out", "_deg"))
-] + [f"p{i}_{field}" for i in range(6) for field in ("x", "y", "r")]
+] + [f"p{i}_{field}" for i in range(6) for field in ("x", "y", "r")] + ["side_spin"]
 
 
 @dataclass
@@ -46,6 +48,16 @@ class Shot:
     contacts: list
     points: np.ndarray
     capture: np.ndarray | None = None
+    spin_key: int | None = None
+    spin_tip: np.ndarray | None = None
+
+    @property
+    def spin_source(self):
+        if self.spin_tip is not None:
+            return "indicator"
+        if self.spin_key:
+            return "manual"
+        return "unknown"
 
     @property
     def key(self):
@@ -86,10 +98,12 @@ class Profile:
         return max([1] + [rule[0] for rule in self.rules])
 
     def text(self):
-        lines = [f"{SCHEMA} {self.aspect:.9g} {self.radius_fraction:.9g}",
+        version = 3 if any(len(rule) == 11 for rule in self.rules) else 2
+        lines = [f"plato-profile-v{version} {self.aspect:.9g} {self.radius_fraction:.9g}",
                  " ".join(f"{v:.9g}" for v in self.offsets)]
         for ordinal, previous, wall, *values in self.rules:
-            lines.append(f"bounce {ordinal} {previous} {wall} " +
+            tag = "power_bounce" if len(values) == 8 else "bounce"
+            lines.append(f"{tag} {ordinal} {previous} {wall} " +
                          " ".join(f"{v:.9g}" for v in values))
         return "\n".join(lines) + "\n"
 
@@ -99,7 +113,7 @@ def read_shot(path):
         rows = csv.reader(handle)
         if next(rows, None) != [SCHEMA]:
             raise ValueError("unexpected shot schema")
-        values = {"shot": [], "bounds": [], "pocket": [], "contact": [], "point": [], "capture": []}
+        values = {"shot": [], "bounds": [], "pocket": [], "contact": [], "point": [], "capture": [], "spin": [], "spin_tip": []}
         for tag, *data in rows:
             matrix = np.array(data, dtype=float)
             if not np.all(np.isfinite(matrix)):
@@ -112,7 +126,7 @@ def read_shot(path):
             len(contacts) > 3 or any(len(p) != 3 or p[2] <= 0 for p in pockets) or
             points.ndim != 2 or points.shape[1] != 3 or len(points) < 3 or
             not np.all(np.diff(points[:, 0]) > 0) or not np.all(meta[2:5] > 0) or
-            not all(len(v) == 10 and v[1] in (0, 1, 2, 3) for v in contacts) or
+            not all(len(v) in (10, 11) and v[1] in (0, 1, 2, 3) for v in contacts) or
             not np.all(np.diff([meta[12], *[c[0] for c in contacts]]) > 0) or
             meta[11] != -1 and not 0 <= meta[11] <= 1):
         raise ValueError("invalid shot dimensions or chronology")
@@ -124,7 +138,24 @@ def read_shot(path):
                 (meta[11] < 0 and capture[1] != -1) or
                 (meta[11] >= 0 and not 0 <= capture[1] <= capture[2])):
             raise ValueError("invalid capture timestamps")
-    return Shot(path, meta, bounds, pockets, contacts, points, capture)
+    for contact in contacts:
+        if len(contact) == 11 and (
+                contact[10] not in range(len(SEGMENTS)) or
+                SEGMENT_WALLS[int(contact[10])] != int(contact[1])):
+            raise ValueError("invalid cushion segment")
+    spin_key = None
+    if values["spin"]:
+        (spin,), = values["spin"]
+        if spin not in range(10):
+            raise ValueError("invalid spin label")
+        spin_key = int(spin)
+    tip = None
+    if values["spin_tip"]:
+        (tip,) = values["spin_tip"]
+        if (len(tip) != 3 or np.linalg.norm(tip[:2]) > 1 or not spin_key or capture is None or
+                not 0 <= tip[2] <= capture[2] or capture[3] - tip[2] > 0.201):
+            raise ValueError("invalid spin indicator reading")
+    return Shot(path, meta, bounds, pockets, contacts, points, capture, spin_key, tip)
 
 
 def atomic_write(path, data):
@@ -173,7 +204,9 @@ def write_replay(path, shots):
                 row += [WALLS[int(c[1])], *c[2:4], *c[8:10]]
             row += [""] * (5 * (3 - len(shot.contacts)))
             row += [item for pocket in shot.pockets for item in pocket]
-            writer.writerow(row)
+            side = shot.spin_tip[0] if shot.spin_tip is not None else (
+                0.6 * ((shot.spin_key - 1) % 3 - 1) if shot.spin_key else "")
+            writer.writerow([*row, side])
 
 
 def replay(engine, path, profile=None):
@@ -215,14 +248,22 @@ def observations(shots, baseline, ordinal):
             yield s, c, wall, previous, components, row
 
 
-def fit_coefficients(data):
+def coefficients_at(coefficients, fraction):
+    if fraction is None:
+        return coefficients
+    return coefficients[:2] + np.asarray(fraction)[..., None] * (coefficients[2:] - coefficients[:2])
+
+
+def fit_coefficients(data, fraction=None):
     def residual(p):
-        return (data[:, :2] * p - data[:, 2:]).ravel()
-    return least_squares(residual, (0.8, 0.7), bounds=(0.05, 1), loss="soft_l1", f_scale=0.04).x
+        return (data[:, :2] * coefficients_at(p, fraction) - data[:, 2:]).ravel()
+    initial = (0.8, 0.7) if fraction is None else (0.8, 0.7, 0.8, 0.7)
+    return least_squares(residual, initial, bounds=(0.05, 1), loss="soft_l1", f_scale=0.04).x
 
 
 def angle_mae(data, p):
-    predicted = np.degrees(np.arctan2(data[:, 1] * p[1], data[:, 0] * p[0]))
+    outgoing = data[:, :2] * p
+    predicted = np.degrees(np.arctan2(outgoing[:, 1], outgoing[:, 0]))
     observed = np.degrees(np.arctan2(data[:, 3], data[:, 2]))
     return mean_absolute_error(observed, predicted)
 
@@ -237,21 +278,38 @@ def fit_rules(shots, baseline, ordinal):
         groups, powers, angles, components, baseline_angle = map(np.asarray, zip(*items))
         if len(items) < 24 or len(set(groups)) < 3 or np.ptp(angles) < 10:
             continue
-        cross_errors = []
+        # Only compare low and high charge where several sessions sampled
+        # both at overlapping angles. This keeps a changed aim from standing
+        # in for a changed pull.
+        mid = (min(powers) + max(powers)) / 2
+        low = powers < mid
+        varied = (known_power and np.ptp(powers) >= 0.20 and
+                  len(set(groups[low]) & set(groups[~low])) >= 3 and
+                  min(np.max(angles[low]), np.max(angles[~low])) -
+                  max(np.min(angles[low]), np.min(angles[~low])) >= 10)
+        fixed_errors, curve_errors, original_errors, weights = [], [], [], []
         for train, test in GroupKFold(n_splits=3).split(components, groups=groups):
-            cross_errors.append((len(test), angle_mae(components[test], fit_coefficients(components[train])),
-                                 np.mean(baseline_angle[test])))
-        weights, fitted, original = zip(*cross_errors)
-        if np.average(fitted, weights=weights) >= 0.9 * np.average(original, weights=weights):
+            weights.append(len(test))
+            original_errors.append(np.mean(baseline_angle[test]))
+            fixed = fit_coefficients(components[train])
+            fixed_errors.append(angle_mae(components[test], fixed))
+            if varied and np.ptp(powers[train]) >= 0.20:
+                lo, hi = min(powers[train]), max(powers[train])
+                curve = fit_coefficients(components[train], (powers[train] - lo) / (hi - lo))
+                t = np.clip((powers[test] - lo) / (hi - lo), 0, 1)
+                curve_errors.append(angle_mae(components[test], coefficients_at(curve, t)))
+        use_curve = (len(curve_errors) == len(fixed_errors) and
+                     np.average(curve_errors, weights=weights) < 0.90 * np.average(fixed_errors, weights=weights))
+        errors = curve_errors if use_curve else fixed_errors
+        if np.average(errors, weights=weights) >= 0.90 * np.average(original_errors, weights=weights):
             continue
-        restitution, tangent = fit_coefficients(components)
-        rules.append((ordinal, previous, wall, restitution, tangent,
-                      min(angles), max(angles), min(powers) if known_power else -1,
-                      max(powers) if known_power else -1))
+        lo, hi = min(powers), max(powers)
+        fitted = fit_coefficients(components, (powers - lo) / (hi - lo) if use_curve else None)
+        rules.append((ordinal, previous, wall, *fitted[:2], min(angles), max(angles), lo, hi, *fitted[2:]))
     return rules
 
 
-def fit_offsets(shots):
+def fit_offsets(shots, baseline):
     offsets = []
     for wall in range(4):
         values = []
@@ -260,8 +318,11 @@ def fit_offsets(shots):
             if c[1] != wall:
                 continue
             axis = wall // 2
-            plane = s.bounds[axis] + (s.bounds[axis + 2] if wall % 2 else 0)
-            values.append((s.session, s.meta[axis + 2], c[axis + 2] - plane, s.radius))
+            error = baseline[s.key, 1]["plane_error_px"]
+            if error:
+                # Native replay uses the current contact planes for old captures too.
+                shift = -float(error) * NORMALS[wall, axis]
+                values.append((s.session, s.meta[axis + 2], shift, s.radius))
         if len(values) < 24 or len({v[0] for v in values}) < 3:
             offsets.append(0.0)
             continue
@@ -339,7 +400,7 @@ def score_stage(stage, reference, proposed, shots, offsets, rules):
     for ordinal, previous, wall, *p in rules:
         if ordinal != stage:
             continue
-        min_angle, max_angle, min_power, max_power = p[2:]
+        min_angle, max_angle, min_power, max_power = p[2:6]
         rows = [(s, c) for s, c, w, prev, _, _ in observations(shots, reference, ordinal)
                 if w == wall and prev == previous and min_angle <= abs(c[8]) <= max_angle and
                 ((s.power < 0 and min_power < 0) or 0 <= min_power <= s.power <= max_power)]
@@ -350,13 +411,24 @@ def score_stage(stage, reference, proposed, shots, offsets, rules):
         if not group_improvement(old, new, np.asarray([s.session for s, _ in rows])):
             return False, {"reason": "rebound angle did not improve on holdout", "wall": WALLS[wall],
                            "old_angle_deg": float(np.mean(old)), "new_angle_deg": float(np.mean(new))}
+        if len(p) == 8:
+            # Check independent shots on both sides of a graded rule.
+            low = np.asarray([s.power < (min_power + max_power) * 0.5 for s, _ in rows])
+            for mask in (low, ~low):
+                sessions = {s.session for (s, _), use in zip(rows, mask) if use}
+                if len(sessions) < 2 or np.mean(np.asarray(new)[mask]) >= np.mean(np.asarray(old)[mask]):
+                    return False, {"reason": "power range not confirmed on holdout", "wall": WALLS[wall]}
         normal = NORMALS[wall]
         tangent = abs(normal[::-1])
         observed_speeds, fitted_speeds = [], []
-        for _, contact in rows:
+        for shot, contact in rows:
+            coefficients = p[:2]
+            if len(p) == 8:
+                fraction = (shot.power - min_power) / (max_power - min_power)
+                coefficients = coefficients_at(np.asarray(p[:2] + p[6:]), fraction)
             incoming, outgoing = contact[4:6], contact[6:8]
             observed_speeds.append(np.linalg.norm(outgoing))
-            fitted_speeds.append(math.hypot(p[0] * (incoming @ normal), p[1] * (incoming @ tangent)))
+            fitted_speeds.append(math.hypot(coefficients[0] * (incoming @ normal), coefficients[1] * (incoming @ tangent)))
         isolated_reports.append({"wall": WALLS[wall], "previous": WALLS[previous] if previous >= 0 else None,
                                  "n": len(rows), "old_angle_deg": float(np.mean(old)),
                                  "new_angle_deg": float(np.mean(new)),
@@ -442,6 +514,10 @@ def launch_diagnostics(shot):
         "shot": shot.key,
         "session": shot.session,
         "power_percent": float(100 * shot.power) if shot.power >= 0 else None,
+        "spin_source": shot.spin_source,
+        "spin_key": shot.spin_key or None,
+        "spin_x": float(shot.spin_tip[0]) if shot.spin_tip is not None else None,
+        "spin_y": float(shot.spin_tip[1]) if shot.spin_tip is not None else None,
         "wall_contacts": len(shot.contacts),
         "cue_center_gap_px": shot.cue_center_gap,
         "cue_centers_consistent": shot.cue_centers_consistent,
@@ -516,12 +592,21 @@ def wall_measurements(directory, shots):
             speed_out = float(np.linalg.norm(contact[6:8]))
             rows[shot.key, ordinal] = {
                 "shot": shot.key, "ordinal": ordinal, "wall": WALLS[index],
+                "segment": SEGMENTS[int(contact[10])] if len(contact) == 11 else None,
+                "spin_key": shot.spin_key or None,
+                "spin_source": shot.spin_source,
+                "spin_x": float(shot.spin_tip[0]) if shot.spin_tip is not None else None,
+                "spin_y": float(shot.spin_tip[1]) if shot.spin_tip is not None else None,
                 "power_percent": float(100 * shot.power) if shot.power >= 0 else None,
                 "plane_offset_px": float(contact[axis + 2] - plane),
                 "plane_offset_ball_radii": float((contact[axis + 2] - plane) / shot.radius),
                 "incoming_deg": float(contact[8]), "outgoing_deg": float(contact[9]),
                 "incoming_speed_px_per_second": speed_in, "outgoing_speed_px_per_second": speed_out,
                 "speed_ratio": speed_out / speed_in if speed_in else None,
+                "normal_restitution": float(-(contact[6:8] @ NORMALS[index]) /
+                                            (contact[4:6] @ NORMALS[index]))
+                if contact[4:6] @ NORMALS[index] < 0 else None,
+                "deflection_from_reflection_deg": float(contact[9] - contact[8]),
             }
             by_wall.setdefault((WALLS[index], ordinal), []).append(rows[shot.key, ordinal])
     if rows:
@@ -530,6 +615,54 @@ def wall_measurements(directory, shots):
              "median_plane_offset_ball_radii": float(np.median([r["plane_offset_ball_radii"] for r in group])),
              "power_readings": sum(r["power_percent"] is not None for r in group)}
             for (wall, ordinal), group in sorted(by_wall.items())]
+
+
+def segment_and_spin_study(shots):
+    # The label describes the selected cue-tip position, not measured rotation.
+    # Fit a diagnostic angle model on each physical cushion and bounce order.
+    cells = {(segment, ordinal): [] for segment in SEGMENTS for ordinal in range(1, 4)}
+    for shot in shots:
+        for ordinal, contact in enumerate(shot.contacts, 1):
+            if len(contact) == 11:
+                cells[SEGMENTS[int(contact[10])], ordinal].append((shot, contact))
+
+    result = []
+    for (segment, ordinal), contacts in cells.items():
+        labeled = [(shot, contact) for shot, contact in contacts if shot.spin_key]
+        report = {"segment": segment, "ordinal": ordinal, "contacts": len(contacts),
+                  "labeled_contacts": len(labeled), "angle_study": "waiting_for_labeled_sessions"}
+        result.append(report)
+        groups = np.array([shot.session for shot, _ in labeled])
+        if len(labeled) < 24 or len(set(groups)) < 3:
+            continue
+        keys = np.array([shot.spin_key - 1 for shot, _ in labeled])
+        lateral, vertical = keys % 3 - 1, keys // 3 - 1
+        if all(shot.spin_tip is not None for shot, _ in labeled):
+            lateral, vertical = np.array([shot.spin_tip[:2] for shot, _ in labeled]).T
+            report["spin_features"] = "indicator_offsets"
+        else:
+            report["spin_features"] = "keypad_regions"
+        if len(set(keys)) < 2:
+            continue
+        features = np.array([[1, c[8] / 90, s.power, np.linalg.norm(c[4:6]) / s.meta[2]]
+                             for s, c in labeled])
+        with_spin = np.column_stack((features, lateral, vertical))
+        observed = np.array([c[9] for _, c in labeled])
+        errors = [np.empty(len(observed)), np.empty(len(observed))]
+        tested = True
+        for train, test in GroupKFold(n_splits=3).split(features, groups=groups):
+            if not set(keys[test]).issubset(keys[train]):
+                tested = False
+                break
+            for matrix, error in zip((features, with_spin), errors):
+                fitted = least_squares(lambda p: matrix[train] @ p - observed[train],
+                                       np.zeros(matrix.shape[1]), loss="soft_l1", f_scale=2)
+                error[test] = abs(observed[test] - matrix[test] @ fitted.x)
+        if tested:
+            report.update(angle_study="grouped_validation",
+                          baseline_mae_deg=float(np.mean(errors[0])),
+                          spin_mae_deg=float(np.mean(errors[1])))
+    return result
 
 
 def measurement_summary(directory, shots):
@@ -549,7 +682,11 @@ def measurement_summary(directory, shots):
         "timing": {"median_track_sample_interval_ms": float(1000 * np.median(intervals)) if len(intervals) else None,
                    "launch_brackets": len(gap),
                    "median_launch_bracket_ms": float(np.median(gap)) if gap else None},
+        "spin_sources": {source: sum(s.spin_source == source for s in shots)
+                         for source in ("indicator", "manual", "unknown")},
         "walls": wall_measurements(directory, shots),
+        "cushion_segments": segment_and_spin_study(
+            [s for s in shots if s.cue_centers_consistent]),
         "power": {"readings": sum(r["power_percent"] is not None for r in rows),
                   "launch_speed_widths_per_second": power_study(usable_rows, shots, "early_speed_px_per_second"),
                   "stop_distance_no_wall_widths": power_study(
@@ -596,6 +733,12 @@ def calibrate(directory, engine, shots, rejected):
     else:
         (directory / "replay-baseline.csv").unlink(missing_ok=True)
     report["replay_baseline"] = replay_contacts_summary(baseline)
+    # Legacy sessions were collected under the centered-tip protocol. New
+    # sessions may mix spin types, so only explicitly centered shots can fit
+    # or validate the existing spin-free production profile.
+    bounces = [s for s in bounces if s.spin_key in (None, 5)
+               and (s.spin_tip is None or np.linalg.norm(s.spin_tip[:2]) <= 0.08)]
+    report["centered_profile_rebound_shots"] = len(bounces)
     sessions = sorted({s.session for s in bounces})
     report["sessions"] = len(sessions)
     if len(sessions) < 5:
@@ -631,7 +774,7 @@ def calibrate(directory, engine, shots, rejected):
         train_reference = {(s.key, i): baseline[s.key, i] for s in train for i in range(1, len(s.contacts) + 1)}
         reference = {(s.key, i): baseline[s.key, i] for s in test for i in range(1, len(s.contacts) + 1)}
         save_diagnostics(directory / "holdout-baseline.csv", reference)
-        offsets = fit_offsets(train)
+        offsets = fit_offsets(train, train_reference)
         kept_rules = []
         accepted = None
         for stage in (1, 2, 3):
@@ -679,6 +822,62 @@ def calibrate(directory, engine, shots, rejected):
     return report
 
 
+def summarize_frame_logs(directory):
+    sessions = {}
+    for path in sorted(directory.glob("sessions/*/timing/frames.csv")):
+        count = analyzed = repeats = measured = over_budget = sequence_gaps = 0
+        charge_frames = skipped_charge_frames = 0
+        first_pts = last_pts = None
+        first_analyzed_pts = last_analyzed_pts = None
+        max_gap = max_analyzed_gap = 0
+        previous_sequence = 0
+        try:
+            with path.open(newline="", encoding="ascii") as stream:
+                reader = csv.DictReader(stream)
+                logs_charge = "shot_power" in (reader.fieldnames or ())
+                for row in reader:
+                    pts, sequence = int(row["capture_pts_us"]), int(row["sequence"])
+                    if sequence <= previous_sequence or (last_pts is not None and pts <= last_pts):
+                        raise ValueError("nonmonotonic frame timing")
+                    if first_pts is None:
+                        first_pts = pts
+                    if last_pts is not None:
+                        max_gap = max(max_gap, pts - last_pts)
+                    sequence_gaps += sequence - previous_sequence - 1
+                    count += 1
+                    repeats += int(row["same_pixels"])
+                    if row.get("shot_power"):
+                        charge_frames += 1
+                        skipped_charge_frames += row.get("analyzed") == "0"
+                    # Older logs contain analyzed rows only.
+                    if row.get("analyzed", "1") == "1":
+                        if first_analyzed_pts is None:
+                            first_analyzed_pts = pts
+                        if last_analyzed_pts is not None:
+                            max_analyzed_gap = max(max_analyzed_gap, pts - last_analyzed_pts)
+                        last_analyzed_pts = pts
+                        analyzed += 1
+                        measured += bool(row["cue_x_px"]) and bool(row["cue_y_px"])
+                        over_budget += float(row["analysis_ms"]) > 1000 / 60
+                    previous_sequence, last_pts = sequence, pts
+        except (OSError, ValueError, KeyError, TypeError, csv.Error) as error:
+            sessions[path.parents[1].name] = {"error": str(error)}
+            continue
+        sessions[path.parents[1].name] = {
+            "logged_frames": count, "analyzed_frames": analyzed, "skipped_analysis_frames": count - analyzed,
+            "identical_pixel_frames": repeats, "measured_cue_frames": measured,
+            "charge_frames": charge_frames if logs_charge else None,
+            "charge_on_skipped_frames": skipped_charge_frames if logs_charge else None,
+            "source_pts_fps": (count - 1) * 1e6 / (last_pts - first_pts) if count > 1 else None,
+            "analyzed_pts_fps": ((analyzed - 1) * 1e6 / (last_analyzed_pts - first_analyzed_pts)
+                                 if analyzed > 1 else None),
+            "largest_analyzed_pts_gap_ms": max_analyzed_gap / 1000 if analyzed > 1 else None,
+            "largest_pts_gap_ms": max_gap / 1000 if count > 1 else None,
+            "sequence_gaps": sequence_gaps, "frames_over_60fps_budget": over_budget,
+        }
+    return sessions
+
+
 def run(directory, engine, watch, interval):
     cache = {}
     previous = None
@@ -698,6 +897,8 @@ def run(directory, engine, watch, interval):
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
                 report = {"status": "validation_error", "error": str(error)[:1200]}
                 previous = None
+            if not watch:
+                report["frame_sessions"] = summarize_frame_logs(directory)
             atomic_write(directory / "report.json", json.dumps(report, indent=2, allow_nan=False) + "\n")
             print(f"Live calibration {report['status']} ({len(shots)} shots)", flush=True)
             if not watch and report["status"] == "validation_error":
