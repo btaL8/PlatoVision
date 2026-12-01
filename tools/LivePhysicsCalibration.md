@@ -43,3 +43,11 @@ The worker uses SciPy robust least squares for wall planes and normal/tangential
 An approved profile is loaded in this training mode for the matching layout and supported shot conditions. The original built-in response supplies the prediction outside that coverage. Profile versions are saved under `profiles`; `approved.profile` is written atomically. Removing that file disables the local profile. The conventional PlatoVision launch and the previous video-analysis workflows remain available.
 
 The fitted normal and tangential coefficients are used to predict the outbound direction. The report also gives held-out outgoing-speed error in pixels per second and estimates deceleration on verified straight portions in table widths per second squared. These speed and deceleration estimates remain diagnostic until full-range stopping distances can be validated.
+
+## Data recorded before the contact-measurement fix
+
+Earlier builds could assign a sample from the wrong side of a cushion to the incoming or outgoing
+fit. On simulated 60 fps tracks this biased the measured outgoing angle by 3.8° on average (up to
+22°) and the outgoing speed by about 15%. The corrected tracker measures 0.35° and under 1%. Shot
+CSVs and profiles produced by earlier builds carry that bias. Move the old `live-calibration-data`
+folder aside and record new sessions before fitting a new profile.

@@ -1,0 +1,74 @@
+#pragma once
+
+#include "PocketDetector.h"
+
+#include <opencv2/opencv.hpp>
+#include <vector>
+
+namespace testing
+{
+    // The portrait table rectangle of the recording used for calibration.
+    inline cv::Rect referenceRect()
+    {
+        return {191, 638, 697, 1360};
+    }
+
+    inline std::vector<DetectedPocket> referencePockets(const cv::Rect& rect = referenceRect())
+    {
+        const float x = static_cast<float>(rect.x), y = static_cast<float>(rect.y);
+        const float w = static_cast<float>(rect.width), h = static_cast<float>(rect.height);
+        const float shortSide = (std::min)(w, h);
+        const float corner = 0.058f * shortSide, middle = 0.049f * shortSide;
+        return {
+            {{x, y}, corner, 1}, {{x + w, y}, corner, 1},
+            {{x, y + h}, corner, 1}, {{x + w, y + h}, corner, 1},
+            {{x, y + 0.5f * h}, middle, 1}, {{x + w, y + 0.5f * h}, middle, 1}};
+    }
+
+    struct SyntheticScene
+    {
+        cv::Mat frame;
+        cv::Point2f cue;
+        float radius = 0.0f;
+        cv::Point2f aim;
+    };
+
+    // Render a simplified portrait table: dark rails, green felt, black
+    // pockets, a white cue ball with an anti-aliased white guide and one
+    // red object ball.
+    inline SyntheticScene renderScene(cv::Point2f cue, float aimDegreesFromDown,
+        cv::Point2f objectBall, bool guide = true)
+    {
+        constexpr int shift = 4;
+        constexpr float scale = 1 << shift;
+        const auto fixed = [](cv::Point2f p)
+        { return cv::Point(cvRound(p.x * scale), cvRound(p.y * scale)); };
+
+        SyntheticScene scene;
+        scene.frame = cv::Mat(2400, 1080, CV_8UC3, cv::Scalar(40, 70, 110));
+        const auto rect = referenceRect();
+        cv::rectangle(scene.frame, rect, cv::Scalar(40, 140, 30), cv::FILLED);
+        for (const auto& pocket : referencePockets(rect))
+        {
+            const cv::Point2f inward(
+                pocket.center.x < rect.x + 1 ? 8.0f : (pocket.center.x > rect.x + rect.width - 1 ? -8.0f : 0.0f),
+                pocket.center.y < rect.y + 1 ? 8.0f : (pocket.center.y > rect.y + rect.height - 1 ? -8.0f : 0.0f));
+            cv::circle(scene.frame, fixed(pocket.center + inward), cvRound(pocket.radius * scale),
+                cv::Scalar(8, 8, 8), cv::FILLED, cv::LINE_AA, shift);
+        }
+
+        scene.radius = 0.028f * rect.width;
+        scene.cue = cue;
+        const double angle = aimDegreesFromDown * CV_PI / 180.0;
+        scene.aim = cv::Point2f(static_cast<float>(std::sin(angle)), static_cast<float>(std::cos(angle)));
+        if (guide)
+            cv::line(scene.frame, fixed(cue + scene.aim * (1.3f * scene.radius)),
+                fixed(cue + scene.aim * (14.0f * scene.radius)), cv::Scalar(235, 240, 235), 2,
+                cv::LINE_AA, shift);
+        cv::circle(scene.frame, fixed(objectBall), cvRound(scene.radius * scale),
+            cv::Scalar(30, 30, 200), cv::FILLED, cv::LINE_AA, shift);
+        cv::circle(scene.frame, fixed(cue), cvRound(scene.radius * scale),
+            cv::Scalar(245, 245, 245), cv::FILLED, cv::LINE_AA, shift);
+        return scene;
+    }
+}

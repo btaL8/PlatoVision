@@ -1,0 +1,66 @@
+cmake_minimum_required(VERSION 3.21)
+project(PlatoVision LANGUAGES CXX)
+
+# Visual Studio users can keep using PlatoVision.slnx. This build also works with
+# vcpkg on Windows (-DCMAKE_TOOLCHAIN_FILE=<vcpkg>/scripts/buildsystems/vcpkg.cmake)
+# and with system packages on Linux, and runs the regression tests in tests/.
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+option(PLATOVISION_BUILD_APP "Build the live preview executable (needs FFmpeg)" ON)
+option(PLATOVISION_BUILD_TESTS "Build the regression tests" ON)
+
+find_package(OpenCV REQUIRED COMPONENTS core imgproc highgui)
+
+set(PLATOVISION_SOURCES
+    PlatoVision/AimDetector.cpp
+    PlatoVision/BallDetector.cpp
+    PlatoVision/LivePhysicsCalibrator.cpp
+    PlatoVision/MotionTracker.cpp
+    PlatoVision/PhysicsEngine.cpp
+    PlatoVision/PocketDetector.cpp
+    PlatoVision/ReboundCalibration.cpp
+    PlatoVision/TableGeometry.cpp
+    PlatoVision/TrajectoryErrorAnalyzer.cpp
+    PlatoVision/TrajectoryPipeline.cpp
+    PlatoVision/TrajectoryPrecision.cpp
+    PlatoVision/TrajectoryValidator.cpp
+)
+
+add_library(platovision_core STATIC ${PLATOVISION_SOURCES})
+target_include_directories(platovision_core PUBLIC PlatoVision)
+target_link_libraries(platovision_core PUBLIC ${OpenCV_LIBS})
+if(MSVC)
+    target_compile_options(platovision_core PRIVATE /W3 /permissive-)
+else()
+    target_compile_options(platovision_core PRIVATE -Wall -Wextra -Wshadow)
+endif()
+
+if(PLATOVISION_BUILD_APP)
+    if(WIN32)
+        # vcpkg's FFmpeg package.
+        find_package(FFMPEG REQUIRED)
+        set(PLATOVISION_FFMPEG_INCLUDE ${FFMPEG_INCLUDE_DIRS})
+        set(PLATOVISION_FFMPEG_LIBS ${FFMPEG_LIBRARIES})
+        set(PLATOVISION_FFMPEG_DIRS ${FFMPEG_LIBRARY_DIRS})
+    else()
+        find_package(PkgConfig REQUIRED)
+        pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET libavcodec libavformat libavutil libswscale)
+        set(PLATOVISION_FFMPEG_LIBS PkgConfig::FFMPEG)
+    endif()
+
+    find_package(Threads REQUIRED)
+    add_executable(PlatoVision PlatoVision/main.cpp)
+    target_include_directories(PlatoVision PRIVATE ${PLATOVISION_FFMPEG_INCLUDE})
+    target_link_directories(PlatoVision PRIVATE ${PLATOVISION_FFMPEG_DIRS})
+    target_link_libraries(PlatoVision PRIVATE platovision_core ${PLATOVISION_FFMPEG_LIBS} Threads::Threads)
+endif()
+
+if(PLATOVISION_BUILD_TESTS)
+    enable_testing()
+    add_executable(platovision_tests tests/main.cpp tests/PhysicsTests.cpp tests/VisionTests.cpp)
+    target_link_libraries(platovision_tests PRIVATE platovision_core)
+    add_test(NAME platovision_tests COMMAND platovision_tests)
+endif()

@@ -365,3 +365,12 @@ FodyWeavers.xsd
 /live-calibration-data/
 /.venv/
 __pycache__/
+
+# CMake build trees
+/build*/
+/out/
+CMakeUserPresets.json
+
+# Live calibration data
+/live-calibration-data/
+/.venv/

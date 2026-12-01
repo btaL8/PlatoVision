@@ -1,0 +1,69 @@
+# PlatoVision
+
+PlatoVision watches a billiards game streamed live from an Android phone and draws the predicted
+cue-ball path (up to three cushions), the object-ball path, and a power-aware rolling distance on
+top of the video.
+
+```
+phone ──scrcpy (H.264)──► tcp://127.0.0.1:27184 ──► capture thread (FFmpeg decode)
+                                                    └─► analysis thread (TrajectoryPipeline)
+                                                        └─► UI thread (OpenCV windows)
+```
+
+## Code map
+
+| Area | Files |
+|---|---|
+| Stream decode, threads, CLI | `PlatoVision/main.cpp` |
+| Per-frame pipeline and rendering | `TrajectoryPipeline.*` |
+| Detection | `BallDetector.*`, `PocketDetector.*`, `AimDetector.*`, `TrajectoryPrecision.*` (sub-pixel cue center) |
+| Table and physics | `TableGeometry.*`, `PhysicsEngine.*`, `ReboundCalibration.*` (measured rebound corrections) |
+| Timed motion and cushion contacts | `MotionTracker.*` |
+| Live calibration | `LivePhysicsCalibrator.*`, `tools/live_physics_calibration.py` ([guide](tools/LivePhysicsCalibration.md)) |
+| Offline validation | `TrajectoryValidator.*`, `TrajectoryErrorAnalyzer.*` |
+| Regression tests | `tests/` |
+
+## Build
+
+### Visual Studio (Windows)
+
+Open `PlatoVision.slnx` and build `Release | x64`. OpenCV and FFmpeg come from vcpkg
+(`C:\vcpkg`, `vcpkg integrate install`):
+
+```powershell
+vcpkg install opencv4:x64-windows ffmpeg:x64-windows
+```
+
+Ceres and Eigen are no longer required.
+
+### CMake (Windows or Linux)
+
+```bash
+# Linux: sudo apt-get install libopencv-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
+On Windows add `-DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake`.
+
+## Run
+
+```text
+PlatoVision                                  live preview of a raw H.264 stream
+PlatoVision --scrcpy-timed                   live preview using scrcpy capture timestamps
+PlatoVision --scrcpy-timed --live-calibrate <directory>
+PlatoVision --validate-trajectories predicted.csv observed.csv [max_endpoint_px max_direction_deg]
+PlatoVision --analyze-cue-replays replay.csv [--live-profile path]
+```
+
+See [tools/LivePhysicsCalibration.md](tools/LivePhysicsCalibration.md) for starting scrcpy and the
+training workflow.
+
+## Tests
+
+`tests/` uses a small built-in harness (no external framework). It covers the physics engine
+(reflection, ghost-ball and cut angles, pockets, power-limited travel, three-cushion limit), table
+geometry, path validation, the live profile format, cushion-contact measurement in
+`MotionTracker` (a statistical check over 400 random rebounds with detection noise), and the
+vision stack on synthetic table frames (pockets, cue ball, guide direction, full pipeline).
