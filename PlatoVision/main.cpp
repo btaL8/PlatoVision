@@ -13,7 +13,6 @@
 #include <thread>
 #include <mutex>
 #include <condition_variable>
-#include <deque>
 #include <fstream>
 #include <locale>
 #include <cstdint>
@@ -413,15 +412,19 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
         std::uint64_t sequence = 0;
         Clock::time_point received{};
         std::optional<std::chrono::microseconds> mediaTime;
-        bool samePixels = false;
     };
 
+    // Keep timestamps for training even if analysis misses an image. Capture
+    // publishes the newest image without waiting for vision or disk writes.
+    struct CaptureStamp
+    {
+        std::uint64_t sequence;
+        std::chrono::microseconds pts;
+        bool samePixels;
+    };
+    std::vector<CaptureStamp> pendingStamps;
     std::mutex mutex;
-    // Live-only preview prioritizes the latest image. Training consumes
-    // accepted capture timestamps in order; four slots absorb brief stalls.
-    constexpr std::size_t trainingQueueSize = 4;
-    std::deque<Snapshot> trainingFrames;
-    std::condition_variable_any frameReady;
+    std::condition_variable frameReady;
     Snapshot latest;
     Snapshot annotated;
     LiveAnalysisStats latestStats;
@@ -638,23 +641,13 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                         }
 
                         {
-                            std::unique_lock lock(mutex);
-                            if (calibrationOutput)
-                            {
-                                frameReady.wait(lock, stop, [&] {
-                                    return trainingFrames.size() < trainingQueueSize || analysisFailed.load();
-                                });
-                                if (analysisFailed.load())
-                                    return AVERROR_EXIT;
-                                // If stopping, finish publishing this decoded frame before draining.
-                            }
+                            std::lock_guard lock(mutex);
                             latest.image = std::move(bgr);
                             latest.received = received;
                             latest.mediaTime = mediaTime;
-                            latest.samePixels = samePixels;
                             ++latest.sequence;
                             if (calibrationOutput)
-                                trainingFrames.push_back(latest);
+                                pendingStamps.push_back({latest.sequence, *mediaTime, samePixels});
                         }
                         frameReady.notify_all();
                     }
@@ -776,6 +769,8 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                     TrajectoryPipeline trajectoryPipeline(calibration.get());
                     std::uint64_t lastSequence = 0;
                     std::ofstream timing;
+                    std::vector<CaptureStamp> stamps;
+                    std::uint64_t lastFlush = 0;
                     if (calibration)
                     {
                         const auto dir = calibration->sessionDirectory() / "timing";
@@ -784,7 +779,7 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                         timing.open(dir / "frames.csv");
                         timing.imbue(std::locale::classic());
                         timing << "sequence,capture_pts_us,same_pixels,queue_ms,analysis_ms,"
-                            "cue_x_px,cue_y_px,local_cue_track,aim_valid,prediction_valid\n";
+                            "cue_x_px,cue_y_px,local_cue_track,aim_valid,prediction_valid,analyzed,preview_side_spin\n";
                     }
 
                     while (!stop.stop_requested())
@@ -806,19 +801,12 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                                     break;
                                 continue;
                             }
+                            source = latest;
                             if (calibration)
-                            {
-                                source = std::move(trainingFrames.front());
-                                trainingFrames.pop_front();
-                            }
-                            else
-                                source = latest;
+                                stamps.swap(pendingStamps);
                             skipped = source.sequence - lastSequence - 1;
                             lastSequence = source.sequence;
                         }
-
-                        if (calibration)
-                            frameReady.notify_all();
 
                         // Analyze a private copy, never the live preview image.
                         const auto start = Clock::now();
@@ -831,16 +819,31 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                         {
                             const double queueMs = std::chrono::duration<double, std::milli>(
                                 start - source.received).count();
-                            timing << source.sequence << ',' << source.mediaTime->count() << ','
-                                << source.samePixels << ',' << queueMs << ',' << ms << ',';
-                            if (stats.measuredCue)
-                                timing << stats.measuredCue->x << ',' << stats.measuredCue->y;
-                            else
-                                timing << ',';
-                            timing << ',' << stats.localCueTrack << ',' << stats.aimValid << ','
-                                << stats.predictionValid << '\n';
-                            if (source.sequence % 60 == 0)
+                            for (const auto& stamp : stamps)
+                            {
+                                timing << stamp.sequence << ',' << stamp.pts.count() << ',' << stamp.samePixels;
+                                if (stamp.sequence != source.sequence)
+                                {
+                                    timing << ",,,,,,,,0,\n";
+                                    continue;
+                                }
+                                timing << ',' << queueMs << ',' << ms << ',';
+                                if (stats.measuredCue)
+                                    timing << stats.measuredCue->x << ',' << stats.measuredCue->y;
+                                else
+                                    timing << ',';
+                                timing << ',' << stats.localCueTrack << ',' << stats.aimValid << ','
+                                    << stats.predictionValid << ",1,";
+                                if (stats.predictionValid)
+                                    timing << stats.previewSideSpin;
+                                timing << '\n';
+                            }
+                            stamps.clear();
+                            if (source.sequence - lastFlush >= 60)
+                            {
                                 timing.flush();
+                                lastFlush = source.sequence;
+                            }
                         }
                         {
                             std::lock_guard<std::mutex> lock(mutex);
@@ -950,10 +953,14 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                 previousMediaTime = live.mediaTime;
                 lastPublishedSequence = live.sequence;
 
-                if (result.sequence != 0)
+                if (timedScrcpy && live.sequence != 0 && now - live.received >= std::chrono::seconds(1))
                 {
-                    // This is time since local BGR publication, NOT USB or
-                    // phone-to-screen latency. It also grows on a static scene.
+                    const auto idle = std::chrono::duration<double>(now - live.received).count();
+                    std::cout << "Waiting for a new source frame | Last received " << idle << " s ago\n";
+                }
+                else if (result.sequence != 0)
+                {
+                    // Result age on this host, measured from decode to the present.
                     double resultAge = std::chrono::duration<double, std::milli>(
                         now - result.received).count();
                     std::cout << "Analysis last: " << analysisMs
@@ -1019,7 +1026,7 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
         captureThread.request_stop();
         frameReady.notify_all();
         captureThread.join();
-        // On EOF or Escape finish analyzing all frames accepted for training.
+        // Drain the last training snapshot and its remaining timestamps after capture ends.
         if (!calibration)
             analysisThread.request_stop();
         frameReady.notify_all();

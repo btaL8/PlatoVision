@@ -10,6 +10,19 @@ struct SpinReading
     int key() const;
 };
 
+// Keep the raw pair for launch confirmation and the displayed tip for brief
+// dial dropouts. Supply samples from just one layout and one time source.
+class SpinIndicatorHistory
+{
+public:
+    bool observe(const std::optional<SpinReading>& reading);
+    std::optional<SpinReading> latest(double timestamp) const;
+
+private:
+    std::optional<SpinReading> previousRaw_;
+    std::optional<SpinReading> displayed_;
+};
+
 // Position of the persistent dial on the recorded portrait table layout.
 std::optional<SpinReading> readTableSpinIndicator(const cv::Mat& frame,
     const cv::Rect& table, double timestamp);

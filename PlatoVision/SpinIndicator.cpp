@@ -9,6 +9,34 @@ int SpinReading::key() const
     return 5 + direction(tip.x) + 3 * direction(tip.y);
 }
 
+bool SpinIndicatorHistory::observe(const std::optional<SpinReading>& reading)
+{
+    bool confirmed = false;
+    if (reading)
+    {
+        displayed_ = reading;
+        if (previousRaw_ && reading->key() == previousRaw_->key())
+        {
+            const double elapsed = reading->timestamp - previousRaw_->timestamp;
+            const double shift = cv::norm(reading->tip - previousRaw_->tip);
+            confirmed = elapsed > 0.0 && elapsed <= 0.20 && shift <= 0.08;
+            // Average adjacent raw samples only within roughly a marker pixel
+            // on the reference dial. Larger adjustments take effect immediately.
+            if (confirmed && elapsed <= 0.10 && shift <= 0.04)
+                displayed_->tip = (reading->tip + previousRaw_->tip) * 0.5f;
+        }
+    }
+    previousRaw_ = reading;
+    return confirmed;
+}
+
+std::optional<SpinReading> SpinIndicatorHistory::latest(double timestamp) const
+{
+    if (displayed_ && timestamp >= displayed_->timestamp && timestamp - displayed_->timestamp <= 0.20)
+        return displayed_;
+    return std::nullopt;
+}
+
 std::optional<SpinReading> readSpinIndicator(const cv::Mat& frame,
     const cv::Rect2d& region, double timestamp)
 {

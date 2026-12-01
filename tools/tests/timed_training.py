@@ -1,4 +1,4 @@
-"""Exercise the production timed input, training queue and EOF flush with a burst of H.264 frames."""
+"""Exercise the production timed input, latest-frame analysis and EOF flush with a burst of H.264 frames."""
 
 import argparse
 import csv
@@ -49,6 +49,15 @@ def check(engine):
         assert [int(row["capture_pts_us"]) for row in rows] == expected
         assert [int(row["sequence"]) for row in rows] == list(range(1, len(expected) + 1))
         assert any(row["same_pixels"] == "1" for row in rows)
+        assert rows[-1]["analyzed"] == "1"
+        measurement_fields = ("queue_ms", "analysis_ms", "cue_x_px", "cue_y_px",
+                              "local_cue_track", "aim_valid", "prediction_valid", "preview_side_spin")
+        for row in rows:
+            if row["analyzed"] == "0":
+                assert all(row[key] == "" for key in measurement_fields)
+            else:
+                assert row["analyzed"] == "1" and float(row["analysis_ms"]) >= 0
+                assert bool(row["preview_side_spin"]) == (row["prediction_valid"] == "1")
 
 
 if __name__ == "__main__":

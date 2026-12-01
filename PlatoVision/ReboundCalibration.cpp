@@ -261,10 +261,13 @@ namespace ReboundCalibration
             {
                 const float angle = std::atan2(std::abs(dir.y), std::abs(dir.x))
                     * RADIANS_TO_DEGREES;
-                if (angle >= 7.0f && angle <= 27.0f)
+                if (angle <= 27.0f)
                 {
-                    const float slopeScale =
-                        0.37438f + 0.025564f * std::max(angle - 16.0f, 0.0f);
+                    // At 3.15 degrees the recorded outgoing slope was 0.53
+                    // of the incoming slope. Join the existing fit at 7 degrees.
+                    const float shallow = std::clamp((7.0f - angle) / (7.0f - 3.15f), 0.0f, 1.0f);
+                    const float slopeScale = 0.37438f + (0.53f - 0.37438f) * shallow
+                        + 0.025564f * std::max(angle - 16.0f, 0.0f);
                     dir = normalize({ dir.x, dir.y * slopeScale });
                 }
             }
@@ -276,10 +279,13 @@ namespace ReboundCalibration
                 // Second rebound from the left rail after a right-rail rebound.
                 const float angle = std::atan2(std::abs(dir.y), std::abs(dir.x))
                     * RADIANS_TO_DEGREES;
-                const float weight = calibrationWeight(angle, 8.299922f, 27.989577f);
+                // The second session measured 7.01 -> 2.50 degrees on this rail.
+                // Blend its near-normal slope into the established oblique fit.
+                const float shallow = std::clamp((10.30f - angle) / (10.30f - 7.01f), 0.0f, 1.0f);
+                const float weight = std::clamp((27.989577f - angle) / 2.0f, 0.0f, 1.0f);
                 if (weight > 0.0f)
                 {
-                    constexpr float fittedSlopeScale = 0.425689f;
+                    const float fittedSlopeScale = 0.425689f + (0.356f - 0.425689f) * shallow;
                     const float slopeScale = 1.0f + weight * (fittedSlopeScale - 1.0f);
                     dir = normalize({ dir.x, dir.y * slopeScale });
                 }
@@ -309,7 +315,8 @@ namespace ReboundCalibration
 
     cv::Point2f applySideSpin(cv::Point2f outgoing, cv::Point2f normal, float sideSpin, int priorContacts)
     {
-        if (!std::isfinite(sideSpin) || std::abs(sideSpin) <= 0.025f)
+        constexpr float centerNoise = 0.025f;
+        if (!std::isfinite(sideSpin) || std::abs(sideSpin) <= centerNoise)
             return outgoing;
 
         // Change tangent/normal slope. The two video-matched left-cushion
@@ -319,8 +326,11 @@ namespace ReboundCalibration
         constexpr float retention = 0.83f;
         const float gain = slopePerRadius * std::pow(retention, static_cast<float>(priorContacts));
         const cv::Point2f tangent(normal.y, -normal.x);
+        // Ease out of the center deadband so moving the marker across one
+        // threshold cannot jump the end of a long rebound by several pixels.
+        const float weight = std::clamp((std::abs(sideSpin) - centerNoise) / (0.08f - centerNoise), 0.0f, 1.0f);
         return normalize(outgoing + tangent * (outgoing.dot(normal) * gain *
-            std::clamp(sideSpin, -1.0f, 1.0f)));
+            std::clamp(sideSpin, -1.0f, 1.0f) * weight));
     }
 
     cv::Point2f adjustFirstObjectDirection(cv::Point2f dir, cv::Point2f normal)

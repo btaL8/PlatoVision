@@ -2,6 +2,7 @@
 
 #include "PhysicsEngine.h"
 #include "MotionTracker.h"
+#include "SpinIndicator.h"
 
 #include <chrono>
 #include <cstddef>
@@ -82,5 +83,7 @@ private:
     std::optional<DetectedBall> movingCue_;
     std::chrono::microseconds lastTrackTime_{}, lastFullTime_{};
     std::optional<Sample> previous_;
+    SpinIndicatorHistory previewDial_;
+    cv::Rect dialTable_;
     cv::Mat opacityMask_;
 };

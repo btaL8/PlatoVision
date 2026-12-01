@@ -455,7 +455,8 @@ struct LivePhysicsCalibrator::State
     };
     std::atomic<std::shared_ptr<const SpinRegion>> selectedRegion;
     std::shared_ptr<const SpinRegion> lastRegion;
-    std::optional<SpinReading> previousTip, stableTip, previewTip;
+    SpinIndicatorHistory previewTip;
+    std::optional<SpinReading> stableTip;
     std::atomic<int> nextSpinKey{0};
     std::atomic<std::shared_ptr<const LivePhysicsProfile>> activeProfile;
     std::jthread worker;
@@ -492,9 +493,8 @@ void LivePhysicsCalibrator::labelNextShot(int key) noexcept
 float LivePhysicsCalibrator::previewSideSpin(double timestamp) const
 {
     const int key = state_->nextSpinKey.load(std::memory_order_relaxed);
-    const auto& tip = state_->previewTip;
-    if (tip && timestamp >= tip->timestamp && timestamp - tip->timestamp <= 0.20 &&
-        (!key || tip->key() == key))
+    const auto tip = state_->previewTip.latest(timestamp);
+    if (tip && (!key || tip->key() == key))
         return tip->tip.x;
     return keypadSideSpin(key);
 }
@@ -509,8 +509,7 @@ void LivePhysicsCalibrator::interrupt()
     auto& s = *state_;
     s.finish();
     s.last.reset();
-    s.previewTip.reset();
-    s.previousTip.reset();
+    s.previewTip = {};
     s.stableTip.reset();
     s.armed.reset();
     s.resetLaunchMotion();
@@ -587,9 +586,8 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
     const auto region = s.selectedRegion.load();
     if (region != s.lastRegion || (s.armed && !sameLayout(rect, s.armed->rect)))
     {
-        s.previousTip.reset();
         s.stableTip.reset();
-        s.previewTip.reset();
+        s.previewTip = {};
         s.lastRegion = region;
     }
     if (!motion.moving && !changed && !s.waitingForRest &&
@@ -601,16 +599,13 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
         else if (!frame.empty() && std::abs(double(frame.cols) / frame.rows - region->frameAspect)
                 < 0.01 * region->frameAspect)
             reading = readSpinIndicator(frame, region->bounds, timestamp);
-        if (reading)
-            s.previewTip = reading;
+        const bool confirmed = s.previewTip.observe(reading);
         // The dial can disappear just before movement. Retain the last
         // confirmed value until its launch freshness window expires.
         if (reading || (s.stableTip && timestamp - s.stableTip->timestamp > 0.20))
             s.stableTip.reset();
-        if (reading && s.previousTip && timestamp - s.previousTip->timestamp <= 0.20 &&
-            cv::norm(reading->tip - s.previousTip->tip) <= 0.08 && reading->key() == s.previousTip->key())
-            s.stableTip = reading;
-        s.previousTip = reading;
+        if (confirmed)
+            s.stableTip = s.previewTip.latest(timestamp);
     }
 
     if (s.armed && (timestamp - s.armed->timestamp > 0.38 || !sameLayout(rect, s.armed->rect)))
@@ -658,8 +653,7 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
                 s.shot->spinReading = s.stableTip;
                 s.shot->spinKey = s.stableTip->key();
             }
-            s.previewTip.reset();
-            s.previousTip.reset();
+            s.previewTip = {};
             s.stableTip.reset();
             s.armed.reset();
             s.resetLaunchMotion();

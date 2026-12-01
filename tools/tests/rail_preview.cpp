@@ -1,6 +1,8 @@
 // Build against the PlatoVision analysis sources and OpenCV (C++20).
 #include "PhysicsEngine.h"
+#include "ReboundCalibration.h"
 #include "TrajectoryValidator.h"
+#include "SpinIndicator.h"
 
 #include <cmath>
 #include <iostream>
@@ -80,6 +82,21 @@ namespace
             PredictionScope::CueAndObject, nullptr, 0.6f);
         check(touching.valid && !touching.objectPath.empty(), "lost target touching the rail");
 
+        // The detector may put the target a few pixels into the cushion.
+        // Its incoming contact, outgoing line and rendered origin must agree.
+        cue.center = contact + 7.0f * cue.radius * n + cue.radius * tangent;
+        aim.direction = -n;
+        const auto reference = PhysicsEngine{}.predict(table, {cue, target}, aim, {},
+            PredictionScope::CueAndObject);
+        target.center -= 0.35f * target.radius * n;
+        const auto overlapping = PhysicsEngine{}.predict(table, {cue, target}, aim, {},
+            PredictionScope::CueAndObject);
+        check(reference.firstCollision.type == CollisionType::Ball && !reference.objectPath.empty() &&
+            overlapping.firstCollision.type == CollisionType::Ball && !overlapping.objectPath.empty() &&
+            cv::norm(reference.ghostBall - overlapping.ghostBall) < 0.01 &&
+            cv::norm(reference.objectPath.front().end - overlapping.objectPath.front().end) < 0.01,
+            "a noisy rail-side target changed the impact or outgoing line");
+
         // A visible shaft supplies direction when the game's guide is clipped.
         cv::Mat frame(760, 500, CV_8UC3, cv::Scalar(35, 35, 35));
         cv::rectangle(frame, felt, cv::Scalar(28, 125, 38), cv::FILLED);
@@ -90,10 +107,71 @@ namespace
         const auto detected = AimDetector{}.detect(frame, felt, contact, 8);
         check(detected.valid && detected.direction.dot(-back) > 0.998, "missed or inverted rail-side shaft");
     }
+
+    void testOppositeSideRails()
+    {
+        // Independent session 1796007983847125, shots 5, 18 and 9.
+        auto checkSecond = [](float normalX, float incomingDegrees, float outgoingDegrees) {
+            const cv::Point2f normal(normalX, 0.0f), first = -normal;
+            const float radians = incomingDegrees * static_cast<float>(CV_PI / 180.0);
+            const cv::Point2f reflected(normalX * std::cos(radians), std::sin(radians));
+            ReboundCalibration::ReboundState state;
+            ReboundCalibration::adjustDirection(first, first, 0, &first, {}, state);
+            const auto outgoing = ReboundCalibration::adjustDirection(reflected, normal, 1, &first, {}, state);
+            const double predicted = std::atan2(outgoing.y, std::abs(outgoing.x)) * 180.0 / CV_PI;
+            check(std::abs(predicted - outgoingDegrees) < 0.25, "missed measured second-cushion angle");
+        };
+        checkSecond(-1.0f, 3.985f, 2.153f);
+        checkSecond(1.0f, 6.932f, 2.394f);
+        checkSecond(1.0f, -6.672f, -2.244f);
+    }
+
+    void testThinCut()
+    {
+        TableModel table{};
+        table.valid = true;
+        table.bounds = {0, 0, 500, 1250};
+        DetectedAim aim{};
+        aim.valid = true;
+        aim.direction = {0, 1};
+        DetectedBall cue{{200, 100}, 8, 1, true};
+        DetectedBall target{{216.0001f, 1100}, 8, 1, false};
+        auto predict = [&] { return PhysicsEngine{}.predict(table, {cue, target}, aim, {},
+            PredictionScope::CueAndObject); };
+        check(predict().firstCollision.type != CollisionType::Ball, "grazing miss selected the target");
+        target.center.x = 215.9999f;
+        const auto hit = predict();
+        check(hit.firstCollision.type == CollisionType::Ball && !hit.objectPath.empty(),
+            "grazing hit lost the object line");
+    }
+
+    void testDial()
+    {
+        SpinIndicatorHistory history;
+        check(!history.observe(SpinReading{{0.60f, 0}, 1.0}), "single reading confirmed a launch");
+        check(history.observe(SpinReading{{0.62f, 0}, 1.04}), "consistent readings did not confirm");
+        check(std::abs(history.latest(1.04).value().tip.x - 0.61f) < 0.001f, "dial jitter passed through");
+        history.observe(std::nullopt);
+        check(history.latest(1.10).has_value() && !history.latest(1.25), "incorrect dropout window");
+        check(!history.observe(SpinReading{{-0.70f, 0}, 1.29}) && history.latest(1.29)->tip.x == -0.70f,
+            "new spin direction was delayed or mislabeled");
+
+        const cv::Point2f outgoing{1, 0}, normal{1, 0};
+        for (int i = 0; i < 3; ++i)
+        {
+            const auto left = ReboundCalibration::applySideSpin(outgoing, normal, -0.026f, i);
+            const auto right = ReboundCalibration::applySideSpin(outgoing, normal, 0.026f, i);
+            check(left.y > 0 && right.y < 0 && std::abs(left.y + right.y) < 0.00001f &&
+                std::abs(left.y) < 0.001f, "discontinuous or asymmetric spin near center");
+        }
+    }
 }
 
 int main()
 {
+    testOppositeSideRails();
+    testThinCut();
+    testDial();
     const cv::Rect felt(90, 70, 300, 586);
     const auto table = practiceTable(felt);
     check(table.valid && table.cushions.size() == 6, "expected all six cushions");

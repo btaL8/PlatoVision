@@ -1,7 +1,6 @@
 #include "TrajectoryPipeline.h"
 #include "LivePhysicsCalibrator.h"
 
-#include "SpinIndicator.h"
 #include "TrajectoryPrecision.h"
 #include "TrajectoryValidator.h"
 
@@ -326,6 +325,11 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     LiveAnalysisStats stats;
     if (!frame.empty() && frame.type() == CV_8UC3)
         stats.tableRect = detectTableRect(frame);
+    if (dialTable_ != stats.tableRect)
+    {
+        previewDial_ = {};
+        dialTable_ = stats.tableRect;
+    }
     if (stats.tableRect.empty())
     {
         previous_.reset();
@@ -343,6 +347,7 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     stats.pocketCount = pockets.size();
     if (pockets.size() != 6)
     {
+        previewDial_ = {};
         // Menus, including the expanded spin picker, can look like felt.
         // Six pocket anchors are required for every usable measurement.
         movingCue_.reset();
@@ -369,6 +374,7 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
             const auto motion = table.valid ? tracker.observeCue(center, seconds, table) : TimedCueMotion{};
             if (motion.moving && motion.velocity)
             {
+                previewDial_ = {};
                 motionTracker_ = std::move(tracker);
                 movingCue_ = cue;
                 lastTrackTime_ = *mediaTime;
@@ -431,6 +437,7 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
         stats.motion = motionTracker_.observeCue(motionCenter, seconds, table);
         if (stats.motion.moving)
         {
+            previewDial_ = {};
             if (stats.motion.velocity)
             {
                 lastTrackTime_ = *mediaTime;
@@ -475,8 +482,12 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     float sideSpin = 0.0f;
     if (calibration_ && mediaTime)
         sideSpin = calibration_->previewSideSpin(seconds);
-    else if (auto dial = readTableSpinIndicator(frame, stats.tableRect, seconds))
-        sideSpin = dial->tip.x;
+    else
+    {
+        previewDial_.observe(readTableSpinIndicator(frame, stats.tableRect, seconds));
+        if (auto dial = previewDial_.latest(seconds))
+            sideSpin = dial->tip.x;
+    }
     stats.previewSideSpin = sideSpin;
     const auto prediction = predictCue(stats.tableRect, predictionTable, balls, refinedCue, aim,
         power, sampleTime, profile.get(), sideSpin);

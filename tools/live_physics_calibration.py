@@ -787,9 +787,10 @@ def calibrate(directory, engine, shots, rejected):
 def summarize_frame_logs(directory):
     sessions = {}
     for path in sorted(directory.glob("sessions/*/timing/frames.csv")):
-        count = repeats = measured = over_budget = sequence_gaps = 0
+        count = analyzed = repeats = measured = over_budget = sequence_gaps = 0
         first_pts = last_pts = None
-        max_gap = 0
+        first_analyzed_pts = last_analyzed_pts = None
+        max_gap = max_analyzed_gap = 0
         previous_sequence = 0
         try:
             with path.open(newline="", encoding="ascii") as stream:
@@ -804,15 +805,27 @@ def summarize_frame_logs(directory):
                     sequence_gaps += sequence - previous_sequence - 1
                     count += 1
                     repeats += int(row["same_pixels"])
-                    measured += bool(row["cue_x_px"]) and bool(row["cue_y_px"])
-                    over_budget += float(row["analysis_ms"]) > 1000 / 60
+                    # Older logs contain analyzed rows only.
+                    if row.get("analyzed", "1") == "1":
+                        if first_analyzed_pts is None:
+                            first_analyzed_pts = pts
+                        if last_analyzed_pts is not None:
+                            max_analyzed_gap = max(max_analyzed_gap, pts - last_analyzed_pts)
+                        last_analyzed_pts = pts
+                        analyzed += 1
+                        measured += bool(row["cue_x_px"]) and bool(row["cue_y_px"])
+                        over_budget += float(row["analysis_ms"]) > 1000 / 60
                     previous_sequence, last_pts = sequence, pts
         except (OSError, ValueError, KeyError, TypeError, csv.Error) as error:
             sessions[path.parents[1].name] = {"error": str(error)}
             continue
         sessions[path.parents[1].name] = {
-            "analyzed_frames": count, "identical_pixel_frames": repeats, "measured_cue_frames": measured,
+            "logged_frames": count, "analyzed_frames": analyzed, "skipped_analysis_frames": count - analyzed,
+            "identical_pixel_frames": repeats, "measured_cue_frames": measured,
             "source_pts_fps": (count - 1) * 1e6 / (last_pts - first_pts) if count > 1 else None,
+            "analyzed_pts_fps": ((analyzed - 1) * 1e6 / (last_analyzed_pts - first_analyzed_pts)
+                                 if analyzed > 1 else None),
+            "largest_analyzed_pts_gap_ms": max_analyzed_gap / 1000 if analyzed > 1 else None,
             "largest_pts_gap_ms": max_gap / 1000 if count > 1 else None,
             "sequence_gaps": sequence_gaps, "frames_over_60fps_budget": over_budget,
         }

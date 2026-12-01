@@ -37,31 +37,28 @@ namespace
         if (radius <= EPS || !std::isfinite(radius))
             return false;
 
-        cv::Point2f offset = origin - center;
+        // Work in ray coordinates. At long range subtracting two squared
+        // distances in float can turn a grazing miss into a target hit.
+        const cv::Point2d offset = cv::Point2d(center) - cv::Point2d(origin);
+        const cv::Point2d ray(direction);
+        const double lengthSquared = ray.dot(ray);
+        const double along = offset.dot(ray);
+        if (!(along > 0.0) || !(lengthSquared > 0.0))
+            return false;
 
-        float b = offset.dot(direction);
-        float c = offset.dot(offset) - radius * radius;
-
-        if (c <= EPS)
+        const double radiusSquared = double(radius) * radius;
+        if (offset.dot(offset) - radiusSquared <= EPS)
         {
-            if (b >= 0.0f)
-                return false;
-
             distance = 0.0f;
             return true;
         }
 
-        float discriminant = b * b - c;
-
-        if (discriminant < 0.0f)
+        const double across = offset.cross(ray);
+        const double discriminant = radiusSquared * lengthSquared - across * across;
+        if (!(discriminant >= 0.0))
             return false;
 
-        float t = -b - std::sqrt(discriminant);
-
-        if (t < 0.0f)
-            return false;
-
-        distance = t;
+        distance = static_cast<float>((along - std::sqrt(discriminant)) / lengthSquared);
         return true;
     }
 
@@ -106,6 +103,26 @@ namespace
         );
     }
 
+    // Ball detection can put a resting center a few pixels behind its contact
+    // plane. Only project onto an actual cushion, leaving pocket mouths open.
+    cv::Point2f resolveRailOverlap(const TableModel& table, cv::Point2f center, float radius)
+    {
+        if (center.x >= table.bounds.x && center.x <= table.bounds.x + table.bounds.width &&
+            center.y >= table.bounds.y && center.y <= table.bounds.y + table.bounds.height)
+            return center;
+
+        for (const auto& rail : table.cushions)
+        {
+            const auto edge = rail.end - rail.start;
+            const auto offset = center - rail.start;
+            const float depth = -offset.dot(rail.normal);
+            const float along = offset.dot(edge);
+            if (depth > 0.0f && depth <= radius && along >= 0.0f && along <= edge.dot(edge))
+                center += rail.normal * depth;
+        }
+        return center;
+    }
+
     PhysicsCollision findCollision(
         const TableModel& table,
         const std::vector<DetectedBall>& balls,
@@ -147,12 +164,13 @@ namespace
             if (ball.radius <= EPS)
                 continue;
 
+            const auto center = resolveRailOverlap(table, ball.center, ball.radius);
             float distance;
 
             if (rayCircle(
                 origin,
                 direction,
-                ball.center,
+                center,
                 movingRadius + ball.radius,
                 distance))
             {
@@ -162,7 +180,7 @@ namespace
                 update(
                     CollisionType::Ball,
                     distance,
-                    normalize(position - ball.center),
+                    normalize(position - center),
                     i
                 );
             }
@@ -218,22 +236,6 @@ namespace
         }
 
         return best;
-    }
-
-    // Ball detection can put a resting center a few pixels behind its contact
-    // plane. Only project onto an actual cushion, leaving pocket mouths open.
-    cv::Point2f resolveRailOverlap(const TableModel& table, cv::Point2f center, float radius)
-    {
-        for (const auto& rail : table.cushions)
-        {
-            const auto edge = rail.end - rail.start;
-            const auto offset = center - rail.start;
-            const float depth = -offset.dot(rail.normal);
-            const float along = offset.dot(edge);
-            if (depth > 0.0f && depth <= radius && along >= 0.0f && along <= edge.dot(edge))
-                center += rail.normal * depth;
-        }
-        return center;
     }
 
     PhysicsCollision findTableExit(
@@ -508,9 +510,7 @@ PhysicsResult PhysicsEngine::predict(
         result.ghostBall = collision.position;
         result.ghostBallValid = true;
 
-        cv::Point2f objectDirection = normalize(
-            target.center - collision.position
-        );
+        const cv::Point2f objectDirection = -collision.normal;
 
         float transfer = incomingDirection.dot(
             objectDirection
