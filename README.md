@@ -76,3 +76,21 @@ geometry, path validation, the live profile format, cushion-contact measurement 
 `MotionTracker` (a statistical check over 400 random rebounds with detection noise), and the
 vision stack on synthetic table frames (pockets, cue ball, guide direction, full pipeline), and
 the spin dial reader with its confirmation history.
+
+CI builds and tests on Linux and on Windows (Visual Studio 2022 with vcpkg). The Windows job
+reads its library list from `.github/vcpkg/vcpkg.json` and caches the built packages, so local
+builds keep using the classic `C:\vcpkg` install.
+
+## Analysis tools
+
+Built with the CMake build (`-DPLATOVISION_BUILD_TOOLS=OFF` skips them):
+
+```text
+pipeline_benchmark <video> [max_frames] [--no-media-time] [--serial-aim]
+remeasure_contacts <live-calibration-data/sessions> [contacts.csv]
+```
+
+`pipeline_benchmark` times each stage of `TrajectoryPipeline` on a recorded video and prints a
+digest of every drawn frame, so two builds or settings can be checked for identical output.
+`remeasure_contacts` replays recorded shots through the current `MotionTracker` (see
+[tools/CalibrationRevalidation.md](tools/CalibrationRevalidation.md)).

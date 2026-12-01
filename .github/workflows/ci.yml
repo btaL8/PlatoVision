@@ -23,3 +23,45 @@ jobs:
         run: |
           python3 -m pip install --user pyflakes
           python3 -m pyflakes tools/live_physics_calibration.py
+
+  windows:
+    runs-on: windows-2025
+    env:
+      # Same vcpkg commit as the development machine, so library versions match.
+      VCPKG_COMMIT: 175007f70fdc66f6e7de4174a135b4082ba10703
+      VCPKG_ROOT: ${{ github.workspace }}/vcpkg
+      VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}/vcpkg-cache,readwrite
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch vcpkg
+        shell: pwsh
+        run: |
+          git init vcpkg
+          git -C vcpkg fetch --depth 1 https://github.com/microsoft/vcpkg.git $env:VCPKG_COMMIT
+          git -C vcpkg checkout FETCH_HEAD
+          ./vcpkg/bootstrap-vcpkg.bat -disableMetrics
+      - name: Restore vcpkg packages
+        id: vcpkg-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: vcpkg-cache
+          key: vcpkg-${{ env.VCPKG_COMMIT }}-${{ hashFiles('.github/vcpkg/vcpkg.json') }}
+          restore-keys: vcpkg-${{ env.VCPKG_COMMIT }}-
+      - name: Configure
+        shell: pwsh
+        run: >
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+          -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
+          -DVCPKG_TARGET_TRIPLET=x64-windows
+          -DVCPKG_MANIFEST_DIR="${{ github.workspace }}/.github/vcpkg"
+      # The libraries take most of the first run. Keep them even if a later step fails.
+      - name: Save vcpkg packages
+        if: always() && steps.vcpkg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: vcpkg-cache
+          key: vcpkg-${{ env.VCPKG_COMMIT }}-${{ hashFiles('.github/vcpkg/vcpkg.json') }}
+      - name: Build
+        run: cmake --build build --config Release --parallel
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure

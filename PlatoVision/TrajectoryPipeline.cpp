@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <future>
 #include <span>
 
 std::optional<float> TrajectoryPipeline::readShotPower(const cv::Mat& frame, const cv::Rect& tableRect)
@@ -357,12 +358,52 @@ namespace
     }
 }
 
+double PipelineTimings::total() const
+{
+    double sum = 0.0;
+    for (const double value : microseconds)
+        sum += value;
+    return sum;
+}
+
+const char* PipelineTimings::name(PipelineStage stage)
+{
+    static constexpr const char* names[] = {
+        "table", "pockets", "shot_power", "track", "balls", "cue_refine",
+        "motion", "aim", "prediction", "drawing"};
+    static_assert(std::size(names) == static_cast<std::size_t>(PipelineStage::Count));
+    return names[static_cast<std::size_t>(stage)];
+}
+
+namespace
+{
+    // Attribute the time since the previous mark to a stage.
+    class StageClock
+    {
+    public:
+        explicit StageClock(PipelineTimings& timings) : timings_(timings) {}
+
+        void mark(PipelineStage stage)
+        {
+            const auto now = std::chrono::steady_clock::now();
+            timings_[stage] += std::chrono::duration<double, std::micro>(now - last_).count();
+            last_ = now;
+        }
+
+    private:
+        PipelineTimings& timings_;
+        std::chrono::steady_clock::time_point last_ = std::chrono::steady_clock::now();
+    };
+}
+
 LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point captured,
     std::optional<std::chrono::microseconds> mediaTime)
 {
     LiveAnalysisStats stats;
+    StageClock clock(stats.timings);
     if (!frame.empty() && frame.type() == CV_8UC3)
         stats.tableRect = detectTableRect(frame, lastTableRect_);
+    clock.mark(PipelineStage::Table);
     lastTableRect_ = stats.tableRect;
     if (dialTable_ != stats.tableRect)
     {
@@ -384,6 +425,7 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
 
     const auto pockets = pocketDetector_.detect(frame, stats.tableRect);
     stats.pocketCount = pockets.size();
+    clock.mark(PipelineStage::Pockets);
     if (pockets.size() != 6)
     {
         previewDial_ = {};
@@ -397,6 +439,7 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     // when the cue or guide disappears between charging and release.
     if (calibration_ && mediaTime)
         stats.shotPower = readShotPower(frame, stats.tableRect);
+    clock.mark(PipelineStage::ShotPower);
     if (movingCue_ && mediaTime && *mediaTime > lastTrackTime_ &&
         *mediaTime - lastTrackTime_ <= std::chrono::milliseconds(50) &&
         *mediaTime - lastFullTime_ < std::chrono::milliseconds(250) &&
@@ -427,15 +470,29 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
                 if (calibration_)
                     calibration_->observe(seconds, stats.tableRect, table, *cue, center, {},
                         {}, std::nullopt, motion, frame);
+                clock.mark(PipelineStage::Track);
                 return stats;
             }
         }
+        clock.mark(PipelineStage::Track);
     }
     movingCue_.reset();
     if (mediaTime)
         lastFullTime_ = *mediaTime;
+    // Nothing writes to the frame before the prediction is drawn, and an
+    // early return waits for the task in the future's destructor.
+    std::optional<AimInput> speculativeInput;
+    std::future<DetectedAim> speculativeAim;
+    if (parallelAim_ && lastAimInput_ && lastAimInput_->table == stats.tableRect)
+    {
+        speculativeInput = lastAimInput_;
+        speculativeAim = std::async(std::launch::async, [&frame, input = *lastAimInput_]
+            { return AimDetector{}.detect(frame, input.table, input.center, input.radius); });
+    }
+    lastAimInput_.reset();
     auto balls = ballDetector_.detect(frame, stats.tableRect);
     stats.ballCount = balls.size();
+    clock.mark(PipelineStage::Balls);
     const auto cue = std::find_if(balls.begin(), balls.end(),
         [](const DetectedBall& ball) { return ball.isCueBall; });
     if (cue == balls.end() || cue->radius <= 0.0f)
@@ -453,6 +510,7 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     const auto refinedCue = *cue;
     const auto table = tableGeometry_.build(stats.tableRect, pockets, refinedCue.radius);
     stats.geometryValid = table.valid;
+    clock.mark(PipelineStage::CueRefine);
     if (!table.valid)
     {
         previous_.reset();
@@ -488,24 +546,39 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
             }
             collect({}, std::nullopt);
             previous_.reset();
+            clock.mark(PipelineStage::Motion);
             return stats;
         }
+        clock.mark(PipelineStage::Motion);
     }
 
-    const auto aim = aimDetector_.detect(frame, stats.tableRect, detectedCenter, refinedCue.radius);
+    const AimInput aimInput{stats.tableRect, detectedCenter, refinedCue.radius};
+    lastAimInput_ = aimInput;
+    DetectedAim aim;
+    if (speculativeAim.valid() && *speculativeInput == aimInput)
+    {
+        aim = speculativeAim.get();
+        stats.aimReused = true;
+    }
+    else
+        aim = aimDetector_.detect(frame, stats.tableRect, detectedCenter, refinedCue.radius);
     stats.aimValid = aim.valid;
     stats.aimConfidence = aim.confidence;
+    clock.mark(PipelineStage::Aim);
     if (!aim.valid)
     {
         collect({}, stats.shotPower);
         previous_.reset();
+        clock.mark(PipelineStage::Motion);
         return stats;
     }
 
     std::erase_if(balls, [&](const DetectedBall& ball)
         { return isRailGuideRing(frame, table.bounds, aim, ball); });
+    clock.mark(PipelineStage::Aim);
     if (!calibration_ || !mediaTime)
         stats.shotPower = readShotPower(frame, stats.tableRect);
+    clock.mark(PipelineStage::ShotPower);
     const auto power = stats.shotPower;
     collect(aim, power);
     auto profile = calibration_ ? calibration_->profile() : nullptr;
@@ -530,7 +603,9 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     stats.previewSideSpin = sideSpin;
     const auto prediction = predictCue(stats.tableRect, predictionTable, balls, refinedCue, aim,
         power, sampleTime, profile.get(), sideSpin);
+    clock.mark(PipelineStage::Prediction);
     stats.predictionValid = drawPrediction(frame, stats.tableRect, predictionTable, prediction);
+    clock.mark(PipelineStage::Drawing);
     return stats;
 }
 

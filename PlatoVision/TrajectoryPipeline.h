@@ -4,6 +4,7 @@
 #include "MotionTracker.h"
 #include "SpinIndicator.h"
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <optional>
@@ -11,8 +12,26 @@
 
 class LivePhysicsCalibrator;
 
+// Stages of TrajectoryPipeline::process, in order. Each frame records the
+// time spent in the stages it reached.
+enum class PipelineStage
+{
+    Table, Pockets, ShotPower, Track, Balls, CueRefine, Motion, Aim, Prediction, Drawing, Count
+};
+
+struct PipelineTimings
+{
+    std::array<double, static_cast<std::size_t>(PipelineStage::Count)> microseconds{};
+
+    double& operator[](PipelineStage stage) { return microseconds[static_cast<std::size_t>(stage)]; }
+    double operator[](PipelineStage stage) const { return microseconds[static_cast<std::size_t>(stage)]; }
+    double total() const;
+    static const char* name(PipelineStage stage);
+};
+
 struct LiveAnalysisStats
 {
+    PipelineTimings timings;
     cv::Rect tableRect{};
     std::size_t ballCount = 0;
     std::size_t pocketCount = 0;
@@ -23,6 +42,9 @@ struct LiveAnalysisStats
     bool localCueTrack = false;
     bool geometryValid = false;
     bool predictionValid = false;
+    // The aim was computed in parallel with ball detection from the previous
+    // frame's cue ball, which this frame matched exactly.
+    bool aimReused = false;
     std::optional<float> shotPower;
     float previewSideSpin = 0.0f;
     TimedCueMotion motion;
@@ -37,10 +59,25 @@ public:
 
     static std::optional<float> readShotPower(const cv::Mat& frame, const cv::Rect& tableRect);
 
+    // While aiming, start aim detection alongside ball detection using the
+    // last cue-ball measurement. The result is used only when this frame
+    // measures the same table, cue center and radius, so it is identical to
+    // a serial detection. Enabled by default.
+    void setParallelAim(bool enabled) { parallelAim_ = enabled; }
+
     LiveAnalysisStats process(cv::Mat& frame, Clock::time_point captured = Clock::now(),
         std::optional<std::chrono::microseconds> mediaTime = std::nullopt);
 
 private:
+    struct AimInput
+    {
+        cv::Rect table;
+        cv::Point2f center;
+        float radius = 0.0f;
+
+        bool operator==(const AimInput&) const = default;
+    };
+
     struct Sample
     {
         cv::Rect tableRect;
@@ -83,6 +120,8 @@ private:
     LivePhysicsCalibrator* calibration_;
     cv::Rect motionTable_;
     cv::Rect lastTableRect_;
+    std::optional<AimInput> lastAimInput_;
+    bool parallelAim_ = true;
     std::optional<DetectedBall> movingCue_;
     std::chrono::microseconds lastTrackTime_{}, lastFullTime_{};
     std::optional<Sample> previous_;

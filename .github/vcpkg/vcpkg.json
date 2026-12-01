@@ -1,0 +1,17 @@
+{
+  "name": "platovision-ci",
+  "version-string": "0",
+  "description": "Libraries for the Windows CI build. Local builds keep using the classic C:\\vcpkg install.",
+  "dependencies": [
+    {
+      "name": "opencv4",
+      "default-features": false,
+      "features": [ "highgui", "win32ui", "msmf" ]
+    },
+    {
+      "name": "ffmpeg",
+      "default-features": false,
+      "features": [ "avcodec", "avformat", "swscale" ]
+    }
+  ]
+}

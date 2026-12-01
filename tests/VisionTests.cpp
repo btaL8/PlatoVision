@@ -94,6 +94,32 @@ TEST(pipeline_draws_a_prediction_on_a_synthetic_table)
     CHECK(cv::countNonZero(difference) > 500);
 }
 
+TEST(parallel_aim_draws_the_same_preview_as_serial_aim)
+{
+    // A still cue ball reuses the aim started from the previous frame. A
+    // moved ball cannot reuse it. Both must match a serial pipeline exactly.
+    const auto first = renderScene({520.4f, 1300.7f}, 23.0f, {300, 800});
+    const auto rotated = renderScene({520.4f, 1300.7f}, 41.0f, {300, 800});
+    const auto moved = renderScene({560.2f, 1250.3f}, 41.0f, {300, 800});
+    TrajectoryPipeline parallel, serial;
+    serial.setParallelAim(false);
+    int reused = 0;
+    for (const auto* scene : {&first, &first, &rotated, &moved, &moved})
+    {
+        auto a = scene->frame.clone(), b = scene->frame.clone();
+        const auto fast = parallel.process(a);
+        const auto slow = serial.process(b);
+        reused += fast.aimReused;
+        CHECK(!slow.aimReused);
+        CHECK(fast.aimValid == slow.aimValid);
+        CHECK(fast.aimConfidence == slow.aimConfidence);
+        CHECK(fast.predictionValid == slow.predictionValid);
+        CHECK(cv::norm(a, b, cv::NORM_INF) == 0.0);
+    }
+    // Every frame after the first, except the one where the ball moved.
+    CHECK(reused == 3);
+}
+
 TEST(pipeline_handles_frames_without_a_table)
 {
     cv::Mat frame(800, 400, CV_8UC3, cv::Scalar(20, 20, 20));
