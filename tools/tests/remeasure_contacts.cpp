@@ -14,6 +14,7 @@
 #include "TableGeometry.h"
 #include "TrajectoryValidator.h"
 
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -126,13 +127,19 @@ namespace
                 shot.contacts.push_back({v[0], int(v[1]), {float(v[2]), float(v[3])},
                     {float(v[4]), float(v[5])}, {float(v[6]), float(v[7])},
                     v.size() >= 11 ? int(v[10]) : -1});
-            else if (kind == "point" && v.size() >= 3)
+            else if ((kind == "point" || kind == "tail_point") && v.size() >= 3)
                 shot.points.push_back({{float(v[1]), float(v[2])}, v[0]});
             else if (kind == "spin" && !v.empty())
                 spinKey = int(v[0]);
             else if (kind == "spin_tip" && !v.empty())
                 tipX = static_cast<float>(v[0]);
         }
+        // Newer files keep the samples after the last contact as tail_point rows.
+        std::sort(shot.points.begin(), shot.points.end(), [](const MotionSample& a, const MotionSample& b)
+            { return a.timestamp < b.timestamp; });
+        shot.points.erase(std::unique(shot.points.begin(), shot.points.end(),
+            [](const MotionSample& a, const MotionSample& b) { return a.timestamp == b.timestamp; }),
+            shot.points.end());
         // The worker uses the dial reading when present, else the keypad label.
         shot.sideSpin = tipX ? *tipX : spinKey ? keypadSideSpin(*spinKey) : 0.0f;
         if (shot.radius <= 0.0f || shot.points.size() < 6 || shot.pockets.size() != 6)

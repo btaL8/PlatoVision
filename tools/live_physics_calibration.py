@@ -113,7 +113,9 @@ def read_shot(path):
         rows = csv.reader(handle)
         if next(rows, None) != [SCHEMA]:
             raise ValueError("unexpected shot schema")
-        values = {"shot": [], "bounds": [], "pocket": [], "contact": [], "point": [], "capture": [], "spin": [], "spin_tip": []}
+        # tail_point rows follow the last contact for offline re-measurement only.
+        values = {"shot": [], "bounds": [], "pocket": [], "contact": [], "point": [], "tail_point": [],
+                  "capture": [], "spin": [], "spin_tip": []}
         for tag, *data in rows:
             matrix = np.array(data, dtype=float)
             if not np.all(np.isfinite(matrix)):

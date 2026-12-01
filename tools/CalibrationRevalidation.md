@@ -77,3 +77,6 @@ By session (mean absolute outgoing-angle change, largest):
   moves (incoming angles change by at most 0.15°).
 - About 80% of stored contacts, including the final contact of every shot, cannot be checked
   this way, because the recorder does not keep the outgoing samples.
+- From this change on, the recorder also writes up to 0.25 s of samples after the last accepted
+  contact as `tail_point` rows. The fitting worker ignores them, and `remeasure_contacts` reads
+  them, so contacts in new sessions can be fully checked.

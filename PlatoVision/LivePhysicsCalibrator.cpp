@@ -94,7 +94,29 @@ namespace
         bool observedRest = false;
         int spinKey = 0;
         std::optional<SpinReading> spinReading;
+        // Samples after the last certified contact. They are saved only so the
+        // contact can be measured again offline and never enter a fit.
+        std::vector<MotionSample> tail;
+        std::optional<double> tailUntil;
     };
+
+    // Longer than the widest outgoing window MotionTracker needs (0.19 s).
+    constexpr double contactTail = 0.25;
+
+    // Keep the samples just after a contact before they are cut from the track.
+    void keepTail(Shot& shot, double contactTime)
+    {
+        std::vector<MotionSample> tail;
+        for (const auto* list : {&shot.samples, &shot.tail})
+            for (const auto& point : *list)
+                if (point.timestamp > contactTime && point.timestamp <= contactTime + contactTail)
+                    tail.push_back(point);
+        std::sort(tail.begin(), tail.end(), [](const MotionSample& a, const MotionSample& b)
+            { return a.timestamp < b.timestamp; });
+        tail.erase(std::unique(tail.begin(), tail.end(), [](const MotionSample& a, const MotionSample& b)
+            { return a.timestamp == b.timestamp; }), tail.end());
+        shot.tail = std::move(tail);
+    }
 
     bool sameLayout(const cv::Rect& a, const cv::Rect& b)
     {
@@ -153,6 +175,8 @@ namespace
         }
         for (const auto& sample : shot.samples)
             out << "point," << sample.timestamp << ',' << sample.position.x << ',' << sample.position.y << '\n';
+        for (const auto& sample : shot.tail)
+            out << "tail_point," << sample.timestamp << ',' << sample.position.x << ',' << sample.position.y << '\n';
         out.close();
         if (!out)
             return false;
@@ -202,6 +226,10 @@ namespace
         }
         if (clean < shot.contacts.size())
         {
+            if (clean > 0)
+                keepTail(shot, startTime);
+            else
+                shot.tail.clear();
             shot.contacts.resize(clean);
             shot.observedRest = false;
             // Keep just the certified prefix if the later path is ambiguous.
@@ -571,6 +599,22 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
     if (s.shot)
     {
         auto& shot = *s.shot;
+        const bool interrupted = !sameLayout(rect, shot.launch.rect) ||
+            (previous && !safeInterval(shot.launch.table, shot.launch.obstacles, previous->position, position));
+        if (shot.tailUntil)
+        {
+            // After the third contact, record a short tail and then finish.
+            const auto& recorded = shot.tail.empty() ? shot.samples : shot.tail;
+            if (!interrupted && (recorded.empty() ||
+                    cv::norm(position - recorded.back().position) > 0.04 * radius))
+                shot.tail.push_back(now);
+            if (interrupted || timestamp >= *shot.tailUntil)
+            {
+                s.finish();
+                s.waitingForRest = true;
+            }
+            return;
+        }
         if (motion.contact && wallIndex(motion.contact->sample.cushionNormal) >= 0 &&
             motion.contact->timestamp > shot.launch.timestamp &&
             (shot.contacts.empty() || motion.contact->timestamp > shot.contacts.back().timestamp))
@@ -578,18 +622,17 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
             shot.contacts.push_back(*motion.contact);
             if (shot.contacts.size() == 3)
             {
-                s.finish();
-                s.waitingForRest = true;
+                shot.tailUntil = motion.contact->timestamp + contactTail;
                 return;
             }
         }
-        if (!sameLayout(rect, shot.launch.rect) || shot.samples.size() >= 720 ||
-            (previous && !safeInterval(shot.launch.table, shot.launch.obstacles, previous->position, position)))
+        if (interrupted || shot.samples.size() >= 720)
         {
             // A ball or pocket interaction terminates the cue-only track.
             if (!shot.contacts.empty())
             {
                 const double end = shot.contacts.back().timestamp;
+                keepTail(shot, end);
                 std::erase_if(shot.samples, [&](const MotionSample& p) { return p.timestamp > end; });
             }
             s.finish();

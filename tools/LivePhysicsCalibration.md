@@ -91,3 +91,7 @@ fit. On simulated 60 fps tracks this biased the measured outgoing angle by 3.8°
 22°) and the outgoing speed by about 15%. The corrected tracker measures 0.35° and under 1%. Shot
 CSVs and profiles produced by earlier builds carry that bias. Move the old `live-calibration-data`
 folder aside and record new sessions before fitting a new profile.
+
+Shot files now also keep up to 0.25 s of cue samples after the last accepted contact as
+`tail_point` rows. The worker ignores them. They let `remeasure_contacts` measure that contact
+again later (see [CalibrationRevalidation.md](CalibrationRevalidation.md)).
