@@ -59,6 +59,12 @@ if(PLATOVISION_BUILD_APP)
     target_link_libraries(PlatoVision PRIVATE platovision_core ${PLATOVISION_FFMPEG_LIBS} Threads::Threads)
 endif()
 
+option(PLATOVISION_BUILD_TOOLS "Build offline analysis tools" ON)
+if(PLATOVISION_BUILD_TOOLS)
+    add_executable(remeasure_contacts tools/tests/remeasure_contacts.cpp)
+    target_link_libraries(remeasure_contacts PRIVATE platovision_core)
+endif()
+
 if(PLATOVISION_BUILD_TESTS)
     enable_testing()
     add_executable(platovision_tests tests/main.cpp tests/PhysicsTests.cpp tests/VisionTests.cpp
