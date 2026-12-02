@@ -119,8 +119,11 @@ namespace ReboundCalibration
             {
                 // New direct shots confirm the existing slope through 29.24°
                 // at the top rail and 25.72° at the bottom rail (video-confirmed center).
+                // A tracked center shot at 27.3° on the bottom rail (2026-12-02)
+                // left at 19.0° where this slope gives 19.3°, as the side rails do
+                // at 28-32°, so the bottom rail keeps it to the same limit.
                 constexpr float fadeDegrees = 2.0f;
-                const float measuredLimit = normal.y > 0.0f ? 29.24f : 25.72f;
+                const float measuredLimit = 29.24f;
                 const float angle = std::atan2(std::abs(dir.x), std::abs(dir.y))
                     * RADIANS_TO_DEGREES;
                 const float weight = 1.0f - std::clamp((angle - measuredLimit) / fadeDegrees, 0.0f, 1.0f);
@@ -244,6 +247,12 @@ namespace ReboundCalibration
                         slopeScale =
                             std::tan(outgoingAngle / RADIANS_TO_DEGREES) / reflectedSlope;
                     }
+                    // Tracked center shots at 51.7, 54.0 and 55.1 degrees, one in
+                    // each of three recordings, kept 0.898, 0.907 and 0.926 of the
+                    // slope, as the left rail does here (0.897); the curve above
+                    // took 0.80 and drew them 2-3 degrees too narrow.
+                    const float steepWeight = calibrationWeight(angle, 47.5f, 57.711874f);
+                    slopeScale += steepWeight * (0.907f - slopeScale);
                 }
 
                 if (slopeScale != 1.0f)
@@ -348,6 +357,18 @@ namespace ReboundCalibration
         float gain = normal.y > 0.0f ? secondTopGain : secondContactGain;
         if (priorContacts >= 2)
             gain = widens ? laterRunningGain : laterRunningGain + checkBlend * (laterCheckGain - laterRunningGain);
+        if (priorContacts >= 1 && widens)
+        {
+            // From the second contact on, running spin turns the ball less the
+            // more it runs along the rail: full effect up to 42 degrees from the
+            // normal, none at 52, and half of it the other way beyond 57.
+            // Fitted on 119 tracked rebounds of four recordings, each held out
+            // in turn: mean error 1.77 -> 1.38 degrees, and at second end-rail
+            // contacts beyond 50 degrees 5.17 -> 1.40 (tools/tests/rebound_cells.py).
+            const float angle = std::atan2(std::abs(outgoing.dot(tangent)), std::abs(outgoing.dot(normal)))
+                * RADIANS_TO_DEGREES;
+            gain *= (std::max)(-0.5f, 1.0f - (std::max)(0.0f, angle - 42.0f) / 10.0f);
+        }
         if (priorContacts == 0)
         {
             gain = slopePerRadius;
@@ -361,6 +382,18 @@ namespace ReboundCalibration
             }
             if (!widens)
                 gain *= 1.0f + checkBlend * (firstCheckScale - 1.0f);
+            else
+            {
+                // Running spin turns a first rebound up to 20 degrees from the
+                // normal 14% more, fading out by 30: tracked rebounds of four
+                // recordings, each held out in turn, mean error 1.33 -> 0.61
+                // degrees (30 rebounds), unchanged beyond 35. Blended in over the
+                // first 5 degrees like the check scale, so running and check
+                // spin still meet at a perpendicular rebound.
+                const float angle = std::atan2(std::abs(outgoing.dot(tangent)), std::abs(outgoing.dot(normal)))
+                    * RADIANS_TO_DEGREES;
+                gain *= 1.0f + 0.14f * checkBlend * std::clamp(1.0f - (angle - 20.0f) / 10.0f, 0.0f, 1.0f);
+            }
         }
         // Ease out of the center deadband so moving the marker across one
         // threshold cannot jump the end of a long rebound by several pixels.
@@ -394,12 +427,12 @@ namespace ReboundCalibration
 
         // Normalize by the reference rail span. Fitted to where the cue ball
         // stopped (or, for shots that reached a ball, where its measured speed
-        // would have carried it) in 81 tracked shots of three recordings,
-        // power 0.52-0.98, each recording held out in turn
+        // would have carried it) in 132 tracked shots of four recordings,
+        // power 0.46-0.98, each recording held out in turn
         // (tools/tests/cue_travel.py --keep=1.0). The budget is spent along
         // the path; rails take no extra share (see cushionTravelRetention).
-        constexpr float travelAtZero = -0.24526f;
-        constexpr float travelPerPower = 2.50424f;
+        constexpr float travelAtZero = -0.24253f;
+        constexpr float travelPerPower = 2.54538f;
         constexpr float minMeasuredPower = 0.40f;
         if (*shotPower < minMeasuredPower)
         {

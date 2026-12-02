@@ -191,7 +191,8 @@ TEST(check_side_spin_keeps_a_third_of_the_running_effect)
     const float check = slope(ReboundCalibration::applySideSpin(outgoing, normal, 0.6f, 0)) - before;
     CHECK(std::abs(slope(ReboundCalibration::applySideSpin(outgoing, normal, -0.6f, 0))) > std::abs(before));
     CHECK(std::abs(slope(ReboundCalibration::applySideSpin(outgoing, normal, 0.6f, 0))) < std::abs(before));
-    CHECK_NEAR(std::abs(check) / std::abs(running), 0.3353, 1e-3);
+    // Running spin turns a first rebound at 20 degrees 14% more.
+    CHECK_NEAR(std::abs(check) / std::abs(running), 0.3353 / 1.14, 1e-3);
 
     // A perpendicular rebound has no motion along the rail to oppose the spin.
     const auto straight = ReboundCalibration::applySideSpin(normal, normal, 0.6f, 0);
