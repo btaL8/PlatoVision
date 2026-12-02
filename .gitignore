@@ -375,3 +375,4 @@ CMakeUserPresets.json
 # Live calibration data
 /live-calibration-data/
 /.venv/
+/trajectories/

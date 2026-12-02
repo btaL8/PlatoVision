@@ -17,6 +17,7 @@ find_package(OpenCV REQUIRED COMPONENTS core imgproc highgui)
 set(PLATOVISION_SOURCES
     PlatoVision/AimDetector.cpp
     PlatoVision/BallDetector.cpp
+    PlatoVision/BallPhysics.cpp
     PlatoVision/LivePhysicsCalibrator.cpp
     PlatoVision/MotionTracker.cpp
     PlatoVision/PhysicsEngine.cpp
@@ -67,6 +68,12 @@ if(PLATOVISION_BUILD_TOOLS)
     add_executable(rebound_error_map tools/tests/rebound_error_map.cpp)
     target_link_libraries(rebound_error_map PRIVATE platovision_core)
     find_package(OpenCV REQUIRED COMPONENTS videoio)
+    # Fits the ball physics to recorded paths with Ceres, when it is installed.
+    find_package(Ceres CONFIG QUIET)
+    if(Ceres_FOUND)
+        add_executable(fit_ball_physics tools/tests/fit_ball_physics.cpp)
+        target_link_libraries(fit_ball_physics PRIVATE platovision_core Ceres::ceres ${OpenCV_LIBS})
+    endif()
     add_executable(pipeline_benchmark tools/tests/pipeline_benchmark.cpp)
     target_link_libraries(pipeline_benchmark PRIVATE platovision_core ${OpenCV_LIBS})
     if(PLATOVISION_BUILD_APP)
@@ -87,6 +94,10 @@ if(PLATOVISION_BUILD_TOOLS)
         target_include_directories(shot_outcome_check PRIVATE ${PLATOVISION_FFMPEG_INCLUDE})
         target_link_directories(shot_outcome_check PRIVATE ${PLATOVISION_FFMPEG_DIRS})
         target_link_libraries(shot_outcome_check PRIVATE platovision_core ${PLATOVISION_FFMPEG_LIBS})
+        add_executable(track_export tools/tests/track_export.cpp PlatoVision/VideoReplay.cpp)
+        target_include_directories(track_export PRIVATE ${PLATOVISION_FFMPEG_INCLUDE})
+        target_link_directories(track_export PRIVATE ${PLATOVISION_FFMPEG_DIRS})
+        target_link_libraries(track_export PRIVATE platovision_core ${PLATOVISION_FFMPEG_LIBS})
         add_executable(dial_readings tools/tests/dial_readings.cpp)
         target_include_directories(dial_readings PRIVATE ${PLATOVISION_FFMPEG_INCLUDE})
         target_link_directories(dial_readings PRIVATE ${PLATOVISION_FFMPEG_DIRS})
@@ -102,7 +113,7 @@ if(PLATOVISION_BUILD_TESTS)
     enable_testing()
     add_executable(platovision_tests tests/main.cpp tests/PhysicsTests.cpp tests/VisionTests.cpp
         tests/SpinIndicatorTests.cpp tests/LiveRecorderTests.cpp
-        tests/ShotCoverageTests.cpp)
+        tests/ShotCoverageTests.cpp tests/BallPhysicsTests.cpp)
     target_link_libraries(platovision_tests PRIVATE platovision_core)
     add_test(NAME platovision_tests COMMAND platovision_tests)
 
