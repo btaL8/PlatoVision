@@ -22,6 +22,7 @@
 #include "TrajectoryValidator.h"
 #include "TrajectoryErrorAnalyzer.h"
 #include "LivePhysicsCalibrator.h"
+#include "StreamRecorder.h"
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
@@ -116,7 +117,8 @@ static int readTimedScrcpyPacket(AVIOContext* input, AVPacket* packet,
 }
 
 // Independent capture, analysis and UI.
-static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutput = nullptr)
+static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutput = nullptr,
+    const char* recordingPath = nullptr)
 {
     using Clock = std::chrono::steady_clock;
     constexpr const char* liveWindow = "PlatoVision Live H264";
@@ -270,6 +272,11 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                 return 1;
             }
 
+            // Owned by this thread. Its destructor finishes the file.
+            std::unique_ptr<StreamRecorder> recorder;
+            if (recordingPath)
+                recorder = std::make_unique<StreamRecorder>(recordingPath);
+
             cv::Size lastSize;
             cv::Mat lastPublished;
             std::optional<std::int64_t> mediaEpoch;
@@ -314,6 +321,8 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                         const int height = frame->height;
                         if (width <= 0 || height <= 0)
                             return AVERROR_INVALIDDATA;
+                        if (recorder)
+                            recorder->setFrameSize(width, height);
 
                         sws.reset(sws_getCachedContext(
                             sws.release(), width, height,
@@ -426,6 +435,8 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                     continue;
                 }
 
+                if (recorder)
+                    recorder->add(packet.get());
                 ret = avcodec_send_packet(ctx.get(), packet.get());
                 if (ret == AVERROR(EAGAIN))
                 {
@@ -797,6 +808,7 @@ static void printUsage()
         "  PlatoVision                         live preview of a raw H.264 stream on tcp://127.0.0.1:27184\n"
         "  PlatoVision --scrcpy-timed          live preview using scrcpy capture timestamps\n"
         "  PlatoVision --scrcpy-timed --live-calibrate <directory>\n"
+        "  Add --record <file.mp4> to a live mode to save the received video without re-encoding.\n"
         "  PlatoVision --validate-trajectories predicted.csv observed.csv"
         " [max_endpoint_error_px max_direction_error_deg]\n"
         "  PlatoVision --analyze-cue-replays replay.csv [--live-profile path]\n";
@@ -832,12 +844,24 @@ int main(int argc, char* argv[])
         return 2;
     }
 
-    if (argc == 1)
-        return runThreadedLivePreview(false);
-    if (argc == 2 && command == "--scrcpy-timed")
-        return runThreadedLivePreview(true);
-    if (argc == 4 && command == "--scrcpy-timed" && std::string_view(argv[2]) == "--live-calibrate")
-        return runThreadedLivePreview(true, argv[3]);
+    bool timed = false, valid = true;
+    const char* calibrationOutput = nullptr;
+    const char* recordingPath = nullptr;
+    for (int i = 1; i < argc; ++i)
+    {
+        const std::string_view option = argv[i];
+        if (option == "--scrcpy-timed")
+            timed = true;
+        else if (option == "--live-calibrate" && i + 1 < argc)
+            calibrationOutput = argv[++i];
+        else if (option == "--record" && i + 1 < argc)
+            recordingPath = argv[++i];
+        else
+            valid = false;
+    }
+    // Calibration needs the capture timestamps.
+    if (valid && (timed || !calibrationOutput))
+        return runThreadedLivePreview(timed, calibrationOutput, recordingPath);
 
     printUsage();
     return command == "--help" || command == "-h" ? 0 : 2;

@@ -65,6 +65,12 @@ PlatoVision --validate-trajectories predicted.csv observed.csv [max_endpoint_px 
 PlatoVision --analyze-cue-replays replay.csv [--live-profile path]
 ```
 
+Add `--record <file.mp4>` to a live mode to save the phone video as received, without
+re-encoding and with the capture timestamps. `tools\Record-Game.ps1` records a game to
+`recordings\`, and `tools\Start-LivePhysicsCalibration.ps1 -Record` records a training session.
+`replay_video <file.mp4> <output directory>` runs a recording through the analysis and the
+calibration recorder again, frame by frame.
+
 See [tools/LivePhysicsCalibration.md](tools/LivePhysicsCalibration.md) for starting scrcpy and the
 training workflow.
 
@@ -89,6 +95,8 @@ Built with the CMake build (`-DPLATOVISION_BUILD_TOOLS=OFF` skips them):
 pipeline_benchmark <video> [max_frames] [--no-media-time] [--serial-aim]
 remeasure_contacts <live-calibration-data/sessions> [contacts.csv]
 rebound_error_map <live-calibration-data/sessions> > contacts.csv
+replay_video <recording.mp4> <output directory> [--show]
+recorder_check <input.mp4> <output.mp4>
 ```
 
 `pipeline_benchmark` times each stage of `TrajectoryPipeline` on a recorded video and prints a

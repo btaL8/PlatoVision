@@ -1,6 +1,8 @@
 param(
     [string]$Python = "python.exe",
-    [string]$Engine = "x64\Release\PlatoVision.exe"
+    [string]$Engine = "x64\Release\PlatoVision.exe",
+    # Also save the phone video to recordings\<date>_<time>.mp4.
+    [switch]$Record
 )
 
 $ErrorActionPreference = "Stop"
@@ -26,7 +28,12 @@ try {
         if (-not $worker.HasExited) {
             $worker.PriorityClass = "BelowNormal"
         }
-        & $enginePath --scrcpy-timed --live-calibrate "live-calibration-data"
+        $engineArguments = @("--scrcpy-timed", "--live-calibrate", "live-calibration-data")
+        if ($Record) {
+            $recording = Join-Path "recordings" ("{0:yyyy-MM-dd_HH-mm-ss}.mp4" -f (Get-Date))
+            $engineArguments += @("--record", $recording)
+        }
+        & $enginePath @engineArguments
         $engineResult = $LASTEXITCODE
     }
     finally {
