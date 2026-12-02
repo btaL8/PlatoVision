@@ -49,7 +49,8 @@ struct LiveAnalysisStats
     std::optional<float> shotPower;
     float previewSideSpin = 0.0f;
     TimedCueMotion motion;
-    // The drawn prediction, for offline checks.
+    // The detected aim and the drawn prediction, for offline checks.
+    DetectedAim aim;
     PhysicsResult prediction;
 };
 

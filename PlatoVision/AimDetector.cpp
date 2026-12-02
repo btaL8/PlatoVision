@@ -464,6 +464,154 @@ namespace
     }
 }
 
+namespace
+{
+    // Green excess over red and blue: high on felt, low on the stick, the
+    // rails and the balls. Bilinear, so stick edges are found to a fraction
+    // of a pixel.
+    float feltness(const cv::Mat& bgr, cv::Point2f p)
+    {
+        const int x0 = cvFloor(p.x), y0 = cvFloor(p.y);
+        if (x0 < 0 || y0 < 0 || x0 + 1 >= bgr.cols || y0 + 1 >= bgr.rows)
+            return -255.0f;
+        const float fx = p.x - x0, fy = p.y - y0;
+        auto at = [&](int x, int y)
+        {
+            const auto& c = bgr.ptr<cv::Vec3b>(y)[x];
+            return static_cast<float>(c[1]) - static_cast<float>((std::max)(c[0], c[2]));
+        };
+        return (at(x0, y0) * (1 - fx) + at(x0 + 1, y0) * fx) * (1 - fy) +
+            (at(x0, y0 + 1) * (1 - fx) + at(x0 + 1, y0 + 1) * fx) * fy;
+    }
+}
+
+CueStickAxis AimDetector::measureCueStick(const cv::Mat& bgr, cv::Point2f center, float radius,
+    cv::Point2f direction)
+{
+    CueStickAxis result;
+    const float length = static_cast<float>(cv::norm(direction));
+    if (bgr.empty() || bgr.type() != CV_8UC3 || radius <= 0.0f || !(length > 0.0f))
+        return result;
+    direction *= 1.0f / length;
+    const cv::Point2f back = -direction;
+    const cv::Point2f across(-back.y, back.x);
+
+    // Felt above this, stick below it. Edges are placed where the profile
+    // crosses the midpoint.
+    constexpr float feltLevel = 25.0f, stickLevel = 8.0f, edgeLevel = 16.5f;
+    const float step = 0.5f;
+    const float reach = 2.2f * radius;
+    std::vector<cv::Point2f> midpoints;
+    float offset = 0.0f;            // tracked axis offset across the search line
+    float misses = 0.0f;
+    std::vector<float> profile;
+    for (float d = 1.6f * radius; d <= 90.0f * radius; d += 0.5f * radius)
+    {
+        const cv::Point2f base = center + back * d;
+        const int count = static_cast<int>(2.0f * reach / step) + 1;
+        profile.resize(count);
+        for (int i = 0; i < count; ++i)
+            profile[i] = feltness(bgr, base + across * (-reach + i * step));
+
+        // The stick run nearest the tracked offset, with felt on both sides.
+        const int middle = cvRound((offset + reach) / step);
+        int bestLeft = -1, bestRight = -1;
+        float bestDistance = 1e9f;
+        for (int i = 0; i < count; )
+        {
+            if (profile[i] >= stickLevel)
+            {
+                ++i;
+                continue;
+            }
+            int j = i;
+            while (j + 1 < count && profile[j + 1] < feltLevel)
+                ++j;
+            int left = i;
+            while (left > 0 && profile[left - 1] < feltLevel)
+                --left;
+            const bool bounded = left > 0 && j + 1 < count &&
+                profile[left - 1] >= feltLevel && profile[j + 1] >= feltLevel;
+            const float distance = std::abs(0.5f * (left + j) - middle) * step;
+            if (bounded && distance < bestDistance)
+            {
+                bestDistance = distance;
+                bestLeft = left;
+                bestRight = j;
+            }
+            i = j + 1;
+        }
+
+        bool found = false;
+        if (bestLeft > 0 && bestDistance <= 0.8f * radius)
+        {
+            // Sub-pixel edges from the midpoint crossings.
+            auto crossing = [&](int felt, int stick)
+            {
+                const float a = profile[felt], b = profile[stick];
+                const float t = a != b ? (a - edgeLevel) / (a - b) : 0.5f;
+                return (felt + std::clamp(t, 0.0f, 1.0f) * (stick - felt)) * step - reach;
+            };
+            const float leftEdge = crossing(bestLeft - 1, bestLeft);
+            const float rightEdge = crossing(bestRight + 1, bestRight);
+            const float width = rightEdge - leftEdge;
+            if (width >= 0.45f * radius && width <= 1.6f * radius)
+            {
+                offset = 0.5f * (leftEdge + rightEdge);
+                midpoints.push_back(base + across * offset);
+                found = true;
+            }
+        }
+        if (found)
+            misses = 0.0f;
+        else if (!midpoints.empty() && (misses += 0.5f) > 8.0f)
+            break;
+    }
+    if (midpoints.size() < 10)
+        return result;
+
+    // Fit, drop points off the axis (a ball or a highlight), fit again.
+    cv::Vec4f fit;
+    cv::fitLine(midpoints, fit, cv::DIST_L2, 0, 0.01, 0.01);
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        const cv::Point2f axis(fit[0], fit[1]), point(fit[2], fit[3]);
+        std::vector<cv::Point2f> kept;
+        for (const auto& p : midpoints)
+            if (std::abs((p - point).cross(axis)) <= 0.15f * radius)
+                kept.push_back(p);
+        if (kept.size() < 10)
+            return result;
+        cv::fitLine(kept, fit, cv::DIST_L2, 0, 0.01, 0.01);
+        if (pass == 1)
+            midpoints = std::move(kept);
+    }
+
+    cv::Point2f axis(fit[0], fit[1]);
+    const cv::Point2f point(fit[2], fit[3]);
+    if (axis.dot(direction) < 0.0f)
+        axis = -axis;
+    float lo = 1e9f, hi = -1e9f;
+    double squares = 0.0;
+    for (const auto& p : midpoints)
+    {
+        const float along = (p - point).dot(axis);
+        lo = (std::min)(lo, along);
+        hi = (std::max)(hi, along);
+        const float off = static_cast<float>((p - point).cross(axis));
+        squares += off * off;
+    }
+    result.direction = axis;
+    result.point = point;
+    result.span = hi - lo;
+    result.samples = static_cast<int>(midpoints.size());
+    result.residual = static_cast<float>(std::sqrt(squares / midpoints.size()));
+    result.centerOffset = static_cast<float>(std::abs((center - point).cross(axis)));
+    result.valid = result.span >= 12.0f * radius && result.residual <= 0.12f * radius &&
+        result.centerOffset <= 0.6f * radius && axis.dot(direction) >= std::cos(3.0 * CV_PI / 180.0);
+    return result;
+}
+
 DetectedAim AimDetector::detect(
     const cv::Mat& frame,
     const cv::Rect& tableRect,
@@ -496,11 +644,37 @@ DetectedAim AimDetector::detect(
 
     const cv::Point2f roiOffset(static_cast<float>(roi.x), static_cast<float>(roi.y));
     const cv::Point2f localCenter = cueBallCenter - roiOffset;
+    // A short guide gives a noisy direction (0.8 degrees at the 90th percentile
+    // under eight radii on recorded games); the stick behind the ball lies on
+    // the same line within 0.03 degrees and is read to about 0.02. Weight the
+    // two by the square of their measured lengths, so the stick decides on
+    // short guides and a long guide keeps its say.
+    auto withCueStick = [&](DetectedAim aim)
+    {
+        if (!aim.valid || frame.type() != CV_8UC3)
+            return aim;
+        const auto stick = measureCueStick(frame, aim.start, ballRadius, aim.direction);
+        if (!stick.valid)
+            return aim;
+        const float guideLength = static_cast<float>(cv::norm(aim.end - aim.start));
+        const float guideWeight = guideLength * guideLength;
+        const float stickWeight = 4.0f * stick.span * stick.span;
+        auto combined = aim.direction * guideWeight + stick.direction * stickWeight;
+        const float norm = static_cast<float>(cv::norm(combined));
+        if (!(norm > 0.0f))
+            return aim;
+        combined *= 1.0f / norm;
+        aim.direction = combined;
+        aim.end = aim.start + combined * guideLength;
+        aim.angle = static_cast<float>(std::atan2(combined.y, combined.x) * 180.0 / CV_PI);
+        return aim;
+    };
+
     auto result = detectGuide(bgr, mask, localCenter, ballRadius, false);
     if (result.valid)
     {
         translateAim(result, roiOffset);
-        return result;
+        return withCueStick(result);
     }
 
     // A rail highlight can mimic a faint guide when the ball is near the table edge.
@@ -525,7 +699,7 @@ DetectedAim AimDetector::detect(
     if (result.valid)
     {
         translateAim(result, roiOffset + windowOffset);
-        return result;
+        return withCueStick(result);
     }
     const float edgeDistance = (std::min)({localCenter.x, localCenter.y,
         bgr.cols - localCenter.x, bgr.rows - localCenter.y});

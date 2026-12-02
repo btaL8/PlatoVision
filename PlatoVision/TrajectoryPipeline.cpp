@@ -626,6 +626,7 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
         aim = aimDetector_.detect(frame, stats.tableRect, detectedCenter, refinedCue.radius);
     stats.aimValid = aim.valid;
     stats.aimConfidence = aim.confidence;
+    stats.aim = aim;
     clock.mark(PipelineStage::Aim);
     if (!aim.valid)
     {
