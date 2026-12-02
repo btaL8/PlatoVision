@@ -39,6 +39,7 @@ struct LiveAnalysisStats
     bool aimValid = false;
     float aimConfidence = 0.0f;
     std::optional<cv::Point2f> measuredCue;
+    float cueRadius = 0.0f;
     bool localCueTrack = false;
     bool geometryValid = false;
     bool predictionValid = false;

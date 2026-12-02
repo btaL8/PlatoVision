@@ -21,8 +21,11 @@
 #include "TrajectoryPipeline.h"
 #include "VideoReplay.h"
 
+#include <opencv2/imgcodecs.hpp>
+
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <iostream>
 #include <optional>
@@ -74,8 +77,12 @@ namespace
 
     void finishObject(const char* recording, const Tracked& shot)
     {
-        if (shot.offsets.size() < 3)
+        if (shot.offsets.size() < 2)
+        {
+            std::fprintf(stderr, "%.2f s: object ball not followed (%zu samples)\n",
+                shot.launched, shot.offsets.size());
             return;
+        }
         cv::Point2f sum{};
         float travel = 0.0f;
         for (const auto& offset : shot.offsets)
@@ -96,11 +103,17 @@ namespace
 
     void finishRest(const char* recording, const Tracked& shot)
     {
-        if (shot.lost || shot.track.size() < 5 || !shot.aim.power || shot.aim.cuePath.empty())
+        const char* skipped = shot.lost ? "lost or near another ball"
+            : shot.track.size() < 5 ? "too few positions"
+            : !shot.aim.power ? "no charge reading"
+            : shot.aim.cuePath.empty() || shot.aim.cuePath.back().endType != CollisionType::Rest
+                ? "prediction does not end at rest" : nullptr;
+        if (skipped)
+        {
+            std::fprintf(stderr, "%.2f s: cue ball stop skipped (%s)\n", shot.launched, skipped);
             return;
+        }
         const auto& path = shot.aim.cuePath;
-        if (path.back().endType != CollisionType::Rest)
-            return;
         double predicted = 0.0, observed = cv::norm(shot.track.front() - shot.aim.cue);
         for (const auto& leg : path)
             predicted += cv::norm(leg.end - leg.start);
@@ -130,6 +143,12 @@ int main(int argc, char** argv)
         return 2;
     }
 
+    std::setvbuf(stdout, nullptr, _IOLBF, 1 << 12);
+    // Optional: PLATO_DEBUG_DIR saves the first frames of each followed object
+    // ball; PLATO_UNTIL stops each recording after that many seconds.
+    const char* debugDir = std::getenv("PLATO_DEBUG_DIR");
+    const char* untilText = std::getenv("PLATO_UNTIL");
+    const double until = untilText ? std::atof(untilText) : 1e12;
     std::printf("kind,recording,time_s,power,values...\n");
     for (int file = 1; file < argc; ++file)
     {
@@ -137,13 +156,13 @@ int main(int argc, char** argv)
         BallDetector detector;
         std::optional<Aimed> aimed;
         std::optional<Tracked> tracked;
-        cv::Rect radiusTable;
-        float cueRadius = 0.0f;
         const char* recording = argv[file];
 
         decodeRecording(recording, [&](cv::Mat& frame, std::chrono::microseconds media)
         {
             const double now = media.count() / 1e6;
+            if (now > until)
+                return false;
             const cv::Mat raw = tracked ? frame.clone() : cv::Mat();
             const auto stats = pipeline.process(frame, TrajectoryPipeline::Clock::now(), media);
 
@@ -151,7 +170,12 @@ int main(int argc, char** argv)
             {
                 auto& shot = *tracked;
                 const auto& aim = shot.aim;
-                bool done = aim.table != stats.tableRect;
+                // The detected table can shift by a pixel between frames.
+                const auto shift = stats.tableRect.tl() - aim.table.tl();
+                bool done = stats.tableRect.empty() ||
+                    std::abs(shift.x) + std::abs(shift.y) > aim.radius ||
+                    std::abs(stats.tableRect.width - aim.table.width) > aim.radius ||
+                    std::abs(stats.tableRect.height - aim.table.height) > aim.radius;
                 if (!done && aim.ballFirst)
                 {
                     std::optional<cv::Point2f> best;
@@ -167,7 +191,18 @@ int main(int argc, char** argv)
                     }
                     if (best)
                         shot.offsets.push_back(*best);
-                    done = shot.offsets.size() >= 6 || now - shot.launched > 1.5;
+                    if (debugDir && now - shot.launched < 0.4)
+                    {
+                        cv::Mat view = raw.clone();
+                        for (const auto& ball : detector.detect(raw, aim.table))
+                            cv::circle(view, ball.center, cvRound(ball.radius), {255, 0, 255}, 2);
+                        cv::line(view, aim.object, aim.object + aim.predicted * aim.freeTravel, {0, 255, 255}, 2);
+                        cv::circle(view, aim.object, cvRound(aim.radius), {0, 0, 255}, 2);
+                        char name[128];
+                        std::snprintf(name, sizeof(name), "/object_%.2f_%+.3f.png", shot.launched, now - shot.launched);
+                        cv::imwrite(std::string(debugDir) + name, view);
+                    }
+                    done = shot.offsets.size() >= 8 || now - shot.launched > 1.5;
                     if (done)
                         finishObject(recording, shot);
                 }
@@ -183,8 +218,10 @@ int main(int argc, char** argv)
                             if (gap > 0.6 * aim.radius && gap < 2.4 * aim.radius)
                                 shot.lost = true;
                         }
+                        // The refined center wobbles by a few tenths of a radius
+                        // even on a resting ball.
                         const bool still = !shot.track.empty() &&
-                            cv::norm(position - shot.track.back()) < 0.08 * aim.radius;
+                            cv::norm(position - shot.track.back()) < 0.25 * aim.radius;
                         if (!still)
                             shot.stillSince = -1.0;
                         else if (shot.stillSince < 0.0)
@@ -221,23 +258,14 @@ int main(int argc, char** argv)
                     aim.ghost = prediction.ghostBall;
                     aim.predicted = unit(leg.end - leg.start);
                     aim.radius = 0.5f * static_cast<float>(cv::norm(leg.start - prediction.ghostBall));
-                    aim.freeTravel = (std::min)(8.0f * aim.radius,
-                        static_cast<float>(cv::norm(leg.end - leg.start)) - aim.radius);
+                    // Fast balls cross a short window in a frame or two, so
+                    // follow the whole straight first leg.
+                    aim.freeTravel = static_cast<float>(cv::norm(leg.end - leg.start)) - 1.5f * aim.radius;
                 }
                 else if (!aim.ballFirst)
                 {
                     aim.cuePath = prediction.cuePath;
-                    // The ball size only changes with the table layout.
-                    if (radiusTable != stats.tableRect)
-                    {
-                        cueRadius = 0.0f;
-                        for (const auto& ball : detector.detect(frame, stats.tableRect))
-                            if (cv::norm(ball.center - aim.cue) < ball.radius)
-                                cueRadius = ball.radius;
-                        if (cueRadius > 0.0f)
-                            radiusTable = stats.tableRect;
-                    }
-                    aim.radius = cueRadius;
+                    aim.radius = stats.cueRadius;
                 }
                 if (aim.radius > 0.0f)
                     aimed = aim;
@@ -248,6 +276,8 @@ int main(int argc, char** argv)
                 cv::norm(*stats.measuredCue - aimed->cue) > 0.5 * aimed->radius)
             {
                 tracked = Tracked{*aimed, now, {}, {}, now, -1.0, false};
+                if (debugDir)
+                    std::fprintf(stderr, "launch at %.2f s, %s first\n", now, aimed->ballFirst ? "ball" : "cushion");
                 aimed.reset();
             }
             return true;

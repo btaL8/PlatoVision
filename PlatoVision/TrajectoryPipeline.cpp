@@ -526,6 +526,7 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
                 lastTrackTime_ = *mediaTime;
                 stats.motion = motion;
                 stats.measuredCue = center;
+                stats.cueRadius = cue->radius;
                 stats.cueFound = stats.localCueTrack = stats.geometryValid = true;
                 if (calibration_)
                     calibration_->observe(seconds, stats.tableRect, table, *cue, center, {},
@@ -595,6 +596,7 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
         motionTable_ = stats.tableRect;
         const double seconds = std::chrono::duration<double>(*mediaTime).count();
         stats.measuredCue = motionCenter;
+        stats.cueRadius = refinedCue.radius;
         stats.motion = motionTracker_.observeCue(motionCenter, seconds, table);
         if (stats.motion.moving)
         {
