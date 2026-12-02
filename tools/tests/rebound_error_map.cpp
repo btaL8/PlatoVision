@@ -49,7 +49,9 @@ int main(int argc, char** argv)
         << "session,shot,contact,wall,previous_wall,first_wall,power,speed_heights_per_s,"
            "spin_source,side_spin,tip_y,in_deg,out_deg,tangent_ratio,"
            "predicted_plain_deg,predicted_spin_deg,error_plain_deg,error_spin_deg,"
-           "signed_error_spin_deg,dial_age_s\n";
+           "signed_error_spin_deg,dial_age_s,"
+           // Vectors for refitting the side-spin response offline.
+           "normal_x,normal_y,plain_x,plain_y,observed_x,observed_y\n";
     int shots = 0, contacts = 0;
     for (const auto& file : shotfile::list(argv[1]))
     {
@@ -91,7 +93,10 @@ int main(int argc, char** argv)
                 << predictedPlain << ',' << predictedSpin << ','
                 << (predictedPlain - out) << ',' << (predictedSpin - out) << ','
                 << TrajectoryValidator::signedDirectionError(contact.outgoing, spun) << ','
-                << (shot->dialAge ? *shot->dialAge : std::nan("")) << '\n';
+                << (shot->dialAge ? *shot->dialAge : std::nan("")) << ','
+                << normal.x << ',' << normal.y << ',' << plain.x << ',' << plain.y << ','
+                << contact.outgoing.x / cv::norm(contact.outgoing) << ','
+                << contact.outgoing.y / cv::norm(contact.outgoing) << '\n';
         }
     }
     std::cerr << "shots " << shots << ", contacts " << contacts << '\n';

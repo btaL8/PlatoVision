@@ -103,6 +103,7 @@ recorder_check <input.mp4> <output.mp4>
 digest of every drawn frame, so two builds or settings can be checked for identical output.
 `remeasure_contacts` replays recorded shots through the current `MotionTracker` (see
 [tools/CalibrationRevalidation.md](tools/CalibrationRevalidation.md)). `rebound_error_map` and
-`tools/tests/rebound_error_report.py` measure the rebound response on every recorded contact (see
+`tools/tests/rebound_error_report.py` measure the rebound response on every recorded contact, and
+`tools/tests/fit_side_spin.py` refits the side-spin response with session cross-validation (see
 [tools/PhysicsAccuracy.md](tools/PhysicsAccuracy.md)). The `reference_shot_predictions` test fails
 if any of the recorded reference shots is predicted differently.

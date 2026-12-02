@@ -177,6 +177,31 @@ TEST(shot_power_limits_rolling_distance_with_cushion_loss)
     CHECK_NEAR(length(result.cuePath[1]), expected, 0.5);
 }
 
+TEST(check_side_spin_keeps_a_third_of_the_running_effect)
+{
+    // Leaving the left rail at about 20 degrees. Left spin widens this
+    // rebound (running), right spin narrows it (check).
+    const cv::Point2f normal(1, 0), tangent(0, -1);
+    const cv::Point2f outgoing = cv::Point2f(0.94f, 0.34f) * (1.0f / std::hypot(0.94f, 0.34f));
+    const auto slope = [&](cv::Point2f v) { return v.dot(tangent) / v.dot(normal); };
+    const float before = slope(outgoing);
+    const float running = slope(ReboundCalibration::applySideSpin(outgoing, normal, -0.6f, 0)) - before;
+    const float check = slope(ReboundCalibration::applySideSpin(outgoing, normal, 0.6f, 0)) - before;
+    CHECK(std::abs(slope(ReboundCalibration::applySideSpin(outgoing, normal, -0.6f, 0))) > std::abs(before));
+    CHECK(std::abs(slope(ReboundCalibration::applySideSpin(outgoing, normal, 0.6f, 0))) < std::abs(before));
+    CHECK_NEAR(std::abs(check) / std::abs(running), 0.3353, 1e-3);
+
+    // A perpendicular rebound has no motion along the rail to oppose the spin.
+    const auto straight = ReboundCalibration::applySideSpin(normal, normal, 0.6f, 0);
+    const auto mirrored = ReboundCalibration::applySideSpin(normal, normal, -0.6f, 0);
+    CHECK_NEAR(slope(straight), -slope(mirrored), 1e-5);
+
+    // Later contacts use their own gains, whichever way the spin turns.
+    const float second = slope(ReboundCalibration::applySideSpin(outgoing, normal, -0.6f, 1)) - before;
+    const float third = slope(ReboundCalibration::applySideSpin(outgoing, normal, -0.6f, 2)) - before;
+    CHECK_NEAR(third / second, 0.2393 / 0.3894, 1e-3);
+}
+
 TEST(invalid_power_is_ignored)
 {
     const cv::Rect2f bounds(0, 0, 600, 1200);

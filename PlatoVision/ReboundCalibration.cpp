@@ -322,18 +322,38 @@ namespace ReboundCalibration
         // Change tangent/normal slope. The two video-matched left-cushion
         // launches at x = -0.56 give gains 0.38 and 0.46 per dial radius.
         constexpr float slopePerRadius = 0.42f;
-        // One retention factor fitted to the two observed three-rail paths.
-        constexpr float retention = 0.83f;
-        float gain = slopePerRadius * std::pow(retention, static_cast<float>(priorContacts));
-        if (priorContacts == 0 && normal.y == 0.0f)
-        {
-            // First side-cushion contacts in session 1796113462902239.
-            // Taper outside the observed outgoing-angle range.
-            const float angle = std::atan2(std::abs(outgoing.y), std::abs(outgoing.x)) * RADIANS_TO_DEGREES;
-            const float coverage = calibrationWeight(angle, 0.0f, 51.75f);
-            gain += coverage * (0.466f - slopePerRadius);
-        }
+        // Later contacts, fitted to 50 dial-read second and third contacts in
+        // six sessions (tools/tests/fit_side_spin.py). They replace one
+        // retention factor of 0.83, which overstated the third contact.
+        constexpr float secondContactGain = 0.3894f;
+        constexpr float laterContactGain = 0.2393f;
+        // Spin that narrows the rebound opposes the ball's motion along the
+        // rail and keeps about a third of its effect at the first contact.
+        // Fitted to 91 dial-read contacts and checked on each held-out session.
+        constexpr float firstCheckScale = 0.3353f;
         const cv::Point2f tangent(normal.y, -normal.x);
+        const bool widens = outgoing.dot(tangent) * sideSpin * outgoing.dot(normal) > 0.0f;
+        // Near a perpendicular rebound nothing moves along the rail to oppose
+        // the spin, so the check scale is blended in over the first 5 degrees.
+        const float tangentSlope = std::abs(outgoing.dot(tangent)) /
+            (std::max)(std::abs(outgoing.dot(normal)), EPS);
+        const float checkBlend = std::clamp(tangentSlope / 0.0874887f, 0.0f, 1.0f); // tan(5 degrees)
+
+        float gain = priorContacts == 1 ? secondContactGain : laterContactGain;
+        if (priorContacts == 0)
+        {
+            gain = slopePerRadius;
+            if (normal.y == 0.0f)
+            {
+                // First side-cushion contacts in session 1796113462902239.
+                // Taper outside the observed outgoing-angle range.
+                const float angle = std::atan2(std::abs(outgoing.y), std::abs(outgoing.x)) * RADIANS_TO_DEGREES;
+                const float coverage = calibrationWeight(angle, 0.0f, 51.75f);
+                gain += coverage * (0.466f - slopePerRadius);
+            }
+            if (!widens)
+                gain *= 1.0f + checkBlend * (firstCheckScale - 1.0f);
+        }
         // Ease out of the center deadband so moving the marker across one
         // threshold cannot jump the end of a long rebound by several pixels.
         const float weight = std::clamp((std::abs(sideSpin) - centerNoise) / (0.08f - centerNoise), 0.0f, 1.0f);
