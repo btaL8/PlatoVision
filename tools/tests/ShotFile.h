@@ -46,6 +46,7 @@ namespace shotfile
         // Without a dial reading: seconds from the last confirmed reading to the
         // launch (negative when the dial was not read). Older files omit it.
         std::optional<double> dialAge;
+        std::optional<cv::Point2f> staleTip;
         std::vector<DetectedPocket> pockets;
         std::vector<StoredContact> contacts;
         std::vector<MotionSample> points; // point and tail_point rows, in time order.
@@ -135,7 +136,11 @@ namespace shotfile
             else if (kind == "spin_tip" && v.size() >= 2)
                 shot.tip = cv::Point2f(float(v[0]), float(v[1]));
             else if (kind == "spin_age" && !v.empty())
+            {
                 shot.dialAge = v[0];
+                if (v.size() >= 3)
+                    shot.staleTip = cv::Point2f(float(v[1]), float(v[2]));
+            }
         }
         std::sort(shot.points.begin(), shot.points.end(), [](const MotionSample& a, const MotionSample& b)
             { return a.timestamp < b.timestamp; });

@@ -55,7 +55,11 @@ int main(int argc, char** argv)
 
         const std::string path = std::string(argv[2]) + "_" + argv[i] + ".png";
         cv::imwrite(path, drawn);
-        std::cout << path << " prediction " << (last.predictionValid ? "drawn" : "none") << '\n';
+        const auto ends = [](const std::vector<TrajectorySegment>& legs)
+        { return legs.empty() ? "-" : legs.back().endType == CollisionType::Pocket ? "pocket" : "other"; };
+        std::cout << path << " prediction " << (last.predictionValid ? "drawn" : "none")
+                  << " target " << ends(last.prediction.objectPath)
+                  << " cue " << ends(last.prediction.cuePath) << '\n';
     }
     return 0;
 }

@@ -148,6 +148,7 @@
     <ClCompile Include="TrajectoryPrecision.cpp" />
     <ClCompile Include="SpinIndicator.cpp" />
     <ClCompile Include="StreamRecorder.cpp" />
+    <ClCompile Include="VideoReplay.cpp" />
     <ClCompile Include="TrajectoryPipeline.cpp" />
     <ClCompile Include="PhysicsEngine.cpp" />
     <ClCompile Include="AimDetector.cpp" />
@@ -169,6 +170,7 @@
     <ClInclude Include="TrajectoryPrecision.h" />
     <ClInclude Include="SpinIndicator.h" />
     <ClInclude Include="StreamRecorder.h" />
+    <ClInclude Include="VideoReplay.h" />
     <ClInclude Include="TrajectoryPipeline.h" />
     <ClInclude Include="PhysicsEngine.h" />
     <ClInclude Include="PocketDetector.h" />

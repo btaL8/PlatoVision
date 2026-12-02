@@ -6,11 +6,13 @@
 #
 # Start the scrcpy server first, as for training. Close the PlatoVision window
 # (or press Esc) to finish; the file is completed when the program exits.
-# Replay a recording through the analysis with:
-#   .\build\Release\replay_video.exe recordings\<file>.mp4 replay-output
+# When the game ends its shots are analyzed from every recorded frame and
+# added to live-calibration-data (skip with -NoImport). Import an older
+# recording with .\tools\Import-Recording.ps1 recordings\<file>.mp4
 param(
     [string]$Engine = "x64\Release\PlatoVision.exe",
-    [string]$Name = ""
+    [string]$Name = "",
+    [switch]$NoImport
 )
 
 $ErrorActionPreference = "Stop"
@@ -23,6 +25,12 @@ try {
     $recording = Join-Path "recordings" $file
     Write-Host "Recording to $recording"
     & $enginePath --scrcpy-timed --record $recording
+    if ($LASTEXITCODE -ne 0) {
+        exit $LASTEXITCODE
+    }
+    if (-not $NoImport -and (Test-Path -LiteralPath $recording)) {
+        & (Join-Path $PSScriptRoot "Import-Recording.ps1") -Recording $recording -Engine $enginePath
+    }
     exit $LASTEXITCODE
 }
 finally {

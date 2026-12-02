@@ -23,6 +23,7 @@
 #include "TrajectoryErrorAnalyzer.h"
 #include "LivePhysicsCalibrator.h"
 #include "StreamRecorder.h"
+#include "VideoReplay.h"
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
@@ -811,7 +812,9 @@ static void printUsage()
         "  Add --record <file.mp4> to a live mode to save the received video without re-encoding.\n"
         "  PlatoVision --validate-trajectories predicted.csv observed.csv"
         " [max_endpoint_error_px max_direction_error_deg]\n"
-        "  PlatoVision --analyze-cue-replays replay.csv [--live-profile path]\n";
+        "  PlatoVision --analyze-cue-replays replay.csv [--live-profile path]\n"
+        "  PlatoVision --replay <recording.mp4> <directory> [--show]\n"
+        "                                      analyze every frame of a recorded game into <directory>/sessions\n";
 }
 
 int main(int argc, char* argv[])
@@ -840,6 +843,14 @@ int main(int argc, char* argv[])
             }
             return TrajectoryErrorAnalyzer::analyzeCsv(argv[2], profile.get());
         }
+        printUsage();
+        return 2;
+    }
+
+    if (command == "--replay")
+    {
+        if (argc == 4 || (argc == 5 && std::string_view(argv[4]) == "--show"))
+            return replayRecording(argv[2], argv[3], argc == 5);
         printUsage();
         return 2;
     }

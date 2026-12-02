@@ -29,6 +29,9 @@ try {
             $worker.PriorityClass = "BelowNormal"
         }
         $engineArguments = @("--scrcpy-timed", "--live-calibrate", "live-calibration-data")
+        $sessionsBefore = @(Get-ChildItem -LiteralPath (Join-Path $directory "sessions") -Directory -ErrorAction SilentlyContinue |
+            ForEach-Object Name)
+        $recording = $null
         if ($Record) {
             $recording = Join-Path "recordings" ("{0:yyyy-MM-dd_HH-mm-ss}.mp4" -f (Get-Date))
             $engineArguments += @("--record", $recording)
@@ -45,6 +48,13 @@ try {
 
     if ($engineResult -ne 0) {
         exit $engineResult
+    }
+    if ($recording -and (Test-Path -LiteralPath $recording)) {
+        # The recording keeps every frame; its replay saves the shots that the
+        # live analysis dropped and replaces this game's live session.
+        $newSessions = @(Get-ChildItem -LiteralPath (Join-Path $directory "sessions") -Directory |
+            Where-Object { $sessionsBefore -notcontains $_.Name } | ForEach-Object Name)
+        & (Join-Path $PSScriptRoot "Import-Recording.ps1") -Recording $recording -Replace $newSessions -Engine $enginePath
     }
     # The collector flushes the last completed shot when PlatoVision exits.
     & $pythonPath $scriptPath $directory --engine $enginePath

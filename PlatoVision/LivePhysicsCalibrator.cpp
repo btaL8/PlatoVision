@@ -125,6 +125,9 @@ namespace
         // first moving frame, or no value when the dial was not read since the
         // layout was set. Saved for diagnosis only.
         std::optional<double> dialAge;
+        // The last confirmed dial setting behind dialAge, so a longer
+        // freshness window can be tested on recorded shots.
+        std::optional<cv::Point2f> staleTip;
         // Samples after the last certified contact. They are saved only so the
         // contact can be measured again offline and never enter a fit.
         std::vector<MotionSample> tail;
@@ -192,7 +195,12 @@ namespace
             out << "spin_tip," << shot.spinReading->tip.x << ',' << shot.spinReading->tip.y
                 << ',' << shot.spinReading->timestamp << '\n';
         else
-            out << "spin_age," << shot.dialAge.value_or(-1.0) << '\n';
+        {
+            out << "spin_age," << shot.dialAge.value_or(-1.0);
+            if (shot.staleTip)
+                out << ',' << shot.staleTip->x << ',' << shot.staleTip->y;
+            out << '\n';
+        }
         out << "bounds," << bounds.x << ',' << bounds.y << ',' << bounds.width << ','
             << bounds.height << '\n';
         for (const auto& pocket : launch.table.pockets)
@@ -602,6 +610,7 @@ struct LivePhysicsCalibrator::State
     SpinIndicatorHistory previewTip;
     std::optional<SpinReading> stableTip;
     std::optional<double> lastConfirmedDial;
+    std::optional<cv::Point2f> lastConfirmedTip;
     std::mutex logMutex;
     std::ofstream eventLog;
     // The cue rested long enough to aim since it last moved.
@@ -673,6 +682,7 @@ void LivePhysicsCalibrator::interrupt()
     s.previewTip = {};
     s.stableTip.reset();
     s.lastConfirmedDial.reset();
+    s.lastConfirmedTip.reset();
     s.armed.reset();
     s.resetLaunchMotion();
     s.stationarySince.reset();
@@ -773,6 +783,7 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
     {
         s.stableTip.reset();
         s.lastConfirmedDial.reset();
+        s.lastConfirmedTip.reset();
         s.previewTip = {};
         s.lastRegion = region;
     }
@@ -792,6 +803,7 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
         {
             s.stableTip = s.previewTip.latest(timestamp);
             s.lastConfirmedDial = timestamp;
+            s.lastConfirmedTip = s.stableTip ? std::optional(s.stableTip->tip) : std::nullopt;
         }
         // A partial reading behind the cue shaft can confirm a setting, but
         // a single one cannot cancel a setting read on a clear dial.
@@ -864,7 +876,10 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
                 s.shot->spinKey = s.stableTip->key();
             }
             else if (s.lastConfirmedDial)
+            {
                 s.shot->dialAge = launch.firstMoving - *s.lastConfirmedDial;
+                s.shot->staleTip = s.lastConfirmedTip;
+            }
             s.previewTip = {};
             s.stableTip.reset();
             s.armed.reset();

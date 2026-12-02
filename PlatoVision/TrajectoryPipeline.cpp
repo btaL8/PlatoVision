@@ -661,11 +661,12 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
             sideSpin = dial->tip.x;
     }
     stats.previewSideSpin = sideSpin;
-    const auto prediction = predictCue(stats.tableRect, predictionTable, balls, refinedCue, aim,
+    auto prediction = predictCue(stats.tableRect, predictionTable, balls, refinedCue, aim,
         power, sampleTime, profile.get(), sideSpin);
     clock.mark(PipelineStage::Prediction);
     stats.predictionValid = drawPrediction(frame, stats.tableRect, predictionTable, prediction);
     clock.mark(PipelineStage::Drawing);
+    stats.prediction = std::move(prediction);
     return stats;
 }
 
@@ -723,7 +724,55 @@ bool TrajectoryPipeline::drawPrediction(
 
     const bool targetDrawn = drawPath(frame, tableRect, table, prediction.objectPath, true);
     const bool cueDrawn = drawPath(frame, tableRect, table, prediction.cuePath, false);
+    // Mark the pocket a drawn path ends in: green when the target goes in,
+    // red when the cue ball would follow it (a scratch).
+    constexpr std::array<int, 3> greenBgr{90, 225, 70};
+    constexpr std::array<int, 3> redBgr{60, 50, 240};
+    const DetectedPocket* targetPocket = targetDrawn
+        ? drawPocketRing(frame, tableRect, table, prediction.objectPath, greenBgr, 0) : nullptr;
+    if (cueDrawn)
+        // Outside the green ring when both balls end in the same pocket.
+        drawPocketRing(frame, tableRect, table, prediction.cuePath, redBgr, targetPocket);
     return targetDrawn || cueDrawn;
+}
+
+const DetectedPocket* TrajectoryPipeline::drawPocketRing(
+    cv::Mat& frame,
+    const cv::Rect& tableRect,
+    const TableModel& table,
+    std::span<const TrajectorySegment> path,
+    const std::array<int, 3>& color,
+    const DetectedPocket* inside)
+{
+    const auto drawable = TrajectoryValidator::drawablePrefix(path, table, table.ballRadius);
+    if (drawable == 0 || path[drawable - 1].endType != CollisionType::Pocket)
+        return nullptr;
+    const auto end = path[drawable - 1].end;
+    const DetectedPocket* pocket = nullptr;
+    for (const auto& candidate : table.pockets)
+    {
+        if (!pocket || cv::norm(candidate.center - end) < cv::norm(pocket->center - end))
+            pocket = &candidate;
+    }
+    if (!pocket || cv::norm(pocket->center - end) > pocket->radius + 2.0f * table.ballRadius)
+        return nullptr;
+
+    const float width = std::clamp(tableShortSide(tableRect) / 150.0f, 2.0f, 6.0f);
+    const float offset = pocket == inside ? 2.3f * width : 0.6f * width;
+    const Marker ring{pocket->center, pocket->radius + offset, 0.6f * width, 255};
+    const float halo = (std::max)(1.0f, 0.45f * width);
+    const cv::Rect clip = markerBounds(ring, halo, cv::Rect(0, 0, frame.cols, frame.rows));
+    if (clip.empty())
+        return nullptr;
+    haloMask_.create(clip.height, clip.width, CV_8UC1);
+    haloMask_.setTo(cv::Scalar(0));
+    opacityMask_.create(clip.height, clip.width, CV_8UC1);
+    opacityMask_.setTo(cv::Scalar(0));
+    rasterizeMarker(haloMask_, clip, ring, halo, 150);
+    rasterizeMarker(opacityMask_, clip, ring, 0.0f, 235);
+    blendMask(frame, clip, haloMask_, {18, 22, 16});
+    blendMask(frame, clip, opacityMask_, color);
+    return pocket;
 }
 
 bool TrajectoryPipeline::drawPath(

@@ -48,6 +48,8 @@ struct LiveAnalysisStats
     std::optional<float> shotPower;
     float previewSideSpin = 0.0f;
     TimedCueMotion motion;
+    // The drawn prediction, for offline checks.
+    PhysicsResult prediction;
 };
 
 class TrajectoryPipeline
@@ -110,6 +112,16 @@ private:
         const TableModel& table,
         std::span<const TrajectorySegment> path,
         bool target);
+
+    // Ring the pocket a drawn path ends in, outside the ring already drawn
+    // around `inside`. Returns the ringed pocket.
+    const DetectedPocket* drawPocketRing(
+        cv::Mat& frame,
+        const cv::Rect& tableRect,
+        const TableModel& table,
+        std::span<const TrajectorySegment> path,
+        const std::array<int, 3>& color,
+        const DetectedPocket* inside);
 
     BallDetector ballDetector_;
     PocketDetector pocketDetector_;

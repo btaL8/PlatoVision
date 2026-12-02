@@ -25,8 +25,9 @@ Launch PlatoVision from the repository root in a second terminal.
 ```
 
 Add `-Record` to also save the phone video to `recordings\<date>_<time>.mp4`. The video is copied
-as received, so recording adds almost no load. It can be replayed through the analysis with
-`build\Releaseeplay_video.exe`.
+as received, so recording adds almost no load. When PlatoVision closes, the recording is analyzed
+again frame by frame and its shots replace this session's live shots, so shots that the live
+analysis dropped are kept (see `tools\Import-Recording.ps1`).
 
 The launcher opens the timestamped mode and runs the Python worker in a separate, lower-priority process. It checks for new shots every two minutes and runs one final check when PlatoVision closes. Each restart creates a new session. Use similar table layouts across sessions and vary the approach angle. The validation split keeps every shot from a session in a single partition.
 

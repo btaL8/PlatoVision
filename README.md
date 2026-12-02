@@ -63,13 +63,17 @@ PlatoVision --scrcpy-timed                   live preview using scrcpy capture t
 PlatoVision --scrcpy-timed --live-calibrate <directory>
 PlatoVision --validate-trajectories predicted.csv observed.csv [max_endpoint_px max_direction_deg]
 PlatoVision --analyze-cue-replays replay.csv [--live-profile path]
+PlatoVision --replay <recording.mp4> <directory> [--show]
 ```
 
 Add `--record <file.mp4>` to a live mode to save the phone video as received, without
 re-encoding and with the capture timestamps. `tools\Record-Game.ps1` records a game to
 `recordings\`, and `tools\Start-LivePhysicsCalibration.ps1 -Record` records a training session.
-`replay_video <file.mp4> <output directory>` runs a recording through the analysis and the
-calibration recorder again, frame by frame.
+When a recorded game ends, both scripts analyze every frame of the recording again and save its
+shots to `live-calibration-data` (`PlatoVision --replay`). The live analysis skips frames when it
+falls behind and drops shots with too few samples; the replay keeps them, and replaces the live
+session of the same game when it saved at least as many shots. Older recordings can be added with
+`tools\Import-Recording.ps1 recordings\<file>.mp4`.
 
 See [tools/LivePhysicsCalibration.md](tools/LivePhysicsCalibration.md) for starting scrcpy and the
 training workflow.
@@ -96,6 +100,8 @@ pipeline_benchmark <video> [max_frames] [--no-media-time] [--serial-aim]
 remeasure_contacts <live-calibration-data/sessions> [contacts.csv]
 rebound_error_map <live-calibration-data/sessions> > contacts.csv
 replay_video <recording.mp4> <output directory> [--show]
+overlay_snapshot <recording.mp4> <output prefix> <seconds>...
+shot_outcome_check <recording.mp4>... > outcomes.csv
 recorder_check <input.mp4> <output.mp4>
 dial_readings <recording.mp4> <x> <y> <width> <height> > readings.csv
 ```
@@ -106,5 +112,8 @@ digest of every drawn frame, so two builds or settings can be checked for identi
 [tools/CalibrationRevalidation.md](tools/CalibrationRevalidation.md)). `rebound_error_map` and
 `tools/tests/rebound_error_report.py` measure the rebound response on every recorded contact, and
 `tools/tests/fit_side_spin.py` refits the side-spin response with session cross-validation (see
-[tools/PhysicsAccuracy.md](tools/PhysicsAccuracy.md)). The `reference_shot_predictions` test fails
+[tools/PhysicsAccuracy.md](tools/PhysicsAccuracy.md)). `overlay_snapshot` saves the drawn preview at chosen times of a
+recording. `shot_outcome_check` compares recorded games with the prediction at the moment of each
+shot: the object ball's direction after a ball contact, and where the cue ball stops on
+cushion-only shots. The `reference_shot_predictions` test fails
 if any of the recorded reference shots is predicted differently.
