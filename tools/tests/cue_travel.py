@@ -165,7 +165,7 @@ def main(files):
             in_zone = zone
         last = next((f for f in reversed(fits) if f and f[0]), None)
         end_speed = 0.0 if stopped else (st.median(v for _, v, _ in last[3][-3:]) if last else None)
-        budgets.append({"file": s["file"], "id": s["id"], "power": s["power"], "stopped": stopped,
+        budgets.append({"file": s["file"], "id": s["id"], "power": s["power"], "tip": s["tip"], "stopped": stopped,
                         "travelled": total / H, "contacts": [c / H for c in contacts],
                         "end_speed": None if end_speed is None else end_speed / H})
 
@@ -278,6 +278,37 @@ def main(files):
         return stop_err, short
 
     files = sorted(set(b["file"] for b in usable))
+    if "--fixed" in sys.argv:
+        # No fitting: the law in ReboundCalibration.cpp now against the one
+        # before 2026-12-02, on every recording as it is.
+        laws = {"old": (lambda p: engine_budget(p, ref), 0.85939),
+                "now": (lambda p: (2.54538 * p - 0.24253) * ref, 1.0)}
+
+        def summary(label, group):
+            if not group:
+                return
+            parts = []
+            for name, (budget_of, keep) in laws.items():
+                err, short = score(group, budget_of, keep)
+                parts.append(f"{name} median |error| {st.median(abs(e) for e in err):.3f} mean signed {st.mean(err):+.3f} ended early {short}")
+            print(f"  {label:34s} n={len(group):3d}  " + " | ".join(parts))
+
+        def spin(b):
+            t = b["tip"]
+            if t is None:
+                return "no dial"
+            return "center" if abs(t[0]) < 0.15 and abs(t[1]) < 0.15 else "spin"
+
+        print("\nfixed laws, table heights (error: predicted stop minus measured)")
+        for f in files:
+            group = [b for b in usable if b["file"] == f]
+            summary(f.split("/")[-1], group)
+            for lo, hi in ((0, 0.5), (0.5, 0.8), (0.8, 0.95), (0.95, 1.01)):
+                summary(f"    power {lo:.2f}-{hi:.2f}", [b for b in group if lo <= b["power"] < hi])
+            for kind in ("center", "spin"):
+                summary(f"    {kind}", [b for b in group if spin(b) == kind])
+            summary("    stopped after a rail", [b for b in group if b["stopped"] and b["contacts"]])
+        return
     print("\nheld-out recordings: predicted stop distance minus the measured one (table heights);")
     print("for shots that reached a ball, the measured one adds the distance its speed still carried")
     rows = []

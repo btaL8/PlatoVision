@@ -851,7 +851,8 @@ int main(int argc, char** argv)
         // incoming direction, rail after rail in the shot's order, against
         // the measured outgoing direction. Positive error: the ball left the
         // rail more along it (wider) than the law says.
-        struct Rebound { int index; float spin; double engine, mirror; bool widens; double speed; std::string recording; };
+        struct Rebound { int index; float spin; double engine, mirror; bool widens; double speed; std::string recording;
+            int shot; float tipY; double power; cv::Point2f normal; double angleIn, slopeMeasured, slopeEngine, slopeNoSpin, slopeMirror; };
         std::vector<Rebound> rebounds;
         for (const auto& shot : shots)
         {
@@ -914,13 +915,20 @@ int main(int argc, char** argv)
                 const float spin = shot.tip ? shot.tip->x : 0.0f;
                 auto engineOut = ReboundCalibration::adjustDirection(mirror, n, int(k), &firstNormal,
                     shot.power >= 0.0 ? std::optional<float>(float(shot.power)) : std::nullopt, state);
+                const cv::Point2f noSpin = engineOut;
                 engineOut = ReboundCalibration::applySideSpin(engineOut, n, spin, int(k));
                 const cv::Point2f t(n.y, -n.x);
                 const double sign = mirror.dot(t) >= 0.0f ? 1.0 : -1.0;
                 auto angle = [&](cv::Point2f d) { return std::atan2(double(d.dot(t)), double(d.dot(n))) * 180.0 / CV_PI; };
                 const double speed = cv::norm(inB - inA) / (in.back()->time - in[in.size() - (std::min)(in.size(), std::size_t(6))]->time) / shot.table.height;
+                // Tangent over normal component of an outgoing direction, in the
+                // rail's own tangent (n.y, -n.x): applySideSpin adds gain * spin to it.
+                auto slope = [&](cv::Point2f d) { return double(d.dot(t)) / (std::max)(1e-6, double(d.dot(n))); };
                 rebounds.push_back({int(k), spin, sign * (angle(dirOut) - angle(engineOut)), sign * (angle(dirOut) - angle(mirror)),
-                    engineOut.dot(t) * spin * engineOut.dot(n) > 0.0f, speed, shot.recording});
+                    engineOut.dot(t) * spin * engineOut.dot(n) > 0.0f, speed, shot.recording,
+                    shot.id, shot.tip ? shot.tip->y : 0.0f, shot.power, n,
+                    std::abs(std::atan2(double(dirIn.dot(t)), double(-dirIn.dot(n)))) * 180.0 / CV_PI,
+                    slope(dirOut), slope(engineOut), slope(noSpin), slope(mirror)});
             }
         }
         std::printf("\nrebound law alone, measured incoming direction, degrees (positive: the ball left wider than predicted)\n");
@@ -947,9 +955,13 @@ int main(int argc, char** argv)
             }
         {
             std::FILE* out = std::fopen((engineDir + "/rebounds.csv").c_str(), "w");
-            std::fprintf(out, "recording,index,spin,widens,speed,engine_error_deg,mirror_error_deg\n");
+            std::fprintf(out, "recording,index,spin,widens,speed,engine_error_deg,mirror_error_deg,shot,tip_y,power,"
+                "normal_x,normal_y,angle_in,slope_measured,slope_engine,slope_no_spin,slope_mirror\n");
             for (const auto& r : rebounds)
-                std::fprintf(out, "%s,%d,%.3f,%d,%.3f,%.3f,%.3f\n", r.recording.c_str(), r.index, r.spin, r.widens ? 1 : 0, r.speed, r.engine, r.mirror);
+                std::fprintf(out, "%s,%d,%.3f,%d,%.3f,%.3f,%.3f,%d,%.3f,%.3f,%.0f,%.0f,%.3f,%.5f,%.5f,%.5f,%.5f\n",
+                    r.recording.c_str(), r.index, r.spin, r.widens ? 1 : 0, r.speed, r.engine, r.mirror,
+                    r.shot, r.tipY, r.power, r.normal.x, r.normal.y, r.angleIn,
+                    r.slopeMeasured, r.slopeEngine, r.slopeNoSpin, r.slopeMirror);
             std::fclose(out);
         }
 
