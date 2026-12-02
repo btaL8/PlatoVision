@@ -97,6 +97,7 @@ remeasure_contacts <live-calibration-data/sessions> [contacts.csv]
 rebound_error_map <live-calibration-data/sessions> > contacts.csv
 replay_video <recording.mp4> <output directory> [--show]
 recorder_check <input.mp4> <output.mp4>
+dial_readings <recording.mp4> <x> <y> <width> <height> > readings.csv
 ```
 
 `pipeline_benchmark` times each stage of `TrajectoryPipeline` on a recorded video and prints a

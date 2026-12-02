@@ -49,7 +49,7 @@ namespace
                 (contacts.empty() || motion.contact->timestamp > contacts.back().timestamp))
             {
                 contacts.push_back(*motion.contact);
-                if (contacts.size() == 3)
+                if (contacts.size() == 4)
                     break;
             }
         }

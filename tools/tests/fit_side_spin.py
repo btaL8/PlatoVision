@@ -75,6 +75,48 @@ def predict(row, params, model):
         else:
             a, b = (second, second_slope) if prior == 1 else (third, third_slope)
             gain = max(0.0, a + b * (outgoing - 30.0) / 30.0)
+    elif model in ("second_angle", "second_top"):
+        # check_first_third, with the second-contact gain falling linearly with
+        # the spin-free outgoing angle (second_angle), or a separate gain for
+        # the top rail (second_top).
+        if model == "second_angle":
+            check_first, second, second_slope, third_running, third_check = params
+        else:
+            check_first, second, second_top, third_running, third_check = params
+        widens = (p @ tangent) * spin * (p @ n) > 0.0
+        slope = abs(p @ tangent) / abs(p @ n)
+        blend = min(slope / math.tan(math.radians(5.0)), 1.0)
+        outgoing = math.degrees(math.atan(slope))
+        if prior == 0:
+            gain = 0.42
+            if side_rail:
+                gain += weight(angle, 0.0, 51.75) * (0.466 - 0.42)
+            if not widens:
+                gain *= 1.0 + blend * (check_first - 1.0)
+        elif prior == 1:
+            if model == "second_angle":
+                gain = max(0.0, second + second_slope * max(0.0, outgoing - 30.0) / 10.0)
+            else:
+                gain = second_top if n[1] > 0 else second
+        else:
+            gain = third_running + (0.0 if widens else blend * (third_check - third_running))
+    elif model == "check_first_third":
+        # As check_first, with separate running and check gains at the third
+        # and later contacts.
+        check_first, second, third_running, third_check = params
+        widens = (p @ tangent) * spin * (p @ n) > 0.0
+        slope = abs(p @ tangent) / abs(p @ n)
+        blend = min(slope / math.tan(math.radians(5.0)), 1.0)
+        if prior == 0:
+            gain = 0.42
+            if side_rail:
+                gain += weight(angle, 0.0, 51.75) * (0.466 - 0.42)
+            if not widens:
+                gain *= 1.0 + blend * (check_first - 1.0)
+        elif prior == 1:
+            gain = second
+        else:
+            gain = third_running + (0.0 if widens else blend * (third_check - third_running))
     elif model in ("check_first", "check_all"):
         # Running spin (it widens the rebound) keeps the current first-contact
         # gain. Check spin (it narrows it) is scaled separately. Later
@@ -123,6 +165,9 @@ START = {
     "later_angle": [0.42 * 0.83, 0.0, 0.42 * 0.83 ** 2, 0.0],
     "check_first": [1.0, 0.42 * 0.83, 0.42 * 0.83 ** 2],
     "check_all": [1.0, 1.0, 0.42 * 0.83, 0.42 * 0.83 ** 2],
+    "check_first_third": [0.3353, 0.3894, 0.2393, 0.2393],
+    "second_angle": [0.3353, 0.3894, 0.0, 0.1498, 0.2751],
+    "second_top": [0.3353, 0.3894, 0.3894, 0.1498, 0.2751],
 }
 
 

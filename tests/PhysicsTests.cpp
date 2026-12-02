@@ -196,10 +196,13 @@ TEST(check_side_spin_keeps_a_third_of_the_running_effect)
     const auto mirrored = ReboundCalibration::applySideSpin(normal, normal, -0.6f, 0);
     CHECK_NEAR(slope(straight), -slope(mirrored), 1e-5);
 
-    // Later contacts use their own gains, whichever way the spin turns.
+    // Later contacts use their own gains.
     const float second = slope(ReboundCalibration::applySideSpin(outgoing, normal, -0.6f, 1)) - before;
     const float third = slope(ReboundCalibration::applySideSpin(outgoing, normal, -0.6f, 2)) - before;
-    CHECK_NEAR(third / second, 0.2393 / 0.3894, 1e-3);
+    CHECK_NEAR(third / second, 0.1379 / 0.3916, 1e-3);
+    // Check spin keeps more of its effect than running spin by the third contact.
+    const float thirdCheck = slope(ReboundCalibration::applySideSpin(outgoing, normal, 0.6f, 2)) - before;
+    CHECK_NEAR(std::abs(thirdCheck) / std::abs(third), 0.2751 / 0.1379, 1e-3);
 }
 
 TEST(invalid_power_is_ignored)
@@ -239,17 +242,36 @@ TEST(invalid_input_produces_no_prediction)
     CHECK(!engine.predict(empty, {ball(start, true)}, aimAlong(start, {1, 0})).valid);
 }
 
-TEST(prediction_is_limited_to_three_cushions)
+TEST(prediction_covers_four_cushions)
 {
+    // A shallow diagonal without a power reading reaches every rail in turn.
     const auto table = referenceTable();
     const auto start = tableCenter(table) + cv::Point2f(40, 70);
-    const auto result = PhysicsEngine{}.predict(table, {ball(start, true)}, aimAlong(start, {0.31f, 1.0f}));
-    CHECK(result.valid);
-    checkContiguous(result.cuePath);
-    int cushions = 0;
-    for (const auto& leg : result.cuePath)
-        cushions += leg.endType == CollisionType::Cushion;
-    CHECK(cushions <= 3);
+    const auto aim = aimAlong(start, {0.31f, 1.0f});
+    const auto countCushions = [](const PhysicsResult& result)
+    {
+        int cushions = 0;
+        for (const auto& leg : result.cuePath)
+            cushions += leg.endType == CollisionType::Cushion;
+        return cushions;
+    };
+
+    // The full prediction stops at the fourth cushion.
+    const auto full = PhysicsEngine{}.predict(table, {ball(start, true)}, aim);
+    CHECK(full.valid);
+    checkContiguous(full.cuePath);
+    CHECK(countCushions(full) == 4);
+    CHECK(full.cuePath.size() == 4);
+
+    // The live preview also draws the leg after the fourth rebound, up to
+    // its next event, without reflecting there.
+    const auto live = PhysicsEngine{}.predict(table, {ball(start, true)}, aim, std::nullopt,
+        PredictionScope::CueAndObject);
+    CHECK(live.valid);
+    checkContiguous(live.cuePath);
+    CHECK(countCushions(live) == 4);
+    CHECK(live.cuePath.size() == 5);
+    CHECK(live.cuePath.back().endType != CollisionType::Cushion);
 }
 
 TEST(direction_error_is_signed_counterclockwise_in_image_coordinates)

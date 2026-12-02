@@ -283,7 +283,8 @@ PhysicsResult PhysicsEngine::predict(
     if (!table.valid || !aim.valid || balls.empty())
         return result;
 
-    constexpr int MAX_CUSHION_CONTACTS = 3;
+    // Four rebounds; the leg after the fourth is drawn to its next event.
+    constexpr int MAX_CUSHION_CONTACTS = 4;
     const bool livePreview = scope == PredictionScope::CueBall ||
         scope == PredictionScope::CueAndObject;
 
@@ -386,7 +387,7 @@ PhysicsResult PhysicsEngine::predict(
 
                 if (!hit.valid)
                     return {};
-                // Draw the outgoing leg of rebound three even without a power
+                // Draw the outgoing leg of the last rebound even without a power
                 // reading. End at the next physical event without reflecting again.
                 if (cushionContacts == MAX_CUSHION_CONTACTS && hit.type == CollisionType::Cushion)
                 {

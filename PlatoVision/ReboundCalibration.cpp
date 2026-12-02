@@ -325,8 +325,14 @@ namespace ReboundCalibration
         // Later contacts, fitted to 50 dial-read second and third contacts in
         // six sessions (tools/tests/fit_side_spin.py). They replace one
         // retention factor of 0.83, which overstated the third contact.
-        constexpr float secondContactGain = 0.3894f;
-        constexpr float laterContactGain = 0.2393f;
+        constexpr float secondContactGain = 0.3916f;
+        // A second contact on the top rail keeps little of the spin effect
+        // (seven contacts). By the third contact running spin keeps less of
+        // its effect than check spin (19 and 5 contacts). With these the
+        // held-out error goes from 1.64 to 1.36 degrees.
+        constexpr float secondTopGain = 0.0914f;
+        constexpr float laterRunningGain = 0.1379f;
+        constexpr float laterCheckGain = 0.2751f;
         // Spin that narrows the rebound opposes the ball's motion along the
         // rail and keeps about a third of its effect at the first contact.
         // Fitted to 91 dial-read contacts and checked on each held-out session.
@@ -339,7 +345,9 @@ namespace ReboundCalibration
             (std::max)(std::abs(outgoing.dot(normal)), EPS);
         const float checkBlend = std::clamp(tangentSlope / 0.0874887f, 0.0f, 1.0f); // tan(5 degrees)
 
-        float gain = priorContacts == 1 ? secondContactGain : laterContactGain;
+        float gain = normal.y > 0.0f ? secondTopGain : secondContactGain;
+        if (priorContacts >= 2)
+            gain = widens ? laterRunningGain : laterRunningGain + checkBlend * (laterCheckGain - laterRunningGain);
         if (priorContacts == 0)
         {
             gain = slopePerRadius;

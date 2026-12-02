@@ -131,6 +131,9 @@ namespace
         std::optional<double> tailUntil;
     };
 
+    // Contacts recorded per shot. The fitting worker uses the first three.
+    constexpr std::size_t maxRecordedContacts = 4;
+
     // Longer than the widest outgoing window MotionTracker needs (0.19 s).
     constexpr double contactTail = 0.25;
 
@@ -708,7 +711,7 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
             (previous && !safeInterval(shot.launch.table, shot.launch.obstacles, previous->position, position));
         if (shot.tailUntil)
         {
-            // After the third contact, record a short tail and then finish.
+            // After the last recorded contact, record a short tail and then finish.
             const auto& recorded = shot.tail.empty() ? shot.samples : shot.tail;
             if (!interrupted && (recorded.empty() ||
                     cv::norm(position - recorded.back().position) > 0.04 * radius))
@@ -725,7 +728,7 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
             (shot.contacts.empty() || motion.contact->timestamp > shot.contacts.back().timestamp))
         {
             shot.contacts.push_back(*motion.contact);
-            if (shot.contacts.size() == 3)
+            if (shot.contacts.size() == maxRecordedContacts)
             {
                 shot.tailUntil = motion.contact->timestamp + contactTail;
                 return;
@@ -790,9 +793,12 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
             s.stableTip = s.previewTip.latest(timestamp);
             s.lastConfirmedDial = timestamp;
         }
+        // A partial reading behind the cue shaft can confirm a setting, but
+        // a single one cannot cancel a setting read on a clear dial.
         else if (s.stableTip && (timestamp - s.stableTip->timestamp > 0.20 ||
-            (reading && (reading->key() != s.stableTip->key() ||
-                cv::norm(reading->tip - s.stableTip->tip) > 0.08))))
+            (reading && !(reading->partial && !s.stableTip->partial) &&
+                (reading->key() != s.stableTip->key() ||
+                 cv::norm(reading->tip - s.stableTip->tip) > 0.08))))
             s.stableTip.reset();
     }
 

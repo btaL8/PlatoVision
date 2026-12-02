@@ -25,6 +25,9 @@ from sklearn.model_selection import GroupKFold
 
 
 SCHEMA = "plato-live-v1"
+# Shots record up to four cushion contacts. The replay format and the fitted
+# rebound stages cover the first three.
+REPLAYED_CONTACTS = 3
 WALLS = ("left", "right", "top", "bottom")
 SEGMENTS = ("top", "bottom", "left_upper", "left_lower", "right_upper", "right_lower")
 SEGMENT_WALLS = (2, 3, 0, 0, 1, 1)
@@ -126,7 +129,7 @@ def read_shot(path):
     pockets, contacts, points = values["pocket"], values["contact"], np.array(values["point"])
     captures = values["capture"]
     if (len(meta) != 14 or len(bounds) != 4 or len(pockets) != 6 or
-            len(contacts) > 3 or any(len(p) != 3 or p[2] <= 0 for p in pockets) or
+            len(contacts) > 4 or any(len(p) != 3 or p[2] <= 0 for p in pockets) or
             points.ndim != 2 or points.shape[1] != 3 or len(points) < 3 or
             not np.all(np.diff(points[:, 0]) > 0) or not np.all(meta[2:5] > 0) or
             not all(len(v) in (10, 11) and v[1] in (0, 1, 2, 3) for v in contacts) or
@@ -203,9 +206,10 @@ def write_replay(path, shots):
             m = shot.meta
             row = [shot.key, shot.session, *[int(x) for x in m[:4]], m[4], *m[5:7],
                    *m[9:11], *m[7:9], "" if shot.power < 0 else shot.power]
-            for c in shot.contacts:
+            # The replay format holds three contacts; fourth contacts are not replayed.
+            for c in shot.contacts[:REPLAYED_CONTACTS]:
                 row += [WALLS[int(c[1])], *c[2:4], *c[8:10]]
-            row += [""] * (5 * (3 - len(shot.contacts)))
+            row += [""] * (5 * (REPLAYED_CONTACTS - len(shot.contacts[:REPLAYED_CONTACTS])))
             row += [item for pocket in shot.pockets for item in pocket]
             side = shot.spin_tip[0] if shot.spin_tip is not None else (
                 0.6 * ((shot.spin_key - 1) % 3 - 1) if shot.spin_key else "")
@@ -355,7 +359,7 @@ def group_improvement(original, candidate, groups):
 
 
 def same_keys(reference, proposed, shots):
-    expected = {(s.key, i + 1) for s in shots for i in range(len(s.contacts))}
+    expected = {(s.key, i + 1) for s in shots for i in range(min(len(s.contacts), REPLAYED_CONTACTS))}
     return expected == reference.keys() == proposed.keys()
 
 
@@ -625,7 +629,7 @@ def segment_and_spin_study(shots):
     # Fit a diagnostic angle model on each physical cushion and bounce order.
     cells = {(segment, ordinal): [] for segment in SEGMENTS for ordinal in range(1, 4)}
     for shot in shots:
-        for ordinal, contact in enumerate(shot.contacts, 1):
+        for ordinal, contact in enumerate(shot.contacts[:REPLAYED_CONTACTS], 1):
             if len(contact) == 11:
                 cells[SEGMENTS[int(contact[10])], ordinal].append((shot, contact))
 
@@ -774,8 +778,10 @@ def calibrate(directory, engine, shots, rejected):
     with tempfile.TemporaryDirectory(dir=directory) as td:
         test_path, candidate_path = (Path(td) / name for name in ("test.csv", "candidate.profile"))
         write_replay(test_path, test)
-        train_reference = {(s.key, i): baseline[s.key, i] for s in train for i in range(1, len(s.contacts) + 1)}
-        reference = {(s.key, i): baseline[s.key, i] for s in test for i in range(1, len(s.contacts) + 1)}
+        train_reference = {(s.key, i): baseline[s.key, i] for s in train
+                           for i in range(1, min(len(s.contacts), REPLAYED_CONTACTS) + 1)}
+        reference = {(s.key, i): baseline[s.key, i] for s in test
+                     for i in range(1, min(len(s.contacts), REPLAYED_CONTACTS) + 1)}
         save_diagnostics(directory / "holdout-baseline.csv", reference)
         offsets = fit_offsets(train, train_reference)
         kept_rules = []

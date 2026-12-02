@@ -93,3 +93,53 @@ spin-free rebound response did not change; no centred-tip group has a bias above
 
 Large-angle check-spin shots remain sparse (three contacts above 40°). New sessions with check spin
 at steep angles, away from the middle pockets, would tighten the first-contact check scale.
+
+## Spin dial behind the cue
+
+When the player aims away from the dial side, the cue shaft crosses the spin dial and the dial was
+not read, so the shot lost its spin. `readSpinIndicator` now falls back to a second reading when the
+whole-dial reading fails: it masks the pale shaft and its outline, fits the dial to its visible rim,
+and fits the red ring to its visible pixels. The result is marked `partial`. Partial readings can
+confirm a setting but cannot cancel one read on a clear dial. Readings that succeeded before are
+unchanged.
+
+On the 21,772 frames of the December 2 game recording (`dial_readings`), no previously read frame
+changed and 45 more frames were read. The 36 frames before shot 8, where the shaft covered the dial,
+read x = −0.580 (the usual left setting is −0.58 on a clear dial). Single frames next to a clear
+reading agree with it within 0.03 ball radii. On synthetic dials crossed by a shaft the side offset
+is within 0.005, and a fully covered marker gives no reading.
+
+## Whole-path accuracy and later contacts (December 2026)
+
+`tools/tests/path_error_report.py` replays every saved shot with a known tip from its launch and
+reports the distance between predicted and observed contact points, in ball radii. Typical errors
+were 0.32 at the first contact, 0.53 at the second and 0.78 at the third, with the 10% worst at
+the third contact above 3 radii. Aim detection is not the cause (median 0.07°). Almost all of the
+largest third-contact errors were side-spin shots whose second rebound was off by 4–6°.
+
+`fit_side_spin.py` found two further patterns, both kept only because they improved every
+held-out session or matched it within 0.01°:
+
+- A second contact on the top rail keeps little of the spin effect (gain 0.091, seven contacts),
+  while other second contacts keep 0.392.
+- By the third contact running spin keeps less of its effect (0.138, 19 contacts) than check spin
+  (0.275, five contacts).
+
+Held-out direction error on dial-read spin contacts went from 1.64° to 1.36°. A gain falling with
+the rebound angle fitted better in-sample but worse on held-out sessions, so it was not used.
+
+| Third contact point, ball radii | Before | After |
+|---|---|---|
+| As the player sees it (detected aim), median | 0.78 | 0.62 |
+| Mean | 1.34 | 1.16 |
+
+First and second contact points are unchanged; they do not depend on these gains.
+
+`fit_cushion_lines.py` tested shifting each modelled cushion line by the mean offset of observed
+contacts. The offsets are consistent in sign (top −0.22, bottom −0.15, left −0.11 and right +0.08
+ball radii), but on held-out sessions they improved five sessions and worsened five, so the lines
+were not changed.
+
+The engine now reflects at four cushions (it previously stopped after three) and the live preview
+draws the leg after the fourth rebound. The recorder saves up to four contacts per shot so that the
+fourth rebound can be measured; the fitting worker and the replay format still use the first three.
