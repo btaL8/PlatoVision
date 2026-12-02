@@ -68,6 +68,8 @@ if(PLATOVISION_BUILD_TOOLS)
     find_package(OpenCV REQUIRED COMPONENTS videoio)
     add_executable(pipeline_benchmark tools/tests/pipeline_benchmark.cpp)
     target_link_libraries(pipeline_benchmark PRIVATE platovision_core ${OpenCV_LIBS})
+    add_executable(overlay_snapshot tools/tests/overlay_snapshot.cpp)
+    target_link_libraries(overlay_snapshot PRIVATE platovision_core ${OpenCV_LIBS})
     if(PLATOVISION_BUILD_APP)
         # Recorded games are decoded with FFmpeg for their exact capture timestamps.
         add_executable(replay_video tools/tests/replay_video.cpp)

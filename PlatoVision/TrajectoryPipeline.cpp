@@ -356,6 +356,66 @@ namespace
             }
         }
     }
+
+    // A disc (ring == 0) or a ring of the given half width around radius.
+    struct Marker
+    {
+        cv::Point2f center;
+        float radius = 0.0f;
+        float ring = 0.0f;
+        int opacity = 255;
+    };
+
+    cv::Rect markerBounds(const Marker& marker, float grow, const cv::Rect& clip)
+    {
+        const float edge = marker.radius + marker.ring + grow + 0.5f;
+        const int x = cvFloor(marker.center.x - edge);
+        const int y = cvFloor(marker.center.y - edge);
+        const int right = cvCeil(marker.center.x + edge) + 1;
+        const int bottom = cvCeil(marker.center.y + edge) + 1;
+        return cv::Rect(x, y, right - x, bottom - y) & clip;
+    }
+
+    void rasterizeMarker(cv::Mat& mask, const cv::Rect& clip, const Marker& marker, float grow, int opacity)
+    {
+        const cv::Rect area = markerBounds(marker, grow, clip);
+        for (int y = area.y; y < area.y + area.height; ++y)
+        {
+            auto* row = mask.ptr<uchar>(y - clip.y);
+            for (int x = area.x; x < area.x + area.width; ++x)
+            {
+                const float distance = static_cast<float>(
+                    cv::norm(cv::Point2f(static_cast<float>(x), static_cast<float>(y)) - marker.center));
+                const float inside = marker.ring > 0.0f
+                    ? marker.ring + grow - std::abs(distance - marker.radius)
+                    : marker.radius + grow - distance;
+                const float coverage = std::clamp(inside + 0.5f, 0.0f, 1.0f);
+                if (coverage <= 0.0f)
+                    continue;
+                auto& alpha = row[x - clip.x];
+                alpha = (std::max)(alpha, static_cast<uchar>(cvRound(opacity * coverage)));
+            }
+        }
+    }
+
+    void blendMask(cv::Mat& frame, const cv::Rect& clip, const cv::Mat& mask, const std::array<int, 3>& color)
+    {
+        for (int y = 0; y < clip.height; ++y)
+        {
+            auto* pixels = frame.ptr<cv::Vec3b>(clip.y + y) + clip.x;
+            const auto* alpha = mask.ptr<uchar>(y);
+            for (int x = 0; x < clip.width; ++x)
+            {
+                if (alpha[x] == 0)
+                    continue;
+                for (int channel = 0; channel < 3; ++channel)
+                {
+                    pixels[x][channel] = static_cast<uchar>(
+                        (pixels[x][channel] * (255 - alpha[x]) + color[channel] * alpha[x] + 127) / 255);
+                }
+            }
+        }
+    }
 }
 
 double PipelineTimings::total() const
@@ -676,49 +736,65 @@ bool TrajectoryPipeline::drawPath(
     const auto drawable =
         TrajectoryValidator::drawablePrefix(path, table, table.ballRadius);
     const auto legs = path.first(drawable);
-    const float width = std::clamp(tableShortSide(tableRect) / 230.0f, 1.25f, 4.5f);
+    // About 3.6 px on the recorded 548 px wide table: thick enough to read
+    // next to the game's own guide, thin enough to keep the pockets visible.
+    const float width = std::clamp(tableShortSide(tableRect) / 150.0f, 2.0f, 6.0f);
     const float radius = 0.5f * width;
-    const cv::Rect frameBounds(0, 0, frame.cols, frame.rows);
-    cv::Rect clip;
-    for (const auto& leg : legs)
-        clip |= strokeBounds(leg, radius + 0.5f, frameBounds);
-    if (clip.empty())
-        return false;
+    // A dark outline keeps both colors readable on felt, rails and balls.
+    const float halo = (std::max)(1.0f, 0.45f * width);
+    constexpr int haloPercent = 55;
 
-    opacityMask_.create(clip.height, clip.width, CV_8UC1);
-    opacityMask_.setTo(cv::Scalar(0));
-    constexpr std::array<int, 3> cueOpacity{220, 152, 124};
-    constexpr std::array<int, 3> targetOpacity{255, 217, 190};
+    // Later legs fade: each rebound adds uncertainty to where the ball goes.
+    constexpr std::array<int, 4> cueOpacity{235, 190, 150, 120};
+    constexpr std::array<int, 4> targetOpacity{255, 225, 195, 165};
     const auto& opacity = target ? targetOpacity : cueOpacity;
+    std::vector<std::pair<const TrajectorySegment*, int>> strokes;
+    std::vector<Marker> markers;
     std::size_t legIndex = 0;
     for (const auto& leg : legs)
     {
         const auto alpha = opacity[(std::min)(legIndex, opacity.size() - 1)];
-        rasterizeStroke(opacityMask_, clip, leg, radius, alpha);
+        strokes.emplace_back(&leg, alpha);
+        if (leg.endType == CollisionType::Cushion)
+            markers.push_back({leg.end, 1.1f * width, 0.0f, alpha});
+        else if (!target && leg.endType == CollisionType::Ball)
+            // Where the cue ball sits when it meets the target.
+            markers.push_back({leg.end, table.ballRadius, 0.35f * width, alpha});
         // Keep the white continuation readable even when the cue reaches
         // the target after several cushions.
         legIndex = !target && leg.endType == CollisionType::Ball ? 0 : legIndex + 1;
     }
 
-    constexpr std::array<int, 3> whiteBgr{240, 246, 248};
-    constexpr std::array<int, 3> blackBgr{0, 0, 0};
-    const auto& color = target ? blackBgr : whiteBgr;
-    for (int y = 0; y < clip.height; ++y)
-    {
-        auto* pixels = frame.ptr<cv::Vec3b>(clip.y + y) + clip.x;
-        const auto* alpha = opacityMask_.ptr<uchar>(y);
-        for (int x = 0; x < clip.width; ++x)
-        {
-            if (alpha[x] == 0)
-                continue;
+    const cv::Rect frameBounds(0, 0, frame.cols, frame.rows);
+    cv::Rect clip;
+    for (const auto& [leg, alpha] : strokes)
+        clip |= strokeBounds(*leg, radius + halo + 0.5f, frameBounds);
+    for (const auto& marker : markers)
+        clip |= markerBounds(marker, halo, frameBounds);
+    if (clip.empty())
+        return false;
 
-            for (int channel = 0; channel < 3; ++channel)
-            {
-                pixels[x][channel] = static_cast<uchar>(
-                    (pixels[x][channel] * (255 - alpha[x]) +
-                        color[channel] * alpha[x] + 127) / 255);
-            }
-        }
+    haloMask_.create(clip.height, clip.width, CV_8UC1);
+    haloMask_.setTo(cv::Scalar(0));
+    opacityMask_.create(clip.height, clip.width, CV_8UC1);
+    opacityMask_.setTo(cv::Scalar(0));
+    for (const auto& [leg, alpha] : strokes)
+    {
+        rasterizeStroke(haloMask_, clip, *leg, radius + halo, alpha * haloPercent / 100);
+        rasterizeStroke(opacityMask_, clip, *leg, radius, alpha);
     }
+    for (const auto& marker : markers)
+    {
+        rasterizeMarker(haloMask_, clip, marker, halo, marker.opacity * haloPercent / 100);
+        rasterizeMarker(opacityMask_, clip, marker, 0.0f, marker.opacity);
+    }
+
+    // The cue ball path is white like the ball; the target path is amber so
+    // it never reads as the game's own white guide.
+    constexpr std::array<int, 3> whiteBgr{240, 246, 248};
+    constexpr std::array<int, 3> amberBgr{40, 200, 255};
+    constexpr std::array<int, 3> outlineBgr{18, 22, 16};
+    blendMask(frame, clip, haloMask_, outlineBgr);
+    blendMask(frame, clip, opacityMask_, target ? amberBgr : whiteBgr);
     return true;
 }

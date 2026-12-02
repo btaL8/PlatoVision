@@ -128,4 +128,5 @@ private:
     SpinIndicatorHistory previewDial_;
     cv::Rect dialTable_;
     cv::Mat opacityMask_;
+    cv::Mat haloMask_;
 };
