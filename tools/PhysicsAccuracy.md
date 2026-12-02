@@ -147,3 +147,33 @@ were not changed.
 The engine now reflects at four cushions (it previously stopped after three) and the live preview
 draws the leg after the fourth rebound. The recorder saves up to four contacts per shot so that the
 fourth rebound can be measured; the fitting worker and the replay format still use the first three.
+
+## A physical cushion law and the data it needs (December 2026)
+
+`tools/tests/fit_cushion_physics.py` fits a planar cushion law with seven numbers shared by every
+rail and contact order: restitution falling with approach speed, rail friction that removes at
+most a fixed fraction of the contact slip (tangential speed plus spin) or a multiple of the normal
+impulse, and side spin that decays on the cloth and changes at each rail. A 3D rigid-ball model
+with contact height and swerve after the rail fitted worse and could not match the measured
+directions and speeds together.
+
+Scored on each session after fitting on the others (the built-in response was fitted on all of
+them, so it is scored in-sample), on 331 contacts with a known tip:
+
+| Direction error | Built-in | Planar law, held out |
+|---|---|---|
+| Mean | 0.95° | 0.93° |
+| Median | 0.33° | 0.42° |
+| 90th percentile | 2.64° | 2.69° |
+
+The law is better on 6 sessions and worse on 8. It generalizes as well as the per-rail
+response, but does not improve on it, so the engine is unchanged. The two models share their large
+errors (correlation 0.61), and errors are three times larger with side spin (1.4° against 0.45°
+centred).
+
+The recorded shots explain why no refit gets past this: every known tip is at mid height (no
+follow or draw), side spin is either 0 or a full 0.6 of the dial, and all but one shot with a
+charge reading is above 80%. Deceleration on the first leg is 1.2 table heights/s² on fast shots
+(still sliding) and 0.3 on slower ones (rolling), which is why a single drag value differed by 70%
+between sessions. `tools/tests/data_coverage.py` lists the tip and charge cells that the recorded
+shots cover; a model can be validated only in a covered cell.
