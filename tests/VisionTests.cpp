@@ -215,6 +215,20 @@ TEST(stick_artifacts_are_told_from_real_balls)
     CHECK(AimDetector::isStickArtifact(cv::Mat(plain.frame.size(), CV_8UC3, cv::Scalar(40, 70, 110)),
         stick, cue, atRail, r, bounds));
 
+    // Just inside the contact lines, where the measured stick ends: the
+    // cushion nose under the stick, not a ball. A red ball at the same spot
+    // half way along the stick is real.
+    const cv::Point2f stickEnd = cue - plain.aim * (stick.farthest - 0.5f * r);
+    const cv::Rect2f endBounds(stickEnd.x + 0.3f * r, 600.0f, 400.0f, 1000.0f);
+    CHECK(AimDetector::isStickArtifact(plain.frame, stick, cue, stickEnd, r, endBounds));
+    {
+        auto scene = renderScene(cue, degrees, {300, 1900}, true, {14.0f, 0.0f, true});
+        const cv::Point2f ball = cue - scene.aim * (12.0f * r);
+        cv::circle(scene.frame, ball, cvRound(r), cv::Scalar(30, 30, 200), cv::FILLED, cv::LINE_AA);
+        const cv::Rect2f nearBall(ball.x + 0.3f * r, 600.0f, 400.0f, 1000.0f);
+        CHECK(!AimDetector::isStickArtifact(scene.frame, stick, cue, ball, r, nearBall));
+    }
+
     // A red ball and a green ball (darker than the felt, as in the game)
     // under the stick, 12 radii behind.
     for (const auto& color : {cv::Scalar(30, 30, 200), cv::Scalar(20, 90, 40)})

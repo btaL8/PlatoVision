@@ -631,6 +631,13 @@ bool AimDetector::isStickArtifact(const cv::Mat& bgr, const CueStickAxis& stick,
         contactBounds.y - ballCenter.y, ballCenter.y - (contactBounds.y + contactBounds.height)});
     if (!contactBounds.empty() && outside > 0.4f * radius)
         return true;
+    // The stick leaves the felt where it crosses the cushion nose, just inside
+    // the contact lines; the edge of the felt and the rail there read as a
+    // circle on the stick 1.5-2.5 radii before its measured end (161 of 167 kept
+    // on-stick balls in a recorded game).
+    const float behind = (cueCenter - ballCenter).dot(stick.direction);
+    if (!contactBounds.empty() && outside > -radius && behind >= stick.farthest - 2.5f * radius)
+        return true;
     // Felt within 0.8 radii of the center, matching the felt further out,
     // cannot be inside a ball of this size. A green ball is darker than
     // the felt around it, so the color match keeps it.
