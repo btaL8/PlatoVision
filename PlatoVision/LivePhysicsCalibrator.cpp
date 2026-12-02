@@ -69,6 +69,33 @@ namespace
         return true;
     }
 
+    // Name what makes safeInterval fail, for the shot log.
+    std::string obstacleOnPath(const TableModel& table, std::span<const DetectedBall> obstacles,
+        cv::Point2f a, cv::Point2f b)
+    {
+        for (const auto& ball : obstacles)
+            if (!ball.isCueBall && distanceToSegment(ball.center, a, b) <
+                    ball.radius + 1.15 * table.ballRadius)
+                return "an object ball";
+        for (const auto& pocket : table.pockets)
+        {
+            const double distance = distanceToSegment(pocket.center, a, b);
+            if (distance >= pocket.radius + 0.5 * table.ballRadius)
+                continue;
+            const auto& bounds = table.bounds;
+            const float rows = (pocket.center.y - bounds.y) / (std::max)(bounds.height, 1.0f);
+            const char* row = rows < 0.25f ? "top" : rows > 0.75f ? "bottom" : "middle";
+            const char* side = pocket.center.x < bounds.x + 0.5f * bounds.width ? "left" : "right";
+            std::ostringstream name;
+            name.imbue(std::locale::classic());
+            name << "the " << row << '-' << side << " pocket (" << std::fixed << std::setprecision(1)
+                 << distance / table.ballRadius << " ball radii from the path; limit "
+                 << (pocket.radius + 0.5 * table.ballRadius) / table.ballRadius << ")";
+            return name.str();
+        }
+        return "an obstacle";
+    }
+
     struct Launch
     {
         cv::Rect rect;
@@ -192,39 +219,62 @@ namespace
     }
 
     // Validate observed contact order and exclude tracks which turn between rails.
-    void validatePrefix(Shot& shot)
+    // Returns why the first rejected contact, or the contact-free track, was
+    // dropped. Empty when everything recorded is kept.
+    std::string validatePrefix(Shot& shot)
     {
         const auto radius = shot.launch.table.ballRadius;
         auto start = shot.launch.stationaryCenter;
         double startTime = shot.launch.timestamp;
         std::size_t clean = 0;
+        std::ostringstream reason;
+        reason.imbue(std::locale::classic());
+        reason << std::fixed << std::setprecision(1);
         for (const auto& contact : shot.contacts)
         {
             const auto end = contact.sample.impactPosition;
             const auto ray = end - start;
-            if (cv::norm(ray) < 4.0 * radius ||
-                !safeInterval(shot.launch.table, shot.launch.obstacles, start, end))
+            const auto leg = "contact " + std::to_string(clean + 1) + ": ";
+            if (cv::norm(ray) < 4.0 * radius)
+            {
+                reason << leg << "the leg is shorter than four ball radii";
                 break;
-            if (std::abs(TrajectoryValidator::signedDirectionError(
-                    ray, contact.sample.incomingVelocity)) > 3.0)
+            }
+            if (!safeInterval(shot.launch.table, shot.launch.obstacles, start, end))
+            {
+                reason << leg << "the leg passes near "
+                       << obstacleOnPath(shot.launch.table, shot.launch.obstacles, start, end);
                 break;
+            }
+            const double turn = TrajectoryValidator::signedDirectionError(ray, contact.sample.incomingVelocity);
+            if (std::abs(turn) > 3.0)
+            {
+                reason << leg << "the incoming direction differs from the leg by " << std::abs(turn)
+                       << " degrees (limit 3)";
+                break;
+            }
 
             int support = 0;
-            bool straight = true;
+            double bend = 0.0;
             for (const auto& sample : shot.samples)
             {
                 if (sample.timestamp <= startTime + 0.025 ||
                     sample.timestamp >= contact.timestamp - 0.025)
                     continue;
                 ++support;
-                if (distanceToSegment(sample.position, start, end) > 0.35 * radius)
-                {
-                    straight = false;
-                    break;
-                }
+                bend = (std::max)(bend, distanceToSegment(sample.position, start, end));
             }
-            if (!straight || support < 3)
+            if (bend > 0.35 * radius)
+            {
+                reason << leg << "the track bends " << bend / radius
+                       << " ball radii off the straight leg (limit 0.35)";
                 break;
+            }
+            if (support < 3)
+            {
+                reason << leg << "only " << support << " samples on the leg (at least 3)";
+                break;
+            }
 
             ++clean;
             start = end;
@@ -246,13 +296,22 @@ namespace
         if (shot.contacts.empty())
         {
             if (shot.samples.size() < 3)
-                return;
+                return reason.str();
             const auto end = shot.samples.back().position;
-            if (cv::norm(end - start) < 4.0 * radius ||
-                !safeInterval(shot.launch.table, shot.launch.obstacles, start, end) ||
-                std::any_of(shot.samples.begin(), shot.samples.end(), [&](const MotionSample& point)
+            const auto prefix = reason.str().empty() ? std::string("no cushion contact") : reason.str();
+            reason.str({});
+            if (cv::norm(end - start) < 4.0 * radius)
+                reason << prefix << "; the track is shorter than four ball radii";
+            else if (!safeInterval(shot.launch.table, shot.launch.obstacles, start, end))
+                reason << prefix << "; the track passes near "
+                       << obstacleOnPath(shot.launch.table, shot.launch.obstacles, start, end);
+            else if (std::any_of(shot.samples.begin(), shot.samples.end(), [&](const MotionSample& point)
                     { return distanceToSegment(point.position, start, end) > 0.35 * radius; }))
+                reason << prefix << "; the track is not straight";
+            if (!reason.str().empty())
                 shot.samples.clear();
+            else if (prefix != "no cushion contact")
+                reason << prefix;
         }
 
         if (shot.observedRest && !shot.samples.empty())
@@ -276,6 +335,7 @@ namespace
                 furthest = (std::max)(furthest, progress);
             }
         }
+        return reason.str();
     }
 }
 
@@ -412,7 +472,9 @@ struct LivePhysicsCalibrator::State
                 }
                 if (item)
                 {
-                    validatePrefix(*item);
+                    const auto observed = item->contacts.size();
+                    const auto reason = validatePrefix(*item);
+                    const double launched = item->launch.timestamp;
                     if (!item->contacts.empty() || item->samples.size() >= 3)
                     {
                         const auto path = session / (std::to_string(++count) + ".csv");
@@ -424,8 +486,15 @@ struct LivePhysicsCalibrator::State
                                 (item->spinKey ? "manual" : "unknown");
                             std::cout << "Saved shot " << count << " | Spin: " << source
                                 << " | Key: " << item->spinKey << '\n';
+                            if (!reason.empty())
+                                logEvent(launched, "shot " + std::to_string(count) + " kept " +
+                                    std::to_string(item->contacts.size()) + " of " +
+                                    std::to_string(observed) + " contacts; " + reason);
                         }
                     }
+                    else
+                        logEvent(launched, "not saved; " +
+                            (reason.empty() ? std::string("fewer than three track samples") : reason));
                 }
                 if (std::chrono::steady_clock::now() >= nextReload)
                 {
@@ -457,6 +526,29 @@ struct LivePhysicsCalibrator::State
             ready.notify_all();
             std::cerr << "Live calibration worker: " << e.what() << '\n';
         }
+    }
+
+    // Explain shots that are lost or shortened, in the console and in
+    // events.csv in the session directory. Called from both threads.
+    void logEvent(double captureTime, const std::string& text)
+    {
+        std::lock_guard lock(logMutex);
+        std::cout << "Shot log at capture t=" << std::fixed << std::setprecision(3) << captureTime
+            << " s: " << text << '\n' << std::defaultfloat;
+        if (!eventLog.is_open())
+        {
+            std::error_code error;
+            std::filesystem::create_directories(session, error);
+            const bool fresh = !std::filesystem::exists(session / "events.csv");
+            eventLog.open(session / "events.csv", std::ios::app);
+            eventLog.imbue(std::locale::classic());
+            if (fresh)
+                eventLog << "capture_time_s,event\n";
+        }
+        std::string field = text;
+        std::replace(field.begin(), field.end(), ',', ';');
+        eventLog << std::fixed << std::setprecision(3) << captureTime << ',' << field << '\n';
+        eventLog.flush();
     }
 
     void finish()
@@ -507,6 +599,10 @@ struct LivePhysicsCalibrator::State
     SpinIndicatorHistory previewTip;
     std::optional<SpinReading> stableTip;
     std::optional<double> lastConfirmedDial;
+    std::mutex logMutex;
+    std::ofstream eventLog;
+    // The cue rested long enough to aim since it last moved.
+    bool restedBeforeMove = false;
     std::atomic<int> nextSpinKey{0};
     std::atomic<std::shared_ptr<const LivePhysicsProfile>> activeProfile;
     std::jthread worker;
@@ -578,6 +674,7 @@ void LivePhysicsCalibrator::interrupt()
     s.resetLaunchMotion();
     s.stationarySince.reset();
     s.waitingForRest = false;
+    s.restedBeforeMove = false;
 }
 
 std::shared_ptr<const LivePhysicsProfile> LivePhysicsCalibrator::profile() const
@@ -636,6 +733,13 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
         }
         if (interrupted || shot.samples.size() >= 720)
         {
+            if (!sameLayout(rect, shot.launch.rect))
+                s.logEvent(timestamp, "track ended after " + std::to_string(shot.contacts.size()) +
+                    " contacts; the table layout changed");
+            else if (interrupted)
+                s.logEvent(timestamp, "track ended after " + std::to_string(shot.contacts.size()) +
+                    " contacts; the cue reached " + obstacleOnPath(shot.launch.table,
+                        shot.launch.obstacles, previous->position, position));
             // A ball or pocket interaction terminates the cue-only track.
             if (!shot.contacts.empty())
             {
@@ -760,10 +864,22 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
             s.armed.reset();
             s.resetLaunchMotion();
             s.stationarySince.reset();
+            s.restedBeforeMove = false;
             return;
         }
+        s.logEvent(timestamp, "not recorded; the launch path passes near " +
+            obstacleOnPath(s.armed->table, s.armed->obstacles, s.armed->stationaryCenter, position));
+        s.restedBeforeMove = false;
         s.armed.reset();
         s.resetLaunchMotion();
+    }
+
+    // A shot starts only from an aim confirmed while the cue was still.
+    if (motion.velocity && !s.waitingForRest && !s.armed && s.restedBeforeMove)
+    {
+        s.logEvent(timestamp, "not recorded; the cue moved without a guide line confirmed at rest "
+            "(expected when it is not your shot)");
+        s.restedBeforeMove = false;
     }
 
     if (changed || motion.moving)
@@ -776,6 +892,7 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
     if (timestamp - *s.stationarySince < 0.08)
         return;
     s.waitingForRest = false;
+    s.restedBeforeMove = true;
     if (aim.valid && aim.confidence >= 0.70f)
     {
         double powerTime = timestamp;

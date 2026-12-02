@@ -363,6 +363,7 @@ MigrationBackup/
 FodyWeavers.xsd
 # Local live calibration data and Python environment
 /live-calibration-data/
+/recordings/
 /.venv/
 __pycache__/
 

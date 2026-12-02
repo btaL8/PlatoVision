@@ -24,6 +24,10 @@ Launch PlatoVision from the repository root in a second terminal.
 .\tools\Start-LivePhysicsCalibration.ps1 -Python .\.venv\Scripts\python.exe
 ```
 
+Add `-Record` to also save the phone video to `recordings\<date>_<time>.mp4`. The video is copied
+as received, so recording adds almost no load. It can be replayed through the analysis with
+`build\Releaseeplay_video.exe`.
+
 The launcher opens the timestamped mode and runs the Python worker in a separate, lower-priority process. It checks for new shots every two minutes and runs one final check when PlatoVision closes. Each restart creates a new session. Use similar table layouts across sessions and vary the approach angle. The validation split keeps every shot from a session in a single partition.
 
 ## Capture and check 60 FPS
@@ -95,3 +99,13 @@ folder aside and record new sessions before fitting a new profile.
 Shot files now also keep up to 0.25 s of cue samples after the last accepted contact as
 `tail_point` rows. The worker ignores them. They let `remeasure_contacts` measure that contact
 again later (see [CalibrationRevalidation.md](CalibrationRevalidation.md)).
+
+## Why a shot was not saved
+
+The console prints a `Shot log` line, and `events.csv` in the session directory records it, whenever
+a shot is not recorded, not saved, or saved with fewer contacts than were observed. Typical reasons:
+
+- the cue moved without a guide line confirmed at rest (also expected on the opponent's shot);
+- the launch path or a leg passes within the margin of a named pocket or an object ball;
+- the measured incoming direction differs from the straight leg by more than 3 degrees;
+- the track bends more than 0.35 ball radii, or has fewer than three samples on a leg.

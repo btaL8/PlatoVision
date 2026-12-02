@@ -39,6 +39,42 @@ namespace
     }
 }
 
+TEST(recorder_logs_why_a_shot_was_not_recorded)
+{
+    const auto directory = std::filesystem::temp_directory_path() / "platovision-recorder-log-test";
+    std::filesystem::remove_all(directory);
+    const auto rect = testing::referenceRect();
+    const float radius = 0.028f * rect.width;
+    const auto table = TableGeometry{}.build(rect, testing::referencePockets(rect), radius);
+
+    // The cue rests and then moves, but no guide line was ever read.
+    const cv::Point2f start(540.0f, 1000.0f), velocity(900.0f, -150.0f);
+    std::filesystem::path session;
+    {
+        LivePhysicsCalibrator calibrator(directory);
+        session = calibrator.sessionDirectory();
+        MotionTracker tracker;
+        for (int i = 0; i <= 30; ++i)
+        {
+            const double t = i / 60.0;
+            const auto position = t > 0.3 ? start + velocity * static_cast<float>(t - 0.3) : start;
+            const auto motion = tracker.observeCue(position, t, table);
+            calibrator.observe(t, rect, table, DetectedBall{position, radius, 1.0f, true}, position,
+                {}, DetectedAim{}, std::nullopt, motion);
+        }
+    }
+
+    std::ifstream log(session / "events.csv");
+    std::vector<std::string> lines;
+    for (std::string line; std::getline(log, line);)
+        lines.push_back(line);
+    CHECK(lines.size() == 2);
+    CHECK(lines.size() == 2 && lines[0] == "capture_time_s,event" &&
+        lines[1].find("not recorded; the cue moved without a guide line") != std::string::npos);
+    log.close();
+    std::filesystem::remove_all(directory);
+}
+
 TEST(recorder_keeps_samples_after_the_last_contact)
 {
     const auto directory = std::filesystem::temp_directory_path() / "platovision-recorder-test";
