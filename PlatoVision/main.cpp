@@ -22,6 +22,7 @@
 #include "TrajectoryValidator.h"
 #include "TrajectoryErrorAnalyzer.h"
 #include "LivePhysicsCalibrator.h"
+#include "ShotCoverage.h"
 #include "StreamRecorder.h"
 #include "VideoReplay.h"
 extern "C" {
@@ -814,7 +815,8 @@ static void printUsage()
         " [max_endpoint_error_px max_direction_error_deg]\n"
         "  PlatoVision --analyze-cue-replays replay.csv [--live-profile path]\n"
         "  PlatoVision --replay <recording.mp4> <directory> [--show]\n"
-        "                                      analyze every frame of a recorded game into <directory>/sessions\n";
+        "                                      analyze every frame of a recorded game into <directory>/sessions\n"
+        "  PlatoVision --coverage <directory>  recorded rebounds by tip position and charge, and the next needed\n";
 }
 
 int main(int argc, char* argv[])
@@ -842,6 +844,21 @@ int main(int argc, char* argv[])
                 return 2;
             }
             return TrajectoryErrorAnalyzer::analyzeCsv(argv[2], profile.get());
+        }
+        printUsage();
+        return 2;
+    }
+
+    if (command == "--coverage")
+    {
+        // Which tip positions and charges the recorded rebounds cover
+        // (tools/RecordingPlan.md).
+        if (argc == 3)
+        {
+            ShotCoverage coverage;
+            coverage.load(std::filesystem::path(argv[2]) / "sessions");
+            std::cout << coverage.table();
+            return 0;
         }
         printUsage();
         return 2;

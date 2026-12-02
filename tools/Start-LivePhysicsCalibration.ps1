@@ -46,15 +46,25 @@ try {
         }
     }
 
-    if ($engineResult -ne 0) {
-        exit $engineResult
+    if ($recording -and -not (Test-Path -LiteralPath $recording)) {
+        # PlatoVision ended before it could complete the file. The partial
+        # recording is readable up to its last complete fragment.
+        $partial = [System.IO.Path]::ChangeExtension($recording, ".part.mp4")
+        if (Test-Path -LiteralPath $partial) {
+            Move-Item -LiteralPath $partial -Destination $recording
+        }
     }
+    # Import even when PlatoVision reported an error, for example a lost
+    # stream: the frames recorded until then are still a game.
     if ($recording -and (Test-Path -LiteralPath $recording)) {
         # The recording keeps every frame; its replay saves the shots that the
         # live analysis dropped and replaces this game's live session.
         $newSessions = @(Get-ChildItem -LiteralPath (Join-Path $directory "sessions") -Directory |
             Where-Object { $sessionsBefore -notcontains $_.Name } | ForEach-Object Name)
         & (Join-Path $PSScriptRoot "Import-Recording.ps1") -Recording $recording -Replace $newSessions -Engine $enginePath
+    }
+    if ($engineResult -ne 0) {
+        exit $engineResult
     }
     # The collector flushes the last completed shot when PlatoVision exits.
     & $pythonPath $scriptPath $directory --engine $enginePath

@@ -2,6 +2,7 @@
 
 #include "TrajectoryValidator.h"
 #include "SpinIndicator.h"
+#include "ShotCoverage.h"
 
 #include <algorithm>
 #include <atomic>
@@ -457,11 +458,37 @@ struct LivePhysicsCalibrator::State
         worker.join();
     }
 
+    void reportCoverage(ShotCoverage& coverage, const Shot& shot) const
+    {
+        const auto cell = ShotCoverage::cellFor(
+            shot.spinReading ? std::optional(shot.spinReading->tip) : std::nullopt, shot.launch.power);
+        if (shot.contacts.empty())
+            std::cout << "Coverage: not counted (no cushion contact)";
+        else if (!cell)
+            std::cout << "Coverage: not counted ("
+                << (shot.spinReading ? "no charge reading" : "no dial reading") << ')';
+        else
+        {
+            coverage.add(*cell, session.filename().string());
+            std::cout << "Coverage: " << coverage.progress(*cell);
+        }
+        if (const auto next = coverage.nextNeeded())
+            std::cout << " | Next: " << coverage.progress(*next);
+        else
+            std::cout << " | All planned conditions are covered";
+        std::cout << '\n';
+    }
+
     void run(std::stop_token stop)
     {
         try
         {
             std::filesystem::create_directories(session);
+            // Shots already recorded, by tip position and charge, so each
+            // saved shot can say which condition it adds to.
+            ShotCoverage coverage;
+            coverage.load(directory / "sessions");
+            std::cout << coverage.table();
             const auto approved = directory / "approved.profile";
             std::filesystem::file_time_type lastProfileTime{};
             auto nextReload = std::chrono::steady_clock::now();
@@ -497,6 +524,7 @@ struct LivePhysicsCalibrator::State
                                 (item->spinKey ? "manual" : "unknown");
                             std::cout << "Saved shot " << count << " | Spin: " << source
                                 << " | Key: " << item->spinKey << '\n';
+                            reportCoverage(coverage, *item);
                             if (!reason.empty())
                                 logEvent(launched, "shot " + std::to_string(count) + " kept " +
                                     std::to_string(item->contacts.size()) + " of " +

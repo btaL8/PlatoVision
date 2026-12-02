@@ -26,7 +26,11 @@ try {
     $staging = Join-Path $data ("replay-staging-{0:yyyyMMddHHmmss}" -f (Get-Date))
 
     Write-Host "Analyzing every frame of $recordingPath ..."
+    # A recording cut short ends in a damaged packet; the decoder reports it
+    # on stderr, which must not stop the import. The exit code decides.
+    $ErrorActionPreference = "Continue"
     & $enginePath --replay $recordingPath $staging
+    $ErrorActionPreference = "Stop"
     if ($LASTEXITCODE -ne 0) {
         throw "The replay failed ($LASTEXITCODE)."
     }

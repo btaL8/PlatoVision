@@ -54,6 +54,9 @@
     <ClCompile Include="VideoReplay.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="ShotCoverage.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="SpinIndicator.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -93,6 +96,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="VideoReplay.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="ShotCoverage.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="SpinIndicator.h">

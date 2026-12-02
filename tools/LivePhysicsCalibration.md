@@ -29,6 +29,14 @@ as received, so recording adds almost no load. When PlatoVision closes, the reco
 again frame by frame and its shots replace this session's live shots, so shots that the live
 analysis dropped are kept (see `tools\Import-Recording.ps1`).
 
+Close PlatoVision with Esc or its window rather than Ctrl+C, so the recording is completed. If
+PlatoVision ends before that, the launcher imports the partial `.part.mp4` up to its last complete
+fragment.
+
+At start the console prints which tip positions and charges the recorded rebounds already cover,
+and each saved shot reports the condition it adds to and the next one needed. The order and how to
+take the shots are in [RecordingPlan.md](RecordingPlan.md).
+
 The launcher opens the timestamped mode and runs the Python worker in a separate, lower-priority process. It checks for new shots every two minutes and runs one final check when PlatoVision closes. Each restart creates a new session. Use similar table layouts across sessions and vary the approach angle. The validation split keeps every shot from a session in a single partition.
 
 ## Capture and check 60 FPS

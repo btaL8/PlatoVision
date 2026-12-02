@@ -146,6 +146,7 @@
     <ClCompile Include="TrajectoryValidator.cpp" />
     <ClCompile Include="TrajectoryErrorAnalyzer.cpp" />
     <ClCompile Include="TrajectoryPrecision.cpp" />
+    <ClCompile Include="ShotCoverage.cpp" />
     <ClCompile Include="SpinIndicator.cpp" />
     <ClCompile Include="StreamRecorder.cpp" />
     <ClCompile Include="VideoReplay.cpp" />
@@ -168,6 +169,7 @@
     <ClInclude Include="TrajectoryValidator.h" />
     <ClInclude Include="TrajectoryErrorAnalyzer.h" />
     <ClInclude Include="TrajectoryPrecision.h" />
+    <ClInclude Include="ShotCoverage.h" />
     <ClInclude Include="SpinIndicator.h" />
     <ClInclude Include="StreamRecorder.h" />
     <ClInclude Include="VideoReplay.h" />
