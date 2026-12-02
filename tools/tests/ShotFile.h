@@ -147,6 +147,11 @@ namespace shotfile
         shot.points.erase(std::unique(shot.points.begin(), shot.points.end(),
             [](const MotionSample& a, const MotionSample& b) { return a.timestamp == b.timestamp; }),
             shot.points.end());
+        // Saved while the live window was 0.20 s: the last dial reading,
+        // still current under dialFreshSeconds, is the shot's spin.
+        if (!shot.tip && shot.staleTip && shot.dialAge && *shot.dialAge >= 0.0 &&
+            *shot.dialAge <= dialFreshSeconds)
+            shot.tip = shot.staleTip;
         // The worker uses the dial reading when present, else the keypad label.
         if (shot.tip)
         {

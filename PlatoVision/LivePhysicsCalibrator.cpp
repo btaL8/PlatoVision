@@ -807,7 +807,7 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
         }
         // A partial reading behind the cue shaft can confirm a setting, but
         // a single one cannot cancel a setting read on a clear dial.
-        else if (s.stableTip && (timestamp - s.stableTip->timestamp > 0.20 ||
+        else if (s.stableTip && (timestamp - s.stableTip->timestamp > dialFreshSeconds ||
             (reading && !(reading->partial && !s.stableTip->partial) &&
                 (reading->key() != s.stableTip->key() ||
                  cv::norm(reading->tip - s.stableTip->tip) > 0.08))))
@@ -870,7 +870,7 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
             const auto& launch = s.shot->launch;
             if (s.stableTip && (!s.shot->spinKey || s.shot->spinKey == s.stableTip->key()) &&
                 s.stableTip->timestamp <= launch.lastStationary &&
-                launch.firstMoving - s.stableTip->timestamp <= 0.20)
+                launch.firstMoving - s.stableTip->timestamp <= dialFreshSeconds)
             {
                 s.shot->spinReading = s.stableTip;
                 s.shot->spinKey = s.stableTip->key();

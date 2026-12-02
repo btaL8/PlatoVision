@@ -486,7 +486,7 @@ namespace
 }
 
 CueStickAxis AimDetector::measureCueStick(const cv::Mat& bgr, cv::Point2f center, float radius,
-    cv::Point2f direction)
+    cv::Point2f direction, float minSpan)
 {
     CueStickAxis result;
     const float length = static_cast<float>(cv::norm(direction));
@@ -604,12 +604,58 @@ CueStickAxis AimDetector::measureCueStick(const cv::Mat& bgr, cv::Point2f center
     result.direction = axis;
     result.point = point;
     result.span = hi - lo;
+    result.nearest = 1e9f;
+    for (const auto& p : midpoints)
+    {
+        const float behind = (center - p).dot(axis);
+        result.nearest = (std::min)(result.nearest, behind);
+        result.farthest = (std::max)(result.farthest, behind);
+    }
     result.samples = static_cast<int>(midpoints.size());
     result.residual = static_cast<float>(std::sqrt(squares / midpoints.size()));
     result.centerOffset = static_cast<float>(std::abs((center - point).cross(axis)));
-    result.valid = result.span >= 12.0f * radius && result.residual <= 0.12f * radius &&
+    result.valid = result.span >= minSpan * radius && result.residual <= 0.12f * radius &&
         result.centerOffset <= 0.6f * radius && axis.dot(direction) >= std::cos(3.0 * CV_PI / 180.0);
     return result;
+}
+
+bool AimDetector::isStickArtifact(const cv::Mat& bgr, const CueStickAxis& stick,
+    cv::Point2f cueCenter, cv::Point2f ballCenter, float radius, const cv::Rect2f& contactBounds)
+{
+    if (bgr.empty() || bgr.type() != CV_8UC3 || radius <= 0.0f ||
+        !stick.covers(cueCenter, ballCenter, 0.9f * radius, 1.5f * radius))
+        return false;
+    // Where the stick crosses the rail: no ball center can sit in the cushion.
+    const float outside = (std::max)({contactBounds.x - ballCenter.x,
+        ballCenter.x - (contactBounds.x + contactBounds.width),
+        contactBounds.y - ballCenter.y, ballCenter.y - (contactBounds.y + contactBounds.height)});
+    if (!contactBounds.empty() && outside > 0.4f * radius)
+        return true;
+    // Felt within 0.8 radii of the center, matching the felt further out,
+    // cannot be inside a ball of this size. A green ball is darker than
+    // the felt around it, so the color match keeps it.
+    const cv::Point2f across(-stick.direction.y, stick.direction.x);
+    auto color = [&](cv::Point2f p)
+    {
+        const int x = cvRound(p.x), y = cvRound(p.y);
+        return x < 0 || y < 0 || x >= bgr.cols || y >= bgr.rows
+            ? cv::Vec3i(-999, -999, -999) : cv::Vec3i(bgr.at<cv::Vec3b>(y, x));
+    };
+    // Six points 0.78 radii from the center, three on each side of the stick,
+    // so a table line or the stick's own edge under one does not decide.
+    for (const float side : {-1.0f, 1.0f})
+        for (const float along : {-0.35f, 0.0f, 0.35f})
+        {
+            const cv::Point2f base = ballCenter + stick.direction * (along * radius);
+            const cv::Point2f near = base + across * (side * 0.7f * radius);
+            const cv::Point2f far = base + across * (side * 2.0f * radius);
+            if (feltness(bgr, near) < 25.0f || feltness(bgr, far) < 25.0f)
+                continue;
+            const auto difference = color(near) - color(far);
+            if (std::abs(difference[0]) + std::abs(difference[1]) + std::abs(difference[2]) < 60)
+                return true;
+        }
+    return false;
 }
 
 DetectedAim AimDetector::detect(
@@ -648,15 +694,19 @@ DetectedAim AimDetector::detect(
     // under eight radii on recorded games); the stick behind the ball lies on
     // the same line within 0.03 degrees and is read to about 0.02. Weight the
     // two by the square of their measured lengths, so the stick decides on
-    // short guides and a long guide keeps its say.
+    // short guides and a long guide keeps its say. A stick seen for only 6-12
+    // radii (pulled back past the rail) is off the shot line by up to 0.4
+    // degrees at the 90th percentile, so it is used only against a guide
+    // shorter than 8 radii, which is worse.
     auto withCueStick = [&](DetectedAim aim)
     {
         if (!aim.valid || frame.type() != CV_8UC3)
             return aim;
-        const auto stick = measureCueStick(frame, aim.start, ballRadius, aim.direction);
+        const float guideLength = static_cast<float>(cv::norm(aim.end - aim.start));
+        const float minSpan = guideLength < 8.0f * ballRadius ? 6.0f : 12.0f;
+        const auto stick = measureCueStick(frame, aim.start, ballRadius, aim.direction, minSpan);
         if (!stick.valid)
             return aim;
-        const float guideLength = static_cast<float>(cv::norm(aim.end - aim.start));
         const float guideWeight = guideLength * guideLength;
         const float stickWeight = 4.0f * stick.span * stick.span;
         auto combined = aim.direction * guideWeight + stick.direction * stickWeight;
@@ -667,6 +717,7 @@ DetectedAim AimDetector::detect(
         aim.direction = combined;
         aim.end = aim.start + combined * guideLength;
         aim.angle = static_cast<float>(std::atan2(combined.y, combined.x) * 180.0 / CV_PI);
+        aim.stick = stick;
         return aim;
     };
 

@@ -636,8 +636,13 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
         return stats;
     }
 
+    // The stick's tip and its crossing of the rail can be read as balls.
     std::erase_if(balls, [&](const DetectedBall& ball)
-        { return isRailGuideRing(frame, table.bounds, aim, ball); });
+    {
+        return isRailGuideRing(frame, table.bounds, aim, ball) || (!ball.isCueBall &&
+            AimDetector::isStickArtifact(frame, aim.stick, aim.start, ball.center, refinedCue.radius,
+                table.bounds));
+    });
     clock.mark(PipelineStage::Aim);
     if (!calibration_ || !mediaTime)
         stats.shotPower = readShotPower(frame, stats.tableRect);
@@ -667,7 +672,10 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     auto prediction = predictCue(stats.tableRect, predictionTable, balls, refinedCue, aim,
         power, sampleTime, profile.get(), sideSpin);
     clock.mark(PipelineStage::Prediction);
-    stats.predictionValid = drawPrediction(frame, stats.tableRect, predictionTable, prediction);
+    // On recorded games a guide of 15 radii or more is read to 0.1 degree at
+    // the 90th percentile, like the stick; shorter guides alone drift more.
+    stats.aimSteady = aim.stick.valid || cv::norm(aim.end - aim.start) >= 15.0f * refinedCue.radius;
+    stats.predictionValid = drawPrediction(frame, stats.tableRect, predictionTable, prediction, stats.aimSteady);
     clock.mark(PipelineStage::Drawing);
     stats.prediction = std::move(prediction);
     return stats;
@@ -698,6 +706,11 @@ PhysicsResult TrajectoryPipeline::predictCue(
         cv::norm(cue.center - prior->center) > tolerance)
         return current;
 
+    // A stick-steadied aim moves under 0.02 degrees per frame at the 90th
+    // percentile on recorded games, so averaging it only adds lag.
+    if (aim.stick.valid)
+        return current;
+
     // This is the rounded 95th percentile of adjacent static-guide changes on
     // fit clips. Use just the previous raw sample so small changes cannot accumulate.
     constexpr double staticChangeDegrees = 0.115;
@@ -720,13 +733,14 @@ bool TrajectoryPipeline::drawPrediction(
     cv::Mat& frame,
     const cv::Rect& tableRect,
     const TableModel& table,
-    const PhysicsResult& prediction)
+    const PhysicsResult& prediction,
+    bool steadyAim)
 {
     if (!prediction.valid)
         return false;
 
-    const bool targetDrawn = drawPath(frame, tableRect, table, prediction.objectPath, true);
-    const bool cueDrawn = drawPath(frame, tableRect, table, prediction.cuePath, false);
+    const bool targetDrawn = drawPath(frame, tableRect, table, prediction.objectPath, true, steadyAim);
+    const bool cueDrawn = drawPath(frame, tableRect, table, prediction.cuePath, false, steadyAim);
     // Mark the pocket a drawn path ends in: green when the target goes in,
     // red when the cue ball would follow it (a scratch).
     constexpr std::array<int, 3> greenBgr{90, 225, 70};
@@ -783,7 +797,8 @@ bool TrajectoryPipeline::drawPath(
     const cv::Rect& tableRect,
     const TableModel& table,
     std::span<const TrajectorySegment> path,
-    bool target)
+    bool target,
+    bool steadyAim)
 {
     const auto drawable =
         TrajectoryValidator::drawablePrefix(path, table, table.ballRadius);
@@ -805,7 +820,10 @@ bool TrajectoryPipeline::drawPath(
     std::size_t legIndex = 0;
     for (const auto& leg : legs)
     {
-        const auto alpha = opacity[(std::min)(legIndex, opacity.size() - 1)];
+        // An unsteady aim draws at 60%, so the player can tell at a glance
+        // that the reading is less sure.
+        const int full = opacity[(std::min)(legIndex, opacity.size() - 1)];
+        const int alpha = steadyAim ? full : full * 3 / 5;
         strokes.emplace_back(&leg, alpha);
         if (leg.endType == CollisionType::Cushion)
             markers.push_back({leg.end, 1.1f * width, 0.0f, alpha});

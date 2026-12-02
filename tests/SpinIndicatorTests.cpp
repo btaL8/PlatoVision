@@ -114,10 +114,12 @@ TEST(spin_history_confirms_stable_readings_and_bridges_dropouts)
     CHECK(history.observe(at({0.42f, 0}, 1.05)));
     CHECK_NEAR(history.latest(1.05)->tip.x, 0.41f, 1e-5);
 
-    // A brief dropout keeps the last displayed tip, but not indefinitely.
+    // A brief dropout keeps the last displayed tip, but not indefinitely:
+    // the stroke hides the dial for about 0.3 s before the ball moves.
     CHECK(!history.observe(std::nullopt));
     CHECK(history.latest(1.20).has_value());
-    CHECK(!history.latest(1.30).has_value());
+    CHECK(history.latest(1.05 + 0.35).has_value());
+    CHECK(!history.latest(1.05 + dialFreshSeconds + 0.05).has_value());
     CHECK(!history.latest(1.00).has_value());
 
     // A jump to another key needs a second sample before it confirms.

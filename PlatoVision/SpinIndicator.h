@@ -13,6 +13,12 @@ struct SpinReading
     int key() const;
 };
 
+// How long a confirmed dial reading stays current after the dial is last
+// read. The dial is hidden by the stroke 0.27-0.35 s before the ball moves on
+// recorded shots; at 0.20 s those shots lost their side spin, and the first
+// rebound was off by 16 degrees (median) instead of 2.5.
+constexpr double dialFreshSeconds = 0.40;
+
 // Keep the raw pair for launch confirmation and the displayed tip for brief
 // dial dropouts. Supply samples from just one layout and one time source.
 class SpinIndicatorHistory

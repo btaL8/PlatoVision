@@ -74,6 +74,11 @@ namespace
 
     std::vector<std::pair<double, double>> throws;
     std::vector<double> travelRatios, restErrors;
+    // Shot power changes how far the ball runs and how it leaves a contact,
+    // so both summaries are also split by the charge reading.
+    std::vector<std::pair<double, double>> ratioByPower, throwByPower;
+
+    void summarizeByPower(const char* title, const std::vector<std::pair<double, double>>& values);
 
     void finishObject(const char* recording, const Tracked& shot)
     {
@@ -96,6 +101,8 @@ namespace
         const double side = degrees(shot.aim.predicted, cueTravel) >= 0.0 ? 1.0 : -1.0;
         const double error = side * degrees(shot.aim.predicted, observed);
         throws.emplace_back(cut, error);
+        if (shot.aim.power)
+            throwByPower.emplace_back(*shot.aim.power, error);
         std::printf("object,%s,%.3f,%.3f,cut_deg=%.2f,error_deg=%.3f,samples=%zu,travel_r=%.2f\n",
             recording, shot.launched, shot.aim.power.value_or(-1.0f), cut, error,
             shot.offsets.size(), travel / shot.aim.radius);
@@ -122,6 +129,7 @@ namespace
         const double r = shot.aim.radius;
         const double restError = cv::norm(shot.track.back() - path.back().end) / r;
         travelRatios.push_back(observed / predicted);
+        ratioByPower.emplace_back(*shot.aim.power, observed / predicted);
         restErrors.push_back(restError);
         std::printf("rest,%s,%.3f,%.3f,predicted_travel_r=%.2f,observed_travel_r=%.2f,"
             "ratio=%.3f,rest_error_r=%.2f,legs=%zu\n", recording, shot.launched, *shot.aim.power,
@@ -132,6 +140,22 @@ namespace
     {
         std::sort(values.begin(), values.end());
         return values.empty() ? 0.0 : values[values.size() / 2];
+    }
+
+    void summarizeByPower(const char* title, const std::vector<std::pair<double, double>>& values)
+    {
+        if (values.empty())
+            return;
+        std::fprintf(stderr, "\n%s by power\npower       shots  median\n", title);
+        for (const auto [low, high] : {std::pair{0.0, 0.4}, {0.4, 0.7}, {0.7, 0.9}, {0.9, 1.01}})
+        {
+            std::vector<double> bin;
+            for (const auto& [power, value] : values)
+                if (power >= low && power < high)
+                    bin.push_back(value);
+            if (!bin.empty())
+                std::fprintf(stderr, "%.1f-%-4.1f  %6zu  %6.3f\n", low, (std::min)(high, 1.0), bin.size(), median(bin));
+        }
     }
 }
 
@@ -307,5 +331,7 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "\ncue ball stops: %zu shots, observed/predicted travel median %.3f, "
             "resting point error median %.2f radii\n", travelRatios.size(), median(travelRatios),
             median(restErrors));
+    summarizeByPower("cue ball observed/predicted travel", ratioByPower);
+    summarizeByPower("object ball direction error (deg)", throwByPower);
     return 0;
 }

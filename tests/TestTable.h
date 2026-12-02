@@ -33,11 +33,18 @@ namespace testing
         cv::Point2f aim;
     };
 
+    struct SceneOptions
+    {
+        float guideLength = 14.0f;      // in ball radii from the cue ball center
+        float guideErrorDegrees = 0.0f; // the guide is drawn this far off the aim
+        bool stick = false;             // draw the cue stick behind the ball on the aim
+    };
+
     // Render a simplified portrait table: dark rails, green felt, black
     // pockets, a white cue ball with an anti-aliased white guide and one
-    // red object ball.
+    // red object ball, and optionally the cue stick.
     inline SyntheticScene renderScene(cv::Point2f cue, float aimDegreesFromDown,
-        cv::Point2f objectBall, bool guide = true)
+        cv::Point2f objectBall, bool guide = true, const SceneOptions& options = {})
     {
         constexpr int shift = 4;
         constexpr float scale = 1 << shift;
@@ -61,10 +68,24 @@ namespace testing
         scene.cue = cue;
         const double angle = aimDegreesFromDown * CV_PI / 180.0;
         scene.aim = cv::Point2f(static_cast<float>(std::sin(angle)), static_cast<float>(std::cos(angle)));
+        const double guideAngle = (aimDegreesFromDown + options.guideErrorDegrees) * CV_PI / 180.0;
+        const cv::Point2f guideDirection(static_cast<float>(std::sin(guideAngle)),
+            static_cast<float>(std::cos(guideAngle)));
         if (guide)
-            cv::line(scene.frame, fixed(cue + scene.aim * (1.3f * scene.radius)),
-                fixed(cue + scene.aim * (14.0f * scene.radius)), cv::Scalar(235, 240, 235), 2,
-                cv::LINE_AA, shift);
+            cv::line(scene.frame, fixed(cue + guideDirection * (1.3f * scene.radius)),
+                fixed(cue + guideDirection * (options.guideLength * scene.radius)),
+                cv::Scalar(235, 240, 235), 2, cv::LINE_AA, shift);
+        if (options.stick)
+        {
+            // A brown stick, 0.8 radii wide, from 2 to 30 radii behind the ball.
+            const cv::Point2f across(-scene.aim.y, scene.aim.x);
+            const float half = 0.4f * scene.radius;
+            const cv::Point2f nearEnd = cue - scene.aim * (2.0f * scene.radius);
+            const cv::Point2f farEnd = cue - scene.aim * (30.0f * scene.radius);
+            const std::vector<cv::Point> outline{fixed(nearEnd + across * half), fixed(farEnd + across * half),
+                fixed(farEnd - across * half), fixed(nearEnd - across * half)};
+            cv::fillConvexPoly(scene.frame, outline, cv::Scalar(40, 70, 110), cv::LINE_AA, shift);
+        }
         cv::circle(scene.frame, fixed(objectBall), cvRound(scene.radius * scale),
             cv::Scalar(30, 30, 200), cv::FILLED, cv::LINE_AA, shift);
         cv::circle(scene.frame, fixed(cue), cvRound(scene.radius * scale),

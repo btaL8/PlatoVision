@@ -38,6 +38,10 @@ struct LiveAnalysisStats
     bool cueFound = false;
     bool aimValid = false;
     float aimConfidence = 0.0f;
+    // The aim was held by the cue stick or a long guide; otherwise the
+    // preview is drawn fainter, since a short guide alone can be off by most
+    // of a degree.
+    bool aimSteady = false;
     std::optional<cv::Point2f> measuredCue;
     float cueRadius = 0.0f;
     bool localCueTrack = false;
@@ -106,14 +110,16 @@ private:
         cv::Mat& frame,
         const cv::Rect& tableRect,
         const TableModel& table,
-        const PhysicsResult& prediction);
+        const PhysicsResult& prediction,
+        bool steadyAim);
 
     bool drawPath(
         cv::Mat& frame,
         const cv::Rect& tableRect,
         const TableModel& table,
         std::span<const TrajectorySegment> path,
-        bool target);
+        bool target,
+        bool steadyAim);
 
     // Ring the pocket a drawn path ends in, outside the ring already drawn
     // around `inside`. Returns the ringed pocket.

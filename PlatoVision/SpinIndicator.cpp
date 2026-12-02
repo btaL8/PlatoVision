@@ -33,7 +33,7 @@ bool SpinIndicatorHistory::observe(const std::optional<SpinReading>& reading)
 
 std::optional<SpinReading> SpinIndicatorHistory::latest(double timestamp) const
 {
-    if (displayed_ && timestamp >= displayed_->timestamp && timestamp - displayed_->timestamp <= 0.20)
+    if (displayed_ && timestamp >= displayed_->timestamp && timestamp - displayed_->timestamp <= dialFreshSeconds)
         return displayed_;
     return std::nullopt;
 }

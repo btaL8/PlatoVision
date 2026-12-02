@@ -41,11 +41,15 @@ the sessions that record spin. Their large wide-of-prediction errors (for exampl
 show unrecorded side spin.
 
 When the dial is on screen, the reader reads it on every frame of the 60 FPS reference video. The
-recorder accepts a reading only if it was confirmed no more than 0.20 s before the cue moves. From
-this change on, a shot saved without a reading also stores `spin_age`. This is the time from the
-last confirmed dial reading to the first moving frame, or −1 if the dial was not read on this
-layout. After the next session, `rebound_error_report.py` reports these ages, which show whether the
-readings expire before launch or the dial is not visible.
+recorder accepts a reading only if it was confirmed no more than 0.40 s before the cue moves. A shot
+saved without a reading also stores `spin_age`. This is the time from the last confirmed dial
+reading to the first moving frame, or −1 if the dial was not read on this layout.
+
+The window was 0.20 s at first. The first 20 shots with a stored stale reading had ages of
+0.27–0.35 s: the stroke hides the dial for about 0.3 s before the ball moves. On the 12 of them with
+real side spin, the first rebound was off by 15.8° (median) without the reading and 2.5° with it,
+better on 10 of 12. The window is now 0.40 s (`dialFreshSeconds`), and the tools and the fitter use a
+stored stale reading within it.
 
 ## Guarding the reference shots
 

@@ -24,6 +24,8 @@ from sklearn.metrics import mean_absolute_error
 from sklearn.model_selection import GroupKFold
 
 
+# Matches dialFreshSeconds in PlatoVision/SpinIndicator.h.
+DIAL_FRESH_SECONDS = 0.40
 SCHEMA = "plato-live-v1"
 # Shots record up to four cushion contacts. The replay format and the fitted
 # rebound stages cover the first three.
@@ -159,8 +161,15 @@ def read_shot(path):
     if values["spin_tip"]:
         (tip,) = values["spin_tip"]
         if (len(tip) != 3 or np.linalg.norm(tip[:2]) > 1 or not spin_key or capture is None or
-                not 0 <= tip[2] <= capture[2] or capture[3] - tip[2] > 0.201):
+                not 0 <= tip[2] <= capture[2] or capture[3] - tip[2] > DIAL_FRESH_SECONDS + 0.001):
             raise ValueError("invalid spin indicator reading")
+    elif values["spin_age"] and capture is not None:
+        # Saved while the live window was 0.20 s: the last dial reading,
+        # still current under the 0.40 s window, is the shot's spin.
+        (age_row,) = values["spin_age"]
+        if (len(age_row) == 3 and 0 <= age_row[0] <= DIAL_FRESH_SECONDS and
+                np.linalg.norm(age_row[1:]) <= 1):
+            tip = np.array([age_row[1], age_row[2], capture[3] - age_row[0]])
     return Shot(path, meta, bounds, pockets, contacts, points, capture, spin_key, tip)
 
 

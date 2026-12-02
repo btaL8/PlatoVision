@@ -156,3 +156,72 @@ TEST(table_detection_follows_a_moved_or_resized_table)
     cv::rectangle(larger, grown, cv::Scalar(40, 140, 30), cv::FILLED);
     CHECK(pipeline.process(larger).tableRect == grown);
 }
+
+TEST(cue_stick_axis_lies_on_the_aim)
+{
+    for (const float degrees : {-38.0f, -12.6f, 0.0f, 7.3f, 21.9f, 44.0f})
+    {
+        const cv::Point2f cue(540.4f, 1500.7f);
+        const auto scene = renderScene(cue, degrees, {300, 1900}, true, {14.0f, 0.0f, true});
+        const auto stick = AimDetector::measureCueStick(scene.frame, cue, scene.radius, scene.aim);
+        CHECK(stick.valid);
+        CHECK_NEAR(angleBetween(stick.direction, scene.aim), 0.0, 0.05);
+        CHECK_NEAR(stick.nearest / scene.radius, 2.0, 0.75);
+        CHECK(stick.farthest / scene.radius > 25.0);
+    }
+}
+
+// The dancing preview in the recorded games came from short guides: a pixel
+// of edge error turns a guide a few radii long by most of a degree. The long
+// cue stick behind the ball must hold the aim on the shot line.
+TEST(cue_stick_steadies_a_short_skewed_guide)
+{
+    for (const float error : {-0.8f, 0.8f})
+    {
+        const cv::Point2f cue(540.4f, 1500.7f);
+        const auto scene = renderScene(cue, 17.0f, {300, 1900}, true, {4.5f, error, true});
+        const auto aim = AimDetector{}.detect(scene.frame, referenceRect(), cue, scene.radius);
+        CHECK(aim.valid);
+        CHECK_NEAR(angleBetween(aim.direction, scene.aim), 0.0, 0.08);
+    }
+    // Without the stick the same guide is followed, error and all.
+    const cv::Point2f cue(540.4f, 1500.7f);
+    const auto scene = renderScene(cue, 17.0f, {300, 1900}, true, {4.5f, 0.8f, false});
+    const auto aim = AimDetector{}.detect(scene.frame, referenceRect(), cue, scene.radius);
+    CHECK(aim.valid);
+    CHECK(angleBetween(aim.direction, scene.aim) > 0.4);
+}
+
+// The stick's tip and its rail crossing were read as balls; a real ball
+// under the stick must stay.
+TEST(stick_artifacts_are_told_from_real_balls)
+{
+    const cv::Point2f cue(540.4f, 1500.7f);
+    const float degrees = 12.0f;
+    const auto plain = renderScene(cue, degrees, {300, 1900}, true, {14.0f, 0.0f, true});
+    const auto stick = AimDetector::measureCueStick(plain.frame, cue, plain.radius, plain.aim);
+    CHECK(stick.valid);
+    const float r = plain.radius;
+    // Points on the stick over felt, the tip included.
+    for (const float behind : {2.3f, 10.0f, 22.0f})
+        CHECK(AimDetector::isStickArtifact(plain.frame, stick, cue, cue - plain.aim * (behind * r), r, {}));
+    // Off the stick: not the stick's business.
+    const cv::Point2f across(-plain.aim.y, plain.aim.x);
+    CHECK(!AimDetector::isStickArtifact(plain.frame, stick, cue, cue - plain.aim * (10.0f * r) + across * (3.0f * r), r, {}));
+
+    // Where the stick crosses a cushion: a center in the cushion is no ball.
+    const cv::Point2f atRail = cue - plain.aim * (20.0f * r);
+    const cv::Rect2f bounds(atRail.x + r, 600.0f, 400.0f, 1000.0f);
+    CHECK(AimDetector::isStickArtifact(cv::Mat(plain.frame.size(), CV_8UC3, cv::Scalar(40, 70, 110)),
+        stick, cue, atRail, r, bounds));
+
+    // A red ball and a green ball (darker than the felt, as in the game)
+    // under the stick, 12 radii behind.
+    for (const auto& color : {cv::Scalar(30, 30, 200), cv::Scalar(20, 90, 40)})
+    {
+        auto scene = renderScene(cue, degrees, {300, 1900}, true, {14.0f, 0.0f, true});
+        const cv::Point2f ball = cue - scene.aim * (12.0f * r) + across * (0.3f * r);
+        cv::circle(scene.frame, ball, cvRound(r), color, cv::FILLED, cv::LINE_AA);
+        CHECK(!AimDetector::isStickArtifact(scene.frame, stick, cue, ball, r, {}));
+    }
+}
