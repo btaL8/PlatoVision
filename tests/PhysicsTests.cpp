@@ -163,7 +163,9 @@ TEST(shot_power_limits_rolling_distance_with_cushion_loss)
     const auto table = referenceTable();
     // Offset from the middle so the ball meets the rail rather than a side pocket.
     const auto start = tableCenter(table) + cv::Point2f(0, 250);
-    constexpr float power = 0.40f;
+    // Weak enough that the ball stops before the far rail now that a rail
+    // takes no share of the distance budget.
+    constexpr float power = 0.35f;
     const auto travel = ReboundCalibration::shotTravelDistance(table.powerReferenceBounds, power);
     CHECK(travel.has_value());
 

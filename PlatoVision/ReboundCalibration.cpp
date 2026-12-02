@@ -392,23 +392,33 @@ namespace ReboundCalibration
             powerReferenceBounds.height <= 0.0f)
             return std::nullopt;
 
-        // Normalize by the reference rail span. Fit charge and per-contact
-        // travel loss jointly from the paths with measured charge and range.
+        // Normalize by the reference rail span. Fitted to where the cue ball
+        // stopped (or, for shots that reached a ball, where its measured speed
+        // would have carried it) in 81 tracked shots of three recordings,
+        // power 0.52-0.98, each recording held out in turn
+        // (tools/tests/cue_travel.py --keep=1.0). The budget is spent along
+        // the path; rails take no extra share (see cushionTravelRetention).
+        constexpr float travelAtZero = -0.24526f;
+        constexpr float travelPerPower = 2.50424f;
         constexpr float minMeasuredPower = 0.40f;
         if (*shotPower < minMeasuredPower)
         {
             // Below the measured range, approximate roll distance by kinetic
             // energy and anchor the estimate to the lowest measured pull.
             const float fraction = *shotPower / minMeasuredPower;
-            return fraction * fraction * (3.41451f * minMeasuredPower - 0.65750f) *
+            return fraction * fraction * (travelPerPower * minMeasuredPower + travelAtZero) *
                 powerReferenceBounds.height;
         }
-        return (3.41451f * *shotPower - 0.65750f) * powerReferenceBounds.height;
+        return (travelPerPower * *shotPower + travelAtZero) * powerReferenceBounds.height;
     }
 
     float cushionTravelRetention()
     {
-        return 0.85939f;
+        // The share of the distance budget left after a rail. The old 0.85939
+        // drew stopped full-power shots about 0.33 table heights short. Seven
+        // shots that stopped after 2-5 rails put the best free fit at 1.01-1.06
+        // per held-out recording; a rail cannot add travel, so it is held at 1.
+        return 1.0f;
     }
 
     std::optional<float> remainingVerticalTravel(
