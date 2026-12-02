@@ -7,6 +7,9 @@ struct SpinReading
 {
     cv::Point2f tip; // In ball radii, right and up are positive.
     double timestamp;
+    // Fitted to the visible part of a dial crossed by the cue shaft. Less
+    // certain than a clear reading.
+    bool partial = false;
     int key() const;
 };
 

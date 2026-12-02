@@ -47,6 +47,39 @@ TEST(spin_indicator_reads_the_tip_position)
     }
 }
 
+TEST(spin_indicator_reads_a_dial_crossed_by_the_cue)
+{
+    const cv::Point2f center(dialRegion.x + 31.5f, dialRegion.y + 31.5f);
+    constexpr float radius = 29.0f;
+    // Shaft above the marker, through its lower edge, and over all of it.
+    for (const float offset : {-15.0f, 9.0f, 0.0f})
+    {
+        // A red ring marker, and a pale wooden shaft with a dark outline that
+        // crosses the dial through or beside the marker.
+        const cv::Point2f tip(-0.6f, -0.2f);
+        const cv::Point2f mark = center + cv::Point2f(tip.x, -tip.y) * radius;
+        cv::Mat frame(frameSize, CV_8UC3, cv::Scalar(70, 50, 60));
+        cv::circle(frame, center, cvRound(radius), cv::Scalar(225, 225, 225), cv::FILLED, cv::LINE_AA);
+        cv::circle(frame, mark, 4, cv::Scalar(30, 30, 210), 2, cv::LINE_AA);
+        const cv::Point2f from(center.x - 60.0f, mark.y + offset - 6.0f), to(center.x + 60.0f, mark.y + offset + 14.0f);
+        cv::line(frame, from, to, cv::Scalar(30, 30, 30), 9, cv::LINE_AA);
+        cv::line(frame, from, to, cv::Scalar(150, 200, 230), 6, cv::LINE_AA);
+
+        const auto reading = readSpinIndicator(frame, fractionOf(dialRegion), 2.0);
+        if (offset == 0.0f)
+        {
+            // A hidden marker gives no reading rather than a guess.
+            CHECK(!reading.has_value());
+            continue;
+        }
+        CHECK(reading.has_value());
+        if (!reading)
+            continue;
+        CHECK(reading->partial);
+        CHECK_NEAR(reading->tip.x, tip.x, 0.02);
+    }
+}
+
 TEST(spin_indicator_rejects_ambiguous_or_missing_dials)
 {
     // Two markers cannot be a single tip.
