@@ -1,6 +1,9 @@
 #include "Test.h"
 #include "TestTable.h"
 
+#include "AimDetector.h"
+#include "FastHough.h"
+#include "LiveLearning.h"
 #include "LivePhysicsCalibrator.h"
 #include "MotionTracker.h"
 #include "PhysicsEngine.h"
@@ -465,4 +468,172 @@ TEST(motion_tracker_rebound_measurements_are_accurate_across_random_contacts)
     CHECK(angleError / detected < 0.5);
     CHECK(speedError / detected < 0.015);
     CHECK(impactError / detected < 1.0);
+}
+
+TEST(live_learning_shrinks_a_steady_rebound_error_into_a_correction)
+{
+    // Twenty contacts on one kind of rail contact, each leaving 3 degrees
+    // wider than the law: the correction is their median shrunk by n / (n + 4).
+    ReboundLearning learning;
+    const ReboundLearning::Contact contact{0, {0, -1}, 0.0, ReboundLearning::Spin::None};
+    CHECK_NEAR(learning.offset(contact), 0.0, 1e-9);
+    for (int i = 0; i < 2; ++i)
+        CHECK_NEAR(learning.learn(contact, 3.0), 0.0, 1e-9);
+    learning.learn(contact, 3.0);
+    CHECK_NEAR(learning.offset(contact), 3.0 * 3 / 7, 1e-6);
+    for (int i = 3; i < 20; ++i)
+        learning.learn(contact, 3.0);
+    CHECK_NEAR(learning.offset(contact), 3.0 * 20 / 24, 1e-6);
+    CHECK(learning.activeCells() == 1);
+
+    // The drawn rebound off the bottom rail turns by the correction.
+    const auto table = referenceTable();
+    const auto start = tableCenter(table);
+    const auto result = PhysicsEngine{}.predict(table, {ball(start, true)}, aimAlong(start, {0, 1}),
+        std::nullopt, PredictionScope::Full, nullptr, 0.0f, &learning);
+    CHECK(result.cuePath.size() >= 2);
+    const double out = ReboundLearning::signedOut(unit(result.cuePath[1]), {0, -1}, {0, 1});
+    CHECK_NEAR(out, 3.0 * 20 / 24, 1e-3);
+
+    learning.reset();
+    CHECK_NEAR(learning.offset(contact), 0.0, 1e-9);
+}
+
+TEST(live_learning_drops_a_correction_that_does_worse_than_the_law)
+{
+    // Three wide contacts teach a correction; the five that follow leave
+    // close to the law, so the correction each of them met did worse than
+    // the law did and is switched off, though the median is still positive.
+    ReboundLearning learning;
+    const ReboundLearning::Contact contact{1, {1, 0}, 40.0, ReboundLearning::Spin::Runs};
+    for (int i = 0; i < 3; ++i)
+        learning.learn(contact, 4.0);
+    CHECK(learning.offset(contact) > 1.0);
+    for (int i = 0; i < 5; ++i)
+        learning.learn(contact, 0.5);
+    CHECK_NEAR(learning.offset(contact), 0.0, 1e-9);
+    CHECK(learning.activeCells() == 0);
+}
+
+TEST(live_learning_reads_the_spin_law_as_running_or_check)
+{
+    // Leaving the left rail at about 20 degrees: left spin widens (runs),
+    // right spin narrows (checks).
+    const cv::Point2f normal(1, 0), incoming(-0.94f, 0.34f);
+    const cv::Point2f mirror = incoming - normal * (2.0f * incoming.dot(normal));
+    const auto runs = ReboundCalibration::applySideSpin(mirror, normal, -0.6f, 0);
+    const auto checks = ReboundCalibration::applySideSpin(mirror, normal, 0.6f, 0);
+    CHECK(ReboundLearning::spinOf(mirror, runs, normal, incoming) == ReboundLearning::Spin::Runs);
+    CHECK(ReboundLearning::spinOf(mirror, checks, normal, incoming) == ReboundLearning::Spin::Checks);
+    CHECK(ReboundLearning::spinOf(mirror, mirror, normal, incoming) == ReboundLearning::Spin::None);
+}
+
+TEST(guide_color_mask_matches_opencv_hsv_range_for_every_color)
+{
+    // All 2^24 BGR colors, one per pixel.
+    cv::Mat colors(4096, 4096, CV_8UC3);
+    for (int y = 0; y < colors.rows; ++y)
+    {
+        auto* row = colors.ptr<cv::Vec3b>(y);
+        for (int x = 0; x < colors.cols; ++x)
+        {
+            const int index = y * colors.cols + x;
+            row[x] = cv::Vec3b(index & 255, (index >> 8) & 255, (index >> 16) & 255);
+        }
+    }
+    cv::Mat hsv, expected, mask;
+    cv::cvtColor(colors, hsv, cv::COLOR_BGR2HSV);
+    cv::inRange(hsv, cv::Scalar(0, 0, 170), cv::Scalar(180, 65, 255), expected);
+    AimDetector::guideColorMask(colors, mask);
+    CHECK(cv::countNonZero(expected != mask) == 0);
+    CHECK(cv::countNonZero(mask) > 0);
+}
+
+TEST(fast_hough_circles_match_opencv)
+{
+    // Felt-like grey images with balls, the stick, guide lines and noise,
+    // blurred as the ball detector blurs them, at the phone table's size and
+    // at small ones, with the detector's parameters for each size.
+    std::mt19937 random(11);
+    std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+    for (int trial = 0; trial < 24; ++trial)
+    {
+        const cv::Size size = trial % 3 ? cv::Size(1000, 2040) : cv::Size(160 + 7 * trial, 120 + 5 * trial);
+        cv::Mat gray(size, CV_8UC1, cv::Scalar(70 + trial));
+        cv::randn(gray, 70 + trial, 3 + trial % 6);
+        const auto point = [&] { return cv::Point(cvRound(unit(random) * (size.width - 1)),
+            cvRound(unit(random) * (size.height - 1))); };
+        const double expected = std::min(size.width, size.height) * 0.028;
+        for (int i = 0; i < 4 + trial % 13; ++i)
+        {
+            const int r = std::max(2, cvRound(expected * (0.8 + 0.4 * unit(random))));
+            cv::circle(gray, point(), r, 120 + cvRound(130 * unit(random)), -1, cv::LINE_AA);
+            if (i % 3 == 0)
+                cv::circle(gray, point(), r, 30, 2, cv::LINE_AA);
+        }
+        for (int i = 0; i < trial % 4; ++i)
+            cv::line(gray, point(), point(), 200 + i * 15, 1 + i % 3, cv::LINE_AA);
+        cv::GaussianBlur(gray, gray, cv::Size(5, 5), 1.2);
+        std::vector<cv::Vec3f> want, got;
+        const double minDist = expected * 1.6;
+        const int minR = std::max(2, cvRound(expected * 0.75)), maxR = std::max(3, cvRound(expected * 1.25));
+        for (const double canny : {80.0, 40.0})
+        {
+            cv::HoughCircles(gray, want, cv::HOUGH_GRADIENT, 1.0, minDist, canny, 9, minR, maxR);
+            fastHoughCircles(gray, got, 1.0, minDist, canny, 9, minR, maxR);
+            CHECK(!want.empty());
+            CHECK(got == want);
+        }
+    }
+}
+
+TEST(fast_hough_lines_match_opencv)
+{
+    // Sparse masks like the aim guide's: a few lines, ball-like blobs and
+    // noise, at the phone table's size and at small ones.
+    std::mt19937 random(7);
+    std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+    for (int trial = 0; trial < 40; ++trial)
+    {
+        const cv::Size size = trial % 4 ? cv::Size(960, 1960) : cv::Size(120 + trial, 90 + 2 * trial);
+        cv::Mat mask = cv::Mat::zeros(size, CV_8UC1);
+        const auto point = [&] { return cv::Point(cvRound(unit(random) * (size.width - 1)),
+            cvRound(unit(random) * (size.height - 1))); };
+        for (int i = 0; i < 1 + trial % 5; ++i)
+            cv::line(mask, point(), point(), 255, 1 + i % 3);
+        for (int i = 0; i < trial % 7; ++i)
+            cv::circle(mask, point(), 4 + i * 3, 255, i % 2 ? -1 : 2);
+        for (int i = 0; i < 300 * (trial % 3); ++i)
+            mask.at<uchar>(point()) = 255;
+        for (const bool faint : {false, true})
+        {
+            std::vector<cv::Vec4i> expected, lines;
+            const double length = faint ? 108.0 : 81.0, gap = faint ? 40.0 : 54.0;
+            cv::HoughLinesP(mask, expected, 1, CV_PI / 720.0, 12, length, gap);
+            fastHoughLinesP(mask, lines, 1, CV_PI / 720.0, 12, length, gap);
+            CHECK(lines == expected);
+        }
+    }
+}
+
+TEST(impact_split_follows_the_cloth_slowing)
+{
+    // The distance after an impact comes from the speed share, not the
+    // kinetic-energy share: a ball keeping half its speed rolls a bit under
+    // half as far (the constant part of the slowing), never a quarter.
+    const cv::Rect2f reference(0.0f, 0.0f, 640.0f, 1284.0f);
+    const float remaining = 900.0f;
+    CHECK_NEAR(ReboundCalibration::travelAfterImpact(remaining, 1.0f, reference), remaining, 0.5);
+    const float half = ReboundCalibration::travelAfterImpact(remaining, 0.5f, reference);
+    CHECK(half < 0.5f * remaining);
+    CHECK(half > 0.4f * remaining);
+    float previous = 0.0f;
+    for (float share = 0.05f; share <= 1.0f; share += 0.05f)
+    {
+        const float d = ReboundCalibration::travelAfterImpact(remaining, share, reference);
+        CHECK(d > previous);
+        previous = d;
+    }
+    CHECK_NEAR(ReboundCalibration::travelAfterImpact(remaining, 0.0f, reference), 0.0, 1e-6);
+    CHECK_NEAR(ReboundCalibration::travelAfterImpact(0.0f, 0.7f, reference), 0.0, 1e-6);
 }

@@ -158,6 +158,8 @@
     <ClCompile Include="main.cpp" />
     <ClCompile Include="MotionTracker.cpp" />
     <ClCompile Include="LivePhysicsCalibrator.cpp" />
+    <ClCompile Include="LiveLearning.cpp" />
+    <ClCompile Include="FastHough.cpp" />
     <ClCompile Include="PocketDetector.cpp" />
     <ClCompile Include="TableGeometry.cpp" />
   </ItemGroup>
@@ -166,6 +168,8 @@
     <ClInclude Include="BallDetector.h" />
     <ClInclude Include="MotionTracker.h" />
     <ClInclude Include="LivePhysicsCalibrator.h" />
+    <ClInclude Include="LiveLearning.h" />
+    <ClInclude Include="FastHough.h" />
     <ClInclude Include="ReboundCalibration.h" />
     <ClInclude Include="TrajectoryValidator.h" />
     <ClInclude Include="TrajectoryErrorAnalyzer.h" />

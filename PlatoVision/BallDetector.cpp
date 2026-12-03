@@ -1,5 +1,6 @@
 #include <iostream>
 #include "BallDetector.h"
+#include "FastHough.h"
 #include <algorithm>
 #include <cmath>
 #include <optional>
@@ -152,7 +153,7 @@ std::vector<DetectedBall> BallDetector::detect(
     if (lastGray_.size() != gray.size() ||
         std::memcmp(lastGray_.data, gray.data, gray.total()) != 0)
     {
-        cv::HoughCircles(gray, circles_, cv::HOUGH_GRADIENT, 1.0,
+        fastHoughCircles(gray, circles_, 1.0,
             expectedRadius * 1.6, 80, 9,
             std::max(2, cvRound(expectedRadius * 0.75)),
             std::max(3, cvRound(expectedRadius * 1.25)));

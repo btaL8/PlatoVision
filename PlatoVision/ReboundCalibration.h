@@ -39,6 +39,13 @@ namespace ReboundCalibration
 
     float cushionTravelRetention();
 
+    // The distance a ball still rolls after an impact leaves it `speedShare`
+    // of the speed it arrived with, when it had `remaining` left to go:
+    // the cue ball keeps sin(cut) of its speed, the struck ball takes
+    // cos(cut). The distance comes from the measured cloth slowing, not
+    // from kinetic energy.
+    float travelAfterImpact(float remaining, float speedShare, const cv::Rect2f& powerReferenceBounds);
+
     std::optional<float> remainingVerticalTravel(
         const cv::Point2f& start,
         const cv::Point2f& direction,

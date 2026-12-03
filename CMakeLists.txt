@@ -19,6 +19,8 @@ set(PLATOVISION_SOURCES
     PlatoVision/BallDetector.cpp
     PlatoVision/BallPhysics.cpp
     PlatoVision/LivePhysicsCalibrator.cpp
+    PlatoVision/LiveLearning.cpp
+    PlatoVision/FastHough.cpp
     PlatoVision/MotionTracker.cpp
     PlatoVision/PhysicsEngine.cpp
     PlatoVision/PocketDetector.cpp
@@ -65,6 +67,8 @@ option(PLATOVISION_BUILD_TOOLS "Build offline analysis tools" ON)
 if(PLATOVISION_BUILD_TOOLS)
     add_executable(remeasure_contacts tools/tests/remeasure_contacts.cpp)
     target_link_libraries(remeasure_contacts PRIVATE platovision_core)
+    add_executable(post_contact_rebounds tools/tests/post_contact_rebounds.cpp)
+    target_link_libraries(post_contact_rebounds PRIVATE platovision_core)
     add_executable(rebound_error_map tools/tests/rebound_error_map.cpp)
     target_link_libraries(rebound_error_map PRIVATE platovision_core)
     find_package(OpenCV REQUIRED COMPONENTS videoio)
@@ -86,6 +90,10 @@ if(PLATOVISION_BUILD_TOOLS)
         target_include_directories(overlay_snapshot PRIVATE ${PLATOVISION_FFMPEG_INCLUDE})
         target_link_directories(overlay_snapshot PRIVATE ${PLATOVISION_FFMPEG_DIRS})
         target_link_libraries(overlay_snapshot PRIVATE platovision_core ${PLATOVISION_FFMPEG_LIBS})
+        add_executable(shot_review tools/tests/shot_review.cpp PlatoVision/VideoReplay.cpp)
+        target_include_directories(shot_review PRIVATE ${PLATOVISION_FFMPEG_INCLUDE})
+        target_link_directories(shot_review PRIVATE ${PLATOVISION_FFMPEG_DIRS})
+        target_link_libraries(shot_review PRIVATE platovision_core ${PLATOVISION_FFMPEG_LIBS})
         add_executable(aim_check tools/tests/aim_check.cpp PlatoVision/VideoReplay.cpp)
         target_include_directories(aim_check PRIVATE ${PLATOVISION_FFMPEG_INCLUDE})
         target_link_directories(aim_check PRIVATE ${PLATOVISION_FFMPEG_DIRS})

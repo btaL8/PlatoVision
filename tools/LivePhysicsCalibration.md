@@ -15,7 +15,7 @@ Start the timestamped H.264 stream in the scrcpy directory as usual. Keep that P
 
 ```powershell
 .\adb.exe forward tcp:27184 localabstract:scrcpy
-.\adb.exe shell "CLASSPATH=/data/local/tmp/scrcpy-server-manual.jar app_process / com.genymobile.scrcpy.Server 5.0.1 tunnel_forward=true audio=false control=false cleanup=false raw_stream=false send_device_meta=false send_dummy_byte=false send_stream_meta=false send_frame_meta=true video_codec=h264 video_bit_rate=16000000 max_fps=60"
+.\adb.exe shell "CLASSPATH=/data/local/tmp/scrcpy-server-manual.jar app_process / com.genymobile.scrcpy.Server 5.0.1 tunnel_forward=true audio=false control=false cleanup=false raw_stream=false send_device_meta=false send_dummy_byte=false send_stream_meta=false send_frame_meta=true video_codec=h264 video_bit_rate=50000000 max_fps=120"
 ```
 
 Launch PlatoVision from the repository root in a second terminal.
@@ -39,9 +39,11 @@ take the shots are in [RecordingPlan.md](RecordingPlan.md).
 
 The launcher opens the timestamped mode and runs the Python worker in a separate, lower-priority process. It checks for new shots every two minutes and runs one final check when PlatoVision closes. Each restart creates a new session. Use similar table layouts across sessions and vary the approach angle. The validation split keeps every shot from a session in a single partition.
 
-## Capture and check 60 FPS
+## Capture and check the frame rate
 
-Use the timestamped scrcpy command above. Set the game or emulator to 60 FPS and its display to at least 60 Hz where those settings are available. If you also record the preview in OBS, select 60 under Settings → Video → Common FPS Values.
+Use the timestamped scrcpy command above. It asks for up to 120 FPS at 50 Mbit/s; the phone's encoder
+may deliver less, and the console's `Capture PTS FPS` shows what arrives. Set the game to its highest
+frame rate and the phone's display to its highest refresh rate where those settings are available. If you also record the preview in OBS, select 60 under Settings → Video → Common FPS Values.
 
 The live window follows the newest decoded picture in both preview and training. Training records every accepted capture timestamp. When analysis finishes, it takes the latest picture, so an expensive detection cannot hold up the phone stream. The Analysis window shows each prediction on the exact picture used to compute it. While the cue is moving, timed analysis checks its white core near the last measured position and regularly reacquires all balls at full resolution.
 

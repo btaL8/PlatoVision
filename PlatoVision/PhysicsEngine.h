@@ -53,9 +53,13 @@ enum class PredictionScope
     CueAndObject
 };
 
+class ReboundLearning;
+
 class PhysicsEngine
 {
 public:
+    // `learned` turns the cue ball's rail rebounds, before it meets another
+    // ball, by what live play has taught (LiveLearning.h).
     PhysicsResult predict(
         const TableModel& table,
         const std::vector<DetectedBall>& balls,
@@ -63,6 +67,7 @@ public:
         std::optional<float> shotPower = std::nullopt,
         PredictionScope scope = PredictionScope::Full,
         const LivePhysicsProfile* profile = nullptr,
-        float sideSpin = 0.0f
+        float sideSpin = 0.0f,
+        const ReboundLearning* learned = nullptr
     );
 };

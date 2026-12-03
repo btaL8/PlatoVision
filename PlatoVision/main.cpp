@@ -19,6 +19,7 @@
 
 #include <opencv2/opencv.hpp>
 #include "TrajectoryPipeline.h"
+#include "LiveLearning.h"
 #include "TrajectoryValidator.h"
 #include "TrajectoryErrorAnalyzer.h"
 #include "LivePhysicsCalibrator.h"
@@ -118,13 +119,89 @@ static int readTimedScrcpyPacket(AVIOContext* input, AVPacket* packet,
     }
 }
 
+// The live values over the top of one half of the window: the shot, its last
+// rail against the law and what play has taught, and the learning so far.
+static void drawLivePanel(cv::Mat& half, const LiveLearningView& view)
+{
+    const double scale = half.cols / 720.0;
+    const int line = std::max(14, cvRound(30 * scale));
+    const auto percent = [](double v) { return std::to_string(std::lround(100.0 * v)) + "%"; };
+    const auto fixed = [](double v, int digits)
+        {
+            char text[32];
+            std::snprintf(text, sizeof text, "%+.*f", digits, v);
+            return std::string(text);
+        };
+    const auto plain = [](double v, int digits)
+        {
+            char text[32];
+            std::snprintf(text, sizeof text, "%.*f", digits, v);
+            return std::string(text);
+        };
+
+    std::vector<std::pair<std::string, cv::Scalar>> rows;
+    const cv::Scalar white(255, 255, 255), green(120, 230, 120), amber(80, 200, 255), grey(190, 190, 190);
+    rows.push_back({(view.moving ? "Shot " + std::to_string(view.shot) + " moving" : std::string("Aiming"))
+        + "  Power " + (view.power ? percent(*view.power) : std::string("--"))
+        + "  Spin " + fixed(view.spin, 2), white});
+    if (view.moving || view.shot > 0)
+        rows.push_back({"Speed " + plain(view.speed, 2) + " H/s  Travel " + plain(view.travelled, 2)
+            + " H  Rails " + std::to_string(view.contactsThisShot) + (view.afterBall ? "  ball hit" : ""), white});
+    if (view.lastContact)
+    {
+        const auto& c = *view.lastContact;
+        rows.push_back({"Rail " + std::to_string(c.index + 1) + " " + c.rail + "  in " + plain(c.angleIn, 1)
+            + "  out " + fixed(c.measured, 1) + "  speed kept " + percent(c.speedKept), white});
+        if (c.afterBall)
+            rows.push_back({"after a ball: not learned", grey});
+        else
+            rows.push_back({"law " + fixed(c.law, 1) + " (" + fixed(c.measured - c.law, 1) + ")  learned "
+                + fixed(c.learned, 1) + " (" + fixed(c.measured - c.learned, 1) + ")",
+                std::abs(c.measured - c.learned) <= std::abs(c.measured - c.law) ? green : amber});
+    }
+    rows.push_back({view.learnedContacts == 0 ? std::string("Learning: waiting for clean rail contacts")
+        : "Learning " + std::to_string(view.learnedContacts) + " rails: law " + plain(view.lawError, 2)
+            + " -> learned " + plain(view.learnedError, 2) + " deg, " + std::to_string(view.activeCells) + " cells",
+        view.learnedError <= view.lawError ? green : amber});
+
+    const int height = line * static_cast<int>(rows.size()) + line / 2;
+    cv::Mat band = half(cv::Rect(0, 0, half.cols, std::min(height, half.rows)));
+    band *= 0.35;
+    const double font = 0.62 * scale;
+    const int thickness = std::max(1, cvRound(1.6 * scale));
+    for (std::size_t i = 0; i < rows.size(); ++i)
+        cv::putText(half, rows[i].first, {cvRound(10 * scale), line * static_cast<int>(i + 1)},
+            cv::FONT_HERSHEY_SIMPLEX, font, rows[i].second, thickness, cv::LINE_AA);
+}
+
+// The size of one half of the window's image area for a frame of `frame`
+// size: the window's current height (790 before it is shown or when it
+// reports none), never larger than the frame, at the frame's aspect.
+static cv::Size displayHalfSize(const char* window, cv::Size frame)
+{
+    int height = 790;
+    try
+    {
+        const cv::Rect area = cv::getWindowImageRect(window);
+        if (area.height > 0)
+            height = area.height;
+    }
+    catch (const cv::Exception&)
+    {
+    }
+    height = std::clamp(height, std::min(240, frame.height), frame.height);
+    const int width = std::max(1, cvRound(frame.width * static_cast<double>(height) / frame.height));
+    return {width, height};
+}
+
 // Independent capture, analysis and UI.
 static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutput = nullptr,
     const char* recordingPath = nullptr)
 {
     using Clock = std::chrono::steady_clock;
-    constexpr const char* liveWindow = "PlatoVision Live H264";
-    constexpr const char* analysisWindow = "PlatoVision Analysis";
+    // One window: the analyzed frame with the drawn lines on the left, the
+    // live frame with nothing drawn on the right, the live values over both.
+    constexpr const char* window = "PlatoVision";
     constexpr const char* url = "tcp://127.0.0.1:27184";
 
     struct Snapshot
@@ -152,6 +229,8 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
     Snapshot annotated;
     LiveAnalysisStats latestStats;
     std::optional<ObservedCushionContact> latestContact;
+    LiveLearningView latestLearning;
+    std::atomic<bool> resetLearning{ false };
     double lastAnalysisMs = 0.0;
     std::uint64_t skippedAnalysisFrames = 0;
     std::atomic<std::uint64_t> decodedCount{ 0 };
@@ -472,12 +551,11 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
 
     try
     {
-        cv::namedWindow(liveWindow, cv::WINDOW_NORMAL | cv::WINDOW_KEEPRATIO);
-        cv::namedWindow(analysisWindow, cv::WINDOW_NORMAL | cv::WINDOW_KEEPRATIO);
-        cv::resizeWindow(liveWindow, 350, 790);
-        cv::resizeWindow(analysisWindow, 350, 790);
-        cv::moveWindow(liveWindow, 30, 40);
-        cv::moveWindow(analysisWindow, 420, 40);
+        cv::namedWindow(window, cv::WINDOW_NORMAL | cv::WINDOW_KEEPRATIO);
+        cv::resizeWindow(window, 700, 790);
+        cv::moveWindow(window, 30, 40);
+        std::cout << "Left: lines and live values. Right: the clean game and live values."
+            << "\nEvery clean rail contact teaches the next shot's rebound. Press R to forget what was learned.\n";
 
         std::unique_ptr<LivePhysicsCalibrator> calibration;
         if (calibrationOutput)
@@ -514,6 +592,9 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                 try
                 {
                     TrajectoryPipeline trajectoryPipeline(calibration.get());
+                    // Each shot's rail contacts teach the next shot's rebounds.
+                    LiveShotLearner learner;
+                    trajectoryPipeline.setReboundLearning(&learner.rebounds());
                     std::uint64_t lastSequence = 0;
                     std::ofstream timing;
                     std::vector<CaptureStamp> stamps;
@@ -563,7 +644,10 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                         // Analyze a private copy, never the live preview image.
                         const auto start = Clock::now();
                         cv::Mat output = source.image.clone();
+                        if (resetLearning.exchange(false))
+                            learner.reset();
                         auto stats = trajectoryPipeline.process(output, source.received, source.mediaTime);
+                        learner.observe(stats, source.mediaTime);
                         double ms = std::chrono::duration<double, std::milli>(
                             Clock::now() - start).count();
 
@@ -610,6 +694,7 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                             annotated.received = source.received;
                             annotated.mediaTime = source.mediaTime;
                             latestStats = stats;
+                            latestLearning = learner.view();
                             if (stats.motion.contact)
                                 latestContact = stats.motion.contact;
                             lastAnalysisMs = ms;
@@ -634,6 +719,8 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
         std::uint64_t shownLive = 0, shownAnalysis = 0;
         std::optional<double> shownContact;
         std::uint64_t displayCount = 0;
+        cv::Mat scaledLines;
+        std::uint64_t scaledAnalysis = 0;
         std::uint64_t lastDecoded = 0, lastAnalyzed = 0, lastDisplayed = 0;
         std::uint64_t lastPublishedSequence = 0, lastChanged = 0;
         std::optional<std::chrono::microseconds> previousMediaTime;
@@ -643,6 +730,7 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
         {
             Snapshot live, result;
             LiveAnalysisStats stats;
+            LiveLearningView learning;
             std::optional<ObservedCushionContact> contact;
             double analysisMs = 0.0;
             std::uint64_t skipped = 0;
@@ -651,22 +739,46 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                 live = latest;
                 result = annotated;
                 stats = latestStats;
+                learning = latestLearning;
                 contact = latestContact;
                 analysisMs = lastAnalysisMs;
                 skipped = skippedAnalysisFrames;
             }
 
-            if (live.sequence != shownLive && !live.image.empty())
+            // The right half follows capture; the left keeps each completed
+            // analysis on the exact frame it analyzed. Both halves are copied
+            // into one new image, so nothing is drawn on the frames the
+            // analysis reads.
+            if ((live.sequence != shownLive || result.sequence != shownAnalysis) && !live.image.empty())
             {
-                cv::imshow(liveWindow, live.image);
+                // Both halves are scaled to the height the window shows before
+                // they are joined, instead of joining two full phone frames
+                // (2160 x 2460) and leaving the window to shrink them: on an
+                // idle laptop a displayed frame took 19.3 ms that way and
+                // 15.7 ms this way, with imshow itself 4.0 ms -> 0.3 ms. In
+                // live play the display ran near 27 FPS against analysis near
+                // 38. INTER_AREA keeps one-pixel overlay lines visible; the
+                // analyzed half is scaled once per result.
+                const cv::Size half = displayHalfSize(window, live.image.size());
+                const bool linesMatch = result.image.size() == live.image.size();
+                if (!linesMatch || result.sequence != scaledAnalysis || scaledLines.size() != half)
+                {
+                    cv::resize(linesMatch ? result.image : live.image, scaledLines, half, 0, 0, cv::INTER_AREA);
+                    scaledAnalysis = linesMatch ? result.sequence : 0;
+                }
+                cv::Mat scaledLive;
+                cv::resize(live.image, scaledLive, half, 0, 0, cv::INTER_AREA);
+                cv::Mat view;
+                cv::hconcat(scaledLines, scaledLive, view);
+                auto left = view(cv::Rect(0, 0, half.width, half.height));
+                auto right = view(cv::Rect(half.width, 0, half.width, half.height));
+                drawLivePanel(left, learning);
+                drawLivePanel(right, learning);
+                cv::line(view, {half.width, 0}, {half.width, view.rows - 1}, {40, 40, 40}, 2);
+                cv::imshow(window, view);
+                if (live.sequence != shownLive)
+                    ++displayCount;
                 shownLive = live.sequence;
-                ++displayCount;
-            }
-            // The live window follows capture. Keep each completed analysis
-            // visible in its own window on the exact frame it analyzed.
-            if (result.sequence != shownAnalysis && !result.image.empty())
-            {
-                cv::imshow(analysisWindow, result.image);
                 shownAnalysis = result.sequence;
             }
 
@@ -774,9 +886,13 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                 calibration->labelNextShot(key - '0');
                 std::cout << "Next shot spin label: " << static_cast<char>(key) << '\n';
             }
+            if (key == 'r' || key == 'R')
+            {
+                resetLearning = true;
+                std::cout << "Learning cleared: the next shots are drawn with the plain law.\n";
+            }
             if (key == 27 ||
-                cv::getWindowProperty(liveWindow, cv::WND_PROP_VISIBLE) < 1 ||
-                cv::getWindowProperty(analysisWindow, cv::WND_PROP_VISIBLE) < 1 ||
+                cv::getWindowProperty(window, cv::WND_PROP_VISIBLE) < 1 ||
                 captureDone.load() || analysisFailed.load())
                 break;
         }
@@ -816,6 +932,7 @@ static void printUsage()
         "  PlatoVision --analyze-cue-replays replay.csv [--live-profile path]\n"
         "  PlatoVision --replay <recording.mp4> <directory> [--show]\n"
         "                                      analyze every frame of a recorded game into <directory>/sessions\n"
+        "                                      and learn its rebounds as live play does\n"
         "  PlatoVision --coverage <directory>  recorded rebounds by tip position and charge, and the next needed\n";
 }
 
@@ -866,7 +983,7 @@ int main(int argc, char* argv[])
 
     if (command == "--replay")
     {
-        if (argc == 4 || (argc == 5 && std::string_view(argv[4]) == "--show"))
+        if (argc == 4 || argc == 5)
             return replayRecording(argv[2], argv[3], argc == 5);
         printUsage();
         return 2;

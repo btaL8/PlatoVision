@@ -2,6 +2,7 @@
 
 #include "LivePhysicsCalibrator.h"
 #include "TrajectoryPipeline.h"
+#include "LiveLearning.h"
 
 #include <opencv2/highgui.hpp>
 
@@ -104,12 +105,16 @@ int replayRecording(const std::filesystem::path& video,
     {
         LivePhysicsCalibrator calibrator(outputDirectory);
         TrajectoryPipeline pipeline(&calibrator);
+        // Learn from the recording the way live play does, shot by shot.
+        LiveShotLearner learner;
+        pipeline.setReboundLearning(&learner.rebounds());
         std::cout << "Replaying " << video.string() << " into "
                   << calibrator.sessionDirectory().string() << '\n';
         frames = decodeRecording(video, [&](cv::Mat& frame, std::chrono::microseconds media)
         {
             last = media;
             const auto stats = pipeline.process(frame, TrajectoryPipeline::Clock::now(), media);
+            learner.observe(stats, media);
             withTable += !stats.tableRect.empty();
             if (show)
             {
@@ -118,6 +123,11 @@ int replayRecording(const std::filesystem::path& video,
             }
             return true;
         });
+        const auto& learned = learner.view();
+        std::cout << "Learned from " << learned.learnedContacts << " clean rail contacts of "
+                  << learned.shot << " shots: law error " << learned.lawError << " deg, learned "
+                  << learned.learnedError << " deg (each judged before it was learned), "
+                  << learned.activeCells << " cells in use.\n";
         // Destroying the calibrator saves the last finished shot.
     }
     if (frames < 0)

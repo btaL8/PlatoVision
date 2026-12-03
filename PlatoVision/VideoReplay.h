@@ -17,6 +17,8 @@ long long decodeRecording(const std::filesystem::path& video, const RecordedFram
 // Run a recorded game through the live analysis and calibration recorder.
 // Every frame is analyzed in order with the recorded capture timestamps, even
 // when the live preview had to skip some. Shot files go to
-// <outputDirectory>/sessions/<new id>. Returns 0 when frames were replayed.
+// <outputDirectory>/sessions/<new id>. The rebounds are learned shot by shot
+// as in live play (LiveLearning.h), and the learning is reported at the end.
+// Returns 0 when frames were replayed.
 int replayRecording(const std::filesystem::path& video,
     const std::filesystem::path& outputDirectory, bool show = false);

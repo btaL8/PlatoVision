@@ -33,6 +33,12 @@
     <ClCompile Include="LivePhysicsCalibrator.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="LiveLearning.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="FastHough.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="MotionTracker.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -117,6 +123,12 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="LivePhysicsCalibrator.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="LiveLearning.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="FastHough.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="MotionTracker.h">

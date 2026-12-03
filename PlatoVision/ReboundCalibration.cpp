@@ -454,6 +454,49 @@ namespace ReboundCalibration
         return 1.0f;
     }
 
+    float travelAfterImpact(float remaining, float speedShare, const cv::Rect2f& powerReferenceBounds)
+    {
+        if (!(remaining > 0.0f) || !(speedShare > 0.0f) || !std::isfinite(remaining))
+            return 0.0f;
+        speedShare = std::min(speedShare, 1.0f);
+        if (!std::isfinite(powerReferenceBounds.height) || powerReferenceBounds.height <= 0.0f)
+            return remaining * speedShare;
+        // Slowing on the cloth = c + k v (table heights and seconds), from
+        // 158 cue-ball legs between rails before any ball contact in four
+        // recordings (tools/tests/cue_travel.py: 0.041 + 0.717 v). Almost all
+        // of it grows with speed, so the distance left grows nearly in step
+        // with speed, not with its square. The struck ball's and the cue
+        // ball's speeds after the impact are the arriving speed times cos and
+        // sin of the cut (the cue ball's measured 0.97 sin over 28 contacts).
+        //
+        // Against 13 shots whose cue ball stopped on the table after hitting
+        // a ball (tools/tests/cue_after_contact.py, distance after the
+        // contact): median |log(drawn/measured)| 1.37 with the old split by
+        // kinetic energy (sin^2: drawn about 4x short) and 0.39 with this
+        // one, 0.39 / 0.59 / 0.40 in the three recordings that have such
+        // shots; nothing here was fitted to them.
+        constexpr double slowingPerSpeed = 0.717;      // 1/s
+        constexpr double slowingAtRest = 0.041;        // table heights / s^2
+        // The power reference span is the contact-line height of the
+        // reference table: (1959.5 - 675.5) / 1360 of the table height.
+        const double tableHeight = powerReferenceBounds.height * (1360.0 / 1284.0);
+        const double k = slowingPerSpeed, c = slowingAtRest * tableHeight;
+        auto distanceFrom = [&](double v)
+        {
+            return v <= 0.0 ? 0.0 : v / k - (c / (k * k)) * std::log1p(k * v / c);
+        };
+        // The arriving speed: distanceFrom is increasing, so bisect.
+        double lo = 0.0, hi = std::max(1.0, k * remaining + c / k);
+        while (distanceFrom(hi) < remaining)
+            hi *= 2.0;
+        for (int i = 0; i < 60; ++i)
+        {
+            const double mid = 0.5 * (lo + hi);
+            (distanceFrom(mid) < remaining ? lo : hi) = mid;
+        }
+        return static_cast<float>(distanceFrom(0.5 * (lo + hi) * speedShare));
+    }
+
     std::optional<float> remainingVerticalTravel(
         const cv::Point2f& start,
         const cv::Point2f& direction,

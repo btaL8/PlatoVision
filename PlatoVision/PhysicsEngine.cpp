@@ -1,4 +1,5 @@
 #include "PhysicsEngine.h"
+#include "LiveLearning.h"
 #include "LivePhysicsCalibrator.h"
 #include "ReboundCalibration.h"
 
@@ -276,7 +277,8 @@ PhysicsResult PhysicsEngine::predict(
     std::optional<float> shotPower,
     PredictionScope scope,
     const LivePhysicsProfile* profile,
-    float sideSpin)
+    float sideSpin,
+    const ReboundLearning* learned)
 {
     PhysicsResult result;
 
@@ -448,6 +450,7 @@ PhysicsResult PhysicsEngine::predict(
                 if (livePreview && ignoreA == cueIndex)
                     ignoreB = -1;
 
+                const cv::Point2f incoming = dir;
                 const auto reflected = reflect(dir, hit.normal);
                 if (scope == PredictionScope::CueAndObject && ignoreA != cueIndex && bounce == 0)
                     dir = ReboundCalibration::adjustFirstObjectDirection(reflected, hit.normal);
@@ -461,7 +464,12 @@ PhysicsResult PhysicsEngine::predict(
                         cushionContacts, previousNormal, shotPower))
                         dir = *adjusted;
                 if (ignoreA == cueIndex)
+                {
+                    const cv::Point2f beforeSpin = dir;
                     dir = ReboundCalibration::applySideSpin(dir, hit.normal, sideSpin, cushionContacts - 1);
+                    if (learned && firstHit != nullptr)
+                        dir = learned->apply(beforeSpin, dir, hit.normal, incoming, cushionContacts - 1);
+                }
                 previousNormal = hit.normal;
 
                 if (cv::norm(dir) <= EPS)
@@ -524,11 +532,12 @@ PhysicsResult PhysicsEngine::predict(
             if (scope == PredictionScope::Full || scope == PredictionScope::CueAndObject)
             {
                 int objectCushionContacts = 0;
-                // Scale rolling distance by the kinetic energy transferred
-                // to each ball after an equal-mass impact.
+                // The struck ball leaves with cos(cut) of the arriving speed;
+                // the cloth slowing turns that into its distance.
                 auto targetTravel = cueTravel;
                 if (targetTravel)
-                    *targetTravel *= transfer * transfer;
+                    *targetTravel = ReboundCalibration::travelAfterImpact(
+                        *targetTravel, transfer, powerReferenceBounds);
                 tracePath(
                     target.center,
                     objectDirection,
@@ -542,10 +551,21 @@ PhysicsResult PhysicsEngine::predict(
                 );
             }
 
+            // The cue ball leaves along the tangent and its rails after the
+            // contact are mirrors plus the side-spin turn. Both were checked
+            // on tracked shots from the measured contact geometry: a forward
+            // (follow) curve did worse on held-out recordings than the
+            // straight tangent (tools/tests/post_contact_path.py, 32
+            // contacts), and the first-rebound or continued rail laws were no
+            // better than this on 14 post-contact rebounds (mean error 3.75 and
+            // 3.97 against 3.84 degrees, tools/tests/post_contact_rebounds.cpp).
+            // Large misses after a contact come from the incoming line: a
+            // degree off at a ball is magnified by the contact.
             if (cv::norm(remaining) > EPS)
             {
                 if (cueTravel)
-                    *cueTravel *= remaining.dot(remaining);
+                    *cueTravel = ReboundCalibration::travelAfterImpact(
+                        *cueTravel, static_cast<float>(cv::norm(remaining)), powerReferenceBounds);
                 tracePath(
                     collision.position,
                     normalize(remaining),

@@ -7,7 +7,9 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
+#include <cstdint>
 #include <future>
 #include <span>
 
@@ -69,12 +71,55 @@ std::optional<float> TrajectoryPipeline::readShotPower(const cv::Mat& frame, con
 
 namespace
 {
+    // One bit per 24-bit BGR color: set where OpenCV's HSV conversion and the
+    // felt's range test (H 35-90, S and V at least 50 and 40) accept it. Built
+    // once with those same OpenCV calls over every color, so a lookup gives
+    // exactly their answer without converting each frame.
+    const std::vector<std::uint8_t>& feltColors()
+    {
+        static const auto bits = []
+        {
+            cv::Mat colors(4096, 4096, CV_8UC3), hsv, felt;
+            for (int y = 0; y < colors.rows; ++y)
+            {
+                auto* row = colors.ptr<cv::Vec3b>(y);
+                for (int x = 0; x < colors.cols; ++x)
+                {
+                    const int index = y * colors.cols + x;
+                    row[x] = cv::Vec3b(index & 255, (index >> 8) & 255, (index >> 16) & 255);
+                }
+            }
+            cv::cvtColor(colors, hsv, cv::COLOR_BGR2HSV);
+            cv::inRange(hsv, cv::Scalar(35, 50, 40), cv::Scalar(90, 255, 255), felt);
+            std::vector<std::uint8_t> packed(felt.total() / 8);
+            const uchar* accepted = felt.ptr<uchar>();
+            for (std::size_t i = 0; i < felt.total(); ++i)
+                if (accepted[i])
+                    packed[i >> 3] |= static_cast<std::uint8_t>(1u << (i & 7));
+            return packed;
+        }();
+        return bits;
+    }
+
     // Largest green felt region inside the area, in frame coordinates.
     cv::Rect largestFeltRegion(const cv::Mat& frame, const cv::Rect& area)
     {
-        cv::Mat hsv, greenMask;
-        cv::cvtColor(frame(area), hsv, cv::COLOR_BGR2HSV);
-        cv::inRange(hsv, cv::Scalar(35, 50, 40), cv::Scalar(90, 255, 255), greenMask);
+        const cv::Mat pixels = frame(area);
+        cv::Mat greenMask(pixels.size(), CV_8UC1);
+        const std::uint8_t* bits = feltColors().data();
+        cv::parallel_for_(cv::Range(0, pixels.rows), [&](const cv::Range& rows)
+        {
+            for (int y = rows.start; y < rows.end; ++y)
+            {
+                const uchar* p = pixels.ptr<uchar>(y);
+                uchar* out = greenMask.ptr<uchar>(y);
+                for (int x = 0; x < pixels.cols; ++x, p += 3)
+                {
+                    const unsigned index = p[0] | (p[1] << 8) | (p[2] << 16);
+                    out[x] = (bits[index >> 3] >> (index & 7)) & 1 ? 255 : 0;
+                }
+            }
+        }, 4);
 
         std::vector<std::vector<cv::Point>> contours;
         cv::findContours(greenMask, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
@@ -461,6 +506,33 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
 {
     LiveAnalysisStats stats;
     StageClock clock(stats.timings);
+
+    // While aiming, start the aim search on the last cue-ball measurement
+    // before the table and balls are found: it is used only when this frame
+    // measures the same table, cue center and radius, so it is the search a
+    // serial detection would run. Any earlier return stops it. Nothing writes
+    // to the frame before the prediction is drawn.
+    std::optional<AimInput> speculativeInput;
+    std::atomic<bool> stopAim{false};
+    std::future<DetectedAim> speculativeAim;
+    struct StopAim
+    {
+        std::atomic<bool>& stop;
+        std::future<DetectedAim>& aim;
+        ~StopAim()
+        {
+            stop = true;
+            if (aim.valid())
+                aim.wait();
+        }
+    } stopAimOnReturn{stopAim, speculativeAim};
+    if (parallelAim_ && lastAimInput_ && !movingCue_ && !frame.empty() && frame.type() == CV_8UC3)
+    {
+        speculativeInput = lastAimInput_;
+        speculativeAim = std::async(std::launch::async, [&frame, &stopAim, input = *lastAimInput_]
+            { return AimDetector{}.detect(frame, input.table, input.center, input.radius, &stopAim); });
+    }
+
     if (!frame.empty() && frame.type() == CV_8UC3)
         stats.tableRect = detectTableRect(frame, lastTableRect_);
     clock.mark(PipelineStage::Table);
@@ -540,15 +612,10 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     movingCue_.reset();
     if (mediaTime)
         lastFullTime_ = *mediaTime;
-    // Nothing writes to the frame before the prediction is drawn, and an
-    // early return waits for the task in the future's destructor.
-    std::optional<AimInput> speculativeInput;
-    std::future<DetectedAim> speculativeAim;
-    if (parallelAim_ && lastAimInput_ && lastAimInput_->table == stats.tableRect)
+    if (speculativeInput && speculativeInput->table != stats.tableRect)
     {
-        speculativeInput = lastAimInput_;
-        speculativeAim = std::async(std::launch::async, [&frame, input = *lastAimInput_]
-            { return AimDetector{}.detect(frame, input.table, input.center, input.radius); });
+        stopAim = true;
+        speculativeInput.reset();
     }
     lastAimInput_.reset();
     auto balls = ballDetector_.detect(frame, stats.tableRect);
@@ -617,12 +684,12 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     const AimInput aimInput{stats.tableRect, detectedCenter, refinedCue.radius};
     lastAimInput_ = aimInput;
     DetectedAim aim;
-    if (speculativeAim.valid() && *speculativeInput == aimInput)
+    if (speculativeInput && *speculativeInput == aimInput)
     {
         aim = speculativeAim.get();
         stats.aimReused = true;
     }
-    else
+    else if ((stopAim = true, true))
         aim = aimDetector_.detect(frame, stats.tableRect, detectedCenter, refinedCue.radius);
     stats.aimValid = aim.valid;
     stats.aimConfidence = aim.confidence;
@@ -691,7 +758,8 @@ PhysicsResult TrajectoryPipeline::predictCue(
     Clock::time_point captured,
     const LivePhysicsProfile* profile, float sideSpin)
 {
-    auto current = physicsEngine_.predict(table, balls, aim, power, PredictionScope::CueAndObject, profile, sideSpin);
+    auto current = physicsEngine_.predict(table, balls, aim, power, PredictionScope::CueAndObject, profile, sideSpin,
+        learned_);
     const auto prior = previous_;
     previous_.reset();
     if (!current.valid || hasBallOrPocketContact(current))
@@ -722,7 +790,7 @@ PhysicsResult TrajectoryPipeline::predictCue(
     DetectedAim stabilizedAim = aim;
     stabilizedAim.direction = aim.direction + prior->direction;
     auto stabilized = physicsEngine_.predict(
-        table, balls, stabilizedAim, power, PredictionScope::CueAndObject, profile, sideSpin);
+        table, balls, stabilizedAim, power, PredictionScope::CueAndObject, profile, sideSpin, learned_);
     if (stabilized.valid && !hasBallOrPocketContact(stabilized) &&
         sameVisibleRoute(current, stabilized, table, tolerance))
         return stabilized;

@@ -1,9 +1,47 @@
 #include "AimDetector.h"
+#include "FastHough.h"
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cmath>
+#include <future>
 
 namespace
 {
+    // OpenCV's 8-bit HSV saturation, from the largest and smallest channel:
+    // round(255 * (max - min) / max) in its 12-bit fixed point.
+    int hsvSaturation(int high, int low)
+    {
+        constexpr int shift = 12;
+        const int divisor = high ? cv::saturate_cast<int>((255 << shift) / (1.0 * high)) : 0;
+        return ((high - low) * divisor + (1 << (shift - 1))) >> shift;
+    }
+
+    // For each largest channel, the smallest least channel that keeps the
+    // saturation at most 65 (saturation falls as the least channel rises);
+    // 256 where the color is too dark (value under 170) or nothing qualifies.
+    const std::array<int, 256>& guideMinimums()
+    {
+        static const auto table = []
+        {
+            std::array<int, 256> t{};
+            for (int high = 0; high < 256; ++high)
+            {
+                t[high] = 256;
+                if (high < 170)
+                    continue;
+                for (int low = 0; low <= high; ++low)
+                    if (hsvSaturation(high, low) <= 65)
+                    {
+                        t[high] = low;
+                        break;
+                    }
+            }
+            return t;
+        }();
+        return table;
+    }
+
     bool woodColor(const cv::Vec3b& color)
     {
         return color[2] >= 130 && color[2] - color[1] >= 8 && color[2] - color[0] >= 18;
@@ -175,9 +213,11 @@ namespace
         return tested > 0 && supported >= 0.70f * tested;
     }
 
-    cv::Mat faintGuideMask(const cv::Mat& bgr, float radius)
+    cv::Mat faintGuideMask(const cv::Mat& bgr, float radius, const std::atomic<bool>* stop = nullptr)
     {
         cv::Mat neutral(bgr.size(), CV_8UC1);
+        if (stop && stop->load())
+            return neutral;
         for (int y = 0; y < bgr.rows; ++y)
         {
             const auto* colors = bgr.ptr<cv::Vec3b>(y);
@@ -213,7 +253,8 @@ namespace
         cv::Mat& mask,
         const cv::Point2f& localCenter,
         float ballRadius,
-        bool faint)
+        bool faint,
+        const std::atomic<bool>* stop = nullptr)
     {
         DetectedAim result{};
         const float minimumLength = ballRadius * (faint ? 4.0f : 3.0f);
@@ -223,7 +264,9 @@ namespace
         cv::circle(mask, localCenter, cvRound(ballRadius * 1.15f), cv::Scalar(0), -1);
 
         std::vector<cv::Vec4i> lines;
-        cv::HoughLinesP(mask, lines, 1, CV_PI / 720.0, 12, minimumLength, maximumGap);
+        fastHoughLinesP(mask, lines, 1, CV_PI / 720.0, 12, minimumLength, maximumGap, stop);
+        if (stop && stop->load())
+            return result;
 
         float bestScore = 0.55f;
         cv::Point2f bestA, bestB;
@@ -665,11 +708,34 @@ bool AimDetector::isStickArtifact(const cv::Mat& bgr, const CueStickAxis& stick,
     return false;
 }
 
+void AimDetector::guideColorMask(const cv::Mat& bgr, cv::Mat& mask)
+{
+    CV_Assert(bgr.type() == CV_8UC3);
+    mask.create(bgr.size(), CV_8UC1);
+    const int* minimum = guideMinimums().data();
+    cv::parallel_for_(cv::Range(0, bgr.rows), [&](const cv::Range& rows)
+    {
+        for (int y = rows.start; y < rows.end; ++y)
+        {
+            const uchar* pixel = bgr.ptr<uchar>(y);
+            uchar* out = mask.ptr<uchar>(y);
+            for (int x = 0; x < bgr.cols; ++x, pixel += 3)
+            {
+                const int b = pixel[0], g = pixel[1], r = pixel[2];
+                const int bg = b > g ? b : g, high = bg > r ? bg : r;
+                const int lg = b < g ? b : g, low = lg < r ? lg : r;
+                out[x] = low >= minimum[high] ? 255 : 0;
+            }
+        }
+    }, 4);
+}
+
 DetectedAim AimDetector::detect(
     const cv::Mat& frame,
     const cv::Rect& tableRect,
     const cv::Point2f& cueBallCenter,
-    float ballRadius)
+    float ballRadius,
+    const std::atomic<bool>* stop)
 {
     if (frame.empty() ||
         tableRect.empty() ||
@@ -691,9 +757,8 @@ DetectedAim AimDetector::detect(
     else
         return {};
 
-    cv::Mat hsv, mask;
-    cv::cvtColor(bgr, hsv, cv::COLOR_BGR2HSV);
-    cv::inRange(hsv, cv::Scalar(0, 0, 170), cv::Scalar(180, 65, 255), mask);
+    cv::Mat mask;
+    guideColorMask(bgr, mask);
 
     const cv::Point2f roiOffset(static_cast<float>(roi.x), static_cast<float>(roi.y));
     const cv::Point2f localCenter = cueBallCenter - roiOffset;
@@ -728,32 +793,54 @@ DetectedAim AimDetector::detect(
         return aim;
     };
 
-    auto result = detectGuide(bgr, mask, localCenter, ballRadius, false);
+    // A rail highlight can mimic a faint guide when the ball is near the table edge.
+    // Search only the interior of the felt in a window around the cue ball.
+    const bool faintPossible = !(ballRadius * 4.0f >= (std::min)(bgr.cols, bgr.rows) ||
+        localCenter.x < 0 || localCenter.x >= bgr.cols ||
+        localCenter.y < 0 || localCenter.y >= bgr.rows);
+    cv::Rect window;
+    if (faintPossible)
+    {
+        const int margin = cvRound(1.75f * ballRadius);
+        const int reach = cvRound(20.0f * ballRadius);
+        const int x = cvRound(localCenter.x), y = cvRound(localCenter.y);
+        const cv::Rect felt(margin, margin, bgr.cols - 2 * margin, bgr.rows - 2 * margin);
+        window = felt & cv::Rect(x - reach, y - reach, 2 * reach + 1, 2 * reach + 1);
+    }
+    const cv::Point2f windowOffset(static_cast<float>(window.x), static_cast<float>(window.y));
+
+    // The faint search is used only when the main one finds nothing, which
+    // is often. It only reads the frame, so it starts alongside the main
+    // search and is stopped as soon as the main search succeeds.
+    std::atomic<bool> stopFaint{false};
+    std::future<DetectedAim> faint;
+    if (!window.empty())
+        faint = std::async(std::launch::async, [&]
+        {
+            const cv::Mat feltPixels = bgr(window);
+            auto faintMask = faintGuideMask(feltPixels, ballRadius, &stopFaint);
+            if (stopFaint.load())
+                return DetectedAim{};
+            return detectGuide(feltPixels, faintMask, localCenter - windowOffset, ballRadius, true, &stopFaint);
+        });
+
+    auto result = detectGuide(bgr, mask, localCenter, ballRadius, false, stop);
+    if (stop && stop->load())
+    {
+        stopFaint = true;
+        return {};
+    }
     if (result.valid)
     {
+        stopFaint = true;
+        if (faint.valid())
+            faint.wait();
         translateAim(result, roiOffset);
         return withCueStick(result);
     }
-
-    // A rail highlight can mimic a faint guide when the ball is near the table edge.
-    // Search only the interior of the felt in a window around the cue ball.
-    if (ballRadius * 4.0f >= (std::min)(bgr.cols, bgr.rows) ||
-        localCenter.x < 0 || localCenter.x >= bgr.cols ||
-        localCenter.y < 0 || localCenter.y >= bgr.rows)
+    if (!faint.valid())
         return {};
-
-    const int margin = cvRound(1.75f * ballRadius);
-    const int reach = cvRound(20.0f * ballRadius);
-    const int x = cvRound(localCenter.x), y = cvRound(localCenter.y);
-    const cv::Rect felt(margin, margin, bgr.cols - 2 * margin, bgr.rows - 2 * margin);
-    const cv::Rect window = felt & cv::Rect(x - reach, y - reach, 2 * reach + 1, 2 * reach + 1);
-    if (window.empty())
-        return {};
-
-    const cv::Point2f windowOffset(static_cast<float>(window.x), static_cast<float>(window.y));
-    const cv::Mat feltPixels = bgr(window);
-    auto faintMask = faintGuideMask(feltPixels, ballRadius);
-    result = detectGuide(feltPixels, faintMask, localCenter - windowOffset, ballRadius, true);
+    result = faint.get();
     if (result.valid)
     {
         translateAim(result, roiOffset + windowOffset);

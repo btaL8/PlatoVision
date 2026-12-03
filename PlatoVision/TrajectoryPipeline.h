@@ -11,6 +11,7 @@
 #include <span>
 
 class LivePhysicsCalibrator;
+class ReboundLearning;
 
 // Stages of TrajectoryPipeline::process, in order. Each frame records the
 // time spent in the stages it reached.
@@ -72,6 +73,11 @@ public:
     // measures the same table, cue center and radius, so it is identical to
     // a serial detection. Enabled by default.
     void setParallelAim(bool enabled) { parallelAim_ = enabled; }
+
+    // Draw the cue ball's rebounds with what live play has taught
+    // (LiveLearning.h). The learning must outlive the pipeline's use of it and
+    // change only between process calls on the same thread.
+    void setReboundLearning(const ReboundLearning* learned) { learned_ = learned; }
 
     LiveAnalysisStats process(cv::Mat& frame, Clock::time_point captured = Clock::now(),
         std::optional<std::chrono::microseconds> mediaTime = std::nullopt);
@@ -138,6 +144,7 @@ private:
     PhysicsEngine physicsEngine_;
     MotionTracker motionTracker_;
     LivePhysicsCalibrator* calibration_;
+    const ReboundLearning* learned_ = nullptr;
     cv::Rect motionTable_;
     cv::Rect lastTableRect_;
     std::optional<AimInput> lastAimInput_;

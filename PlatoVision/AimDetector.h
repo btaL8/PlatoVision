@@ -2,6 +2,8 @@
 
 #include <opencv2/opencv.hpp>
 
+#include <atomic>
+
 
 // The axis of the game's cue stick behind the cue ball, measured along its
 // edges on the felt. The stick lies on the shot line, and it is many times
@@ -64,10 +66,19 @@ public:
     static bool isStickArtifact(const cv::Mat& bgr, const CueStickAxis& stick,
         cv::Point2f cueCenter, cv::Point2f ballCenter, float radius, const cv::Rect2f& contactBounds);
 
+    // 255 where an 8-bit BGR pixel is bright and nearly grey: OpenCV's HSV
+    // value at least 170 and saturation at most 65, the guide's colors. One
+    // pass with a table instead of a full HSV conversion and a range test;
+    // equal to cvtColor(BGR2HSV) + inRange for every color (tests check all).
+    static void guideColorMask(const cv::Mat& bgr, cv::Mat& mask);
+
+    // Setting `stop` abandons the search: the result is then invalid and
+    // meant to be discarded.
     DetectedAim detect(
         const cv::Mat& frame,
         const cv::Rect& tableRect,
         const cv::Point2f& cueBallCenter,
-        float ballRadius
+        float ballRadius,
+        const std::atomic<bool>* stop = nullptr
     );
 };
