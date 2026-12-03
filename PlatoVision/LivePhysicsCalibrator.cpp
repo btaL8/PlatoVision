@@ -42,6 +42,14 @@ namespace
     // An aim confirmed at rest arms a shot for this long; the shot is
     // detected once the ball has moved, after the stroke.
     constexpr double armSeconds = 0.60;
+    // Beyond this age an aim keeps the shot only with a charge or a dial
+    // reading, which only the player's own turn shows. Re-imported, the
+    // 2026-12-02 20-30-08 recording gained 20 shots with an aim 0.32-0.45 s
+    // old. Ten had a charge and a dial, and the eight of them that were
+    // tracked matched the first motion within 1.5 degrees. The other ten had
+    // neither, no rail contact, and the four tracked moved 90-180 degrees away
+    // from the stored aim.
+    constexpr double unconfirmedArmSeconds = 0.38;
 
     int wallIndex(cv::Point2f normal)
     {
@@ -929,6 +937,13 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
             s.resetLaunchMotion();
             s.stationarySince.reset();
             s.restedBeforeMove = false;
+            if (launch.firstMoving - launch.aimTime > unconfirmedArmSeconds && !launch.power &&
+                !s.shot->spinReading && s.shot->spinKey == 0)
+            {
+                s.logEvent(timestamp, "not recorded; the aim was confirmed more than 0.38 s before the motion "
+                    "and neither the charge bar nor the spin dial was read (expected when it is not your shot)");
+                s.shot.reset();
+            }
             return;
         }
         s.logEvent(timestamp, "not recorded; the launch path passes near " +

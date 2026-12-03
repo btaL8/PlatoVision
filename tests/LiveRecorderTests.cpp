@@ -79,11 +79,11 @@ TEST(recorder_logs_why_a_shot_was_not_recorded)
 
 namespace
 {
-    // The guide line and the charge bar (0.65) are read at rest until 0.30 s,
-    // the stroke hides both, and the ball moves at `launch` toward the right
-    // rail. Returns the stored charge (-1 when the shot has none), or
-    // nullopt when no shot was saved.
-    std::optional<double> chargeAfterStroke(double launch)
+    // The guide line and, when `charged`, the charge bar (0.65) are read at
+    // rest until 0.30 s, the stroke hides both, and the ball moves at
+    // `launch` toward the right rail. Returns the stored charge (-1 when the
+    // shot has none), or nullopt when no shot was saved.
+    std::optional<double> chargeAfterStroke(double launch, bool charged = true)
     {
         const auto directory = std::filesystem::temp_directory_path() / "platovision-recorder-charge-test";
         std::filesystem::remove_all(directory);
@@ -121,7 +121,7 @@ namespace
                 const DetectedBall cue{position, radius, 1.0f, true};
                 const bool shown = t <= hidden;
                 calibrator.observe(t, frameRect, table, cue, position, {}, shown ? aim : DetectedAim{},
-                    shown ? std::optional<float>(0.65f) : std::nullopt, motion);
+                    shown && charged ? std::optional<float>(0.65f) : std::nullopt, motion);
             }
         }
 
@@ -147,6 +147,12 @@ TEST(recorder_keeps_the_charge_through_the_stroke)
         CHECK(power.has_value());
         CHECK(power && std::abs(*power - 0.65) < 1e-6);
     }
+    // Without a charge or a dial an aim this old is not trusted: re-imported
+    // games gained shots like this that moved 90-180 degrees off the aim.
+    CHECK(!chargeAfterStroke(0.75, false).has_value());
+    // A recent aim still records the shot, without a charge.
+    const auto recent = chargeAfterStroke(0.60, false);
+    CHECK(recent.has_value() && *recent == -1.0);
 }
 
 TEST(recorder_keeps_samples_after_the_last_contact)
