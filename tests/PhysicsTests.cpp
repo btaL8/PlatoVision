@@ -493,6 +493,53 @@ TEST(motion_tracker_locates_a_cushion_contact)
     CHECK_NEAR(contact->sample.outgoingVelocity.x, outgoing.x, 2.0);
 }
 
+TEST(motion_tracker_measures_the_rebound_after_the_ball_leaves_the_cushion)
+{
+    // In recorded games a slow ball stays on the cushion for a frame or two
+    // and slides along it before it leaves (shot 3 of 2026-12-03 23:34: two
+    // samples within 0.16 radii of the rail, then a straight leg at 40
+    // degrees). Those samples are not on the outgoing line.
+    const auto table = referenceTable();
+    const cv::Point2f normal(-1, 0), tangent(0, 1);
+    const float wall = table.bounds.x + table.bounds.width;
+    const cv::Point2f impact(wall, tableCenter(table).y - 150.0f);
+    constexpr double fps = 40.0, contactTime = 0.5, onCushion = 0.05;
+    const auto heading = [&](float degrees) {
+        const float a = degrees * static_cast<float>(CV_PI / 180.0);
+        return -normal * std::cos(a) + tangent * std::sin(a);
+    };
+    for (const float speed : {650.0f, 380.0f})
+    {
+        const auto incoming = heading(35.0f) * speed;
+        const auto outgoing = (normal * std::cos(0.698f) + tangent * std::sin(0.698f)) * (0.8f * speed);
+        const auto leave = impact + tangent * (incoming.dot(tangent) * static_cast<float>(onCushion));
+        MotionTracker tracker;
+        std::optional<ObservedCushionContact> contact;
+        for (int i = 0; i < 40; ++i)
+        {
+            const double t = i / fps + 0.011;
+            const auto dt = static_cast<float>(t - contactTime);
+            cv::Point2f position;
+            if (t < contactTime)
+                position = impact + incoming * dt;
+            else if (t < contactTime + onCushion)
+                position = impact + tangent * (incoming.dot(tangent) * dt) + normal * (0.15f * radius);
+            else
+                position = leave + outgoing * static_cast<float>(t - contactTime - onCushion);
+            const auto motion = tracker.observeCue(position, t, table);
+            if (motion.contact && !contact)
+                contact = motion.contact;
+        }
+        CHECK(contact.has_value());
+        if (!contact)
+            continue;
+        CHECK(contact->sample.cushionNormal == normal);
+        CHECK_NEAR(contact->timestamp, contactTime + 0.5 * onCushion, 0.5 * onCushion + 0.01);
+        CHECK_NEAR(TrajectoryValidator::signedDirectionError(outgoing, contact->sample.outgoingVelocity), 0.0, 0.5);
+        CHECK_NEAR(TrajectoryValidator::signedDirectionError(incoming, contact->sample.incomingVelocity), 0.0, 0.5);
+    }
+}
+
 TEST(live_profile_round_trip_and_validation)
 {
     const auto directory = std::filesystem::temp_directory_path() / "platovision-tests";

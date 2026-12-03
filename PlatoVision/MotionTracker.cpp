@@ -73,6 +73,24 @@ namespace
         return table.bounds.height <= 0.0f || cv::norm(velocity) <= 4.0 * table.bounds.height;
     }
 
+    // Each side of a cushion contact is fitted over at least this span.
+    constexpr double minContactSpan = 0.094;
+
+    // The first samples of an outgoing side that cover the observation span,
+    // or all of them while they are fewer. A longer wait for a slow ball
+    // does not stretch the direction fit over a slowing path.
+    std::span<const MotionSample> observed(std::span<const MotionSample> side)
+    {
+        std::size_t count = (std::min)(side.size(), std::size_t{3});
+        while (count < side.size() && side[count - 1].timestamp - side.front().timestamp < minContactSpan)
+            ++count;
+        return side.first(count);
+    }
+
+    // Samples this close to the deepest point of a contact, in ball radii,
+    // are still on the cushion. Recorded slides stayed within 0.3 radii.
+    constexpr float cushionClearance = 0.5f;
+
     struct ContactCandidate
     {
         ObservedCushionContact contact;
@@ -136,6 +154,57 @@ namespace
                 extent < 0.0f || extent > edge.dot(edge))
                 continue;
 
+            // A ball on the cushion slides along it and is on neither straight
+            // leg. In recorded games such samples tilted the short outgoing
+            // fit toward the rail by up to 4.7 degrees. The outgoing direction
+            // comes from the samples past the clearance from the deepest point,
+            // over the usual observation span. The incoming fit keeps the first
+            // sample inside the clearance and drops any that slid after it.
+            // Speeds keep the whole fits, as they were recorded.
+            float deepest = before.back().position.dot(rail.normal);
+            for (const auto& point : after)
+                deepest = (std::min)(deepest, point.position.dot(rail.normal));
+            const auto onCushion = [&](const MotionSample& point)
+                { return point.position.dot(rail.normal) - deepest < cushionClearance * radius; };
+
+            std::size_t inside = 0;
+            while (inside < before.size() && onCushion(before[before.size() - 1 - inside]))
+                ++inside;
+            auto arriving = incoming;
+            if (inside > 1)
+            {
+                // Too few samples left: the split that puts the slide on the
+                // outgoing side measures this contact instead.
+                if (before.size() - (inside - 1) < 3)
+                    continue;
+                arriving = fitMotion(before.first(before.size() - (inside - 1)), origin);
+                if (arriving.residual > 0.25 * radius)
+                    continue;
+            }
+
+            std::size_t sliding = 0;
+            while (sliding < after.size() && onCushion(after[sliding]))
+                ++sliding;
+            const auto clear = observed(after.subspan(sliding));
+            if (clear.size() < 3 || clear.back().timestamp - clear.front().timestamp < minContactSpan)
+                continue;
+            auto leaving = outgoing;
+            if (sliding > 0)
+            {
+                leaving = fitMotion(clear, origin);
+                if (leaving.residual > 0.25 * radius || leaving.velocity.dot(rail.normal) <= 0.0f)
+                    continue;
+            }
+            if (inside > 1 || sliding > 0)
+            {
+                const float crossing = cross(arriving.direction, leaving.direction);
+                if (std::abs(crossing) >= 0.08f)
+                    impact = arriving.center + arriving.direction *
+                        (cross(leaving.center - arriving.center, leaving.direction) / crossing);
+            }
+            const auto incomingVelocity = arriving.direction * static_cast<float>(cv::norm(incoming.velocity));
+            const auto outgoingVelocity = leaving.direction * static_cast<float>(cv::norm(outgoing.velocity));
+
             // Six physical segments, including the two pieces on each long side.
             const float middleY = table.bounds.y + table.bounds.height * 0.5f;
             const bool lower = (rail.start.y + rail.end.y) * 0.5f > middleY;
@@ -143,7 +212,7 @@ namespace
                 : (rail.normal.x > 0.0f ? 2 : 4) + static_cast<int>(lower);
             bestDistance = distance;
             best = ContactCandidate{{origin + dt,
-                {incoming.velocity, outgoing.velocity, rail.normal, impact}, segment},
+                {incomingVelocity, outgoingVelocity, rail.normal, impact}, segment},
                 incoming.residual + outgoing.residual};
         }
         return best;
@@ -210,8 +279,10 @@ TimedCueMotion MotionTracker::observeCue(
     {
         // Keep the physical observation span at higher FPS. Use the extra
         // samples for each local fit instead of making the window shorter.
-        constexpr double minContactSpan = 0.094;
         constexpr double preferredContactSpan = 0.12;
+        // A slow ball needs longer to get clear of the cushion and give a full
+        // observation span on its outgoing line.
+        constexpr double maxContactSpan = 0.3;
         // Evaluate every admissible split and keep the one whose two straight
         // fits agree best with the samples on each side.
         std::optional<ContactCandidate> best;
@@ -224,7 +295,7 @@ TimedCueMotion MotionTracker::observeCue(
             // sample nearest the rail can be assigned to either side.
             if (timestamp - points[split + 1].timestamp < minContactSpan)
                 continue;
-            if (afterSpan > 0.19 && after.size() > 3)
+            if (afterSpan > maxContactSpan && after.size() > 3)
                 break;
 
             auto before = points.first(split);

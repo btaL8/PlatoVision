@@ -111,6 +111,48 @@ Shot files now also keep up to 0.25 s of cue samples after the last accepted con
 `tail_point` rows. The worker ignores them. They let `remeasure_contacts` measure that contact
 again later (see [CalibrationRevalidation.md](CalibrationRevalidation.md)).
 
+## Samples still on the cushion (December 4, 2026)
+
+A slow ball, or one that arrives at a steep angle, can stay on the cushion for a frame or two and
+slide along it before it leaves. Those samples lie on neither straight leg, but the short outgoing
+fit took them in and tilted toward the rail. Shot 3 of the 2026-12-03 23-34-30 recording measured
+44.3° where the video shows 40.0°, and a grazing rebound measured 74.8° against 70.1°. The tracker
+now ignores samples within half a ball radius of the deepest point of the contact; the recorded
+slides stayed within 0.3 radii. The outgoing direction comes from the samples past that point,
+over the usual 0.094 s. Samples that slid after the first one inside that distance are dropped from
+the incoming fit. Speeds still come from the whole fits. A slow ball can therefore be reported up
+to 0.3 s after its contact instead of 0.19 s. A margin of one radius scored the same (0.17°) but
+lost corner contacts whose second rail came 0.17 s later.
+
+Checked against the cue ball tracked in the video of the seven recordings that have a live
+session (`tools/tests/contact_vs_track.py`). The truth is a line through the tracked positions over
+0.3 s, leaving out those within 0.6 radii of the rail.
+
+| Outgoing angle, mean error | Before | After |
+|---|---|---|
+| All contacts (126) | 0.37° | 0.18° |
+| Arriving at 1.1 table heights/s or more (65) | 0.32° | 0.10° |
+| 0.8–1.1 (35) | 0.28° | 0.11° |
+| 0.5–0.8 (22) | 0.66° | 0.48° |
+| Below 0.5 (4) | 0.32° | 0.38° |
+
+Incoming angles stay at 0.13°. Every recording improved, and 11 contacts improved by more than 1°
+(the largest: 4.66° to 0.30°, 4.31° to 0.18°, 4.01° to 0.07°). On the stored samples the new tracker
+matches 297 contacts against 296 (one lost, two gained). On the full video tracks it matches 131
+against 128. With the current rebound laws, the engine's error against all 297 re-measured contacts
+in 20 sessions goes from 1.49° to 1.29°.
+
+Not fixed: on four contacts, one or two live samples right after the rail sit 5–7 px (0.3–0.4
+radii) closer to the rail than the video track. These include the two slowest bottom-rail shots of
+23-34-30 (shots 7 and 8, 0.51 table heights per second). Without the cushion sample that had partly
+offset the lag, shot 8 now measures 4.1° narrow instead of 1.2°. The video shows both rebounds at
+24.4°, where the sliding law draws them (24.4° and 24.5°). The lag comes from the live ball detection after
+a bounce, not from this fit.
+
+Shot files recorded before this change keep the old outgoing directions. `remeasure_contacts`
+shows the new ones, but stored samples stop shortly after the last contact. It can therefore miss a
+slow contact that the live tracker now reports later.
+
 ## Why a shot was not saved
 
 The console prints a `Shot log` line, and `events.csv` in the session directory records it, whenever
