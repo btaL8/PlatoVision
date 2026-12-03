@@ -7,8 +7,10 @@
 #include "MotionTracker.h"
 #include "TableGeometry.h"
 
+#include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -73,6 +75,78 @@ TEST(recorder_logs_why_a_shot_was_not_recorded)
         lines[1].find("not recorded; the cue moved without a guide line") != std::string::npos);
     log.close();
     std::filesystem::remove_all(directory);
+}
+
+namespace
+{
+    // The guide line and the charge bar (0.65) are read at rest until 0.30 s,
+    // the stroke hides both, and the ball moves at `launch` toward the right
+    // rail. Returns the stored charge (-1 when the shot has none), or
+    // nullopt when no shot was saved.
+    std::optional<double> chargeAfterStroke(double launch)
+    {
+        const auto directory = std::filesystem::temp_directory_path() / "platovision-recorder-charge-test";
+        std::filesystem::remove_all(directory);
+        const auto rect = testing::referenceRect();
+        const float radius = 0.028f * rect.width;
+        const auto table = TableGeometry{}.build(rect, testing::referencePockets(rect), radius);
+        const cv::Point2f start(540.0f, 1000.0f);
+        const cv::Point2f incoming(900.0f, -150.0f), outgoing(-700.0f, -120.0f);
+        const float wall = table.bounds.x + table.bounds.width;
+        const double hidden = 0.30;
+        const double contact = launch + (wall - start.x) / incoming.x;
+        const cv::Point2f impact = start + incoming * static_cast<float>(contact - launch);
+        DetectedAim aim;
+        aim.start = start;
+        aim.direction = incoming * (1.0f / static_cast<float>(cv::norm(incoming)));
+        aim.end = start + aim.direction * 200.0f;
+        aim.confidence = 0.9f;
+        aim.valid = true;
+
+        std::filesystem::path session;
+        {
+            LivePhysicsCalibrator calibrator(directory);
+            session = calibrator.sessionDirectory();
+            MotionTracker tracker;
+            for (int i = 0; i <= 90; ++i)
+            {
+                const double t = i / 60.0;
+                auto position = start;
+                if (t > contact)
+                    position = impact + outgoing * static_cast<float>(t - contact);
+                else if (t > launch)
+                    position = start + incoming * static_cast<float>(t - launch);
+                const auto frameRect = t > contact + 0.40 ? rect + cv::Point(12, 0) : rect;
+                const auto motion = tracker.observeCue(position, t, table);
+                const DetectedBall cue{position, radius, 1.0f, true};
+                const bool shown = t <= hidden;
+                calibrator.observe(t, frameRect, table, cue, position, {}, shown ? aim : DetectedAim{},
+                    shown ? std::optional<float>(0.65f) : std::nullopt, motion);
+            }
+        }
+
+        const auto shotFile = session / "1.csv";
+        std::optional<double> power;
+        if (std::filesystem::exists(shotFile))
+            for (const auto& row : readRows(shotFile))
+                if (row.kind == "shot" && row.values.size() > 11)
+                    power = row.values[11];
+        std::filesystem::remove_all(directory);
+        return power;
+    }
+}
+
+TEST(recorder_keeps_the_charge_through_the_stroke)
+{
+    // On the 2026-12-03 recording the last still aim came 308-386 ms before
+    // the ball moved. A gap of 0.30 s kept the shot but lost its charge
+    // before; 0.37 s lost the whole shot.
+    for (const double launch : {0.60, 0.67})
+    {
+        const auto power = chargeAfterStroke(launch);
+        CHECK(power.has_value());
+        CHECK(power && std::abs(*power - 0.65) < 1e-6);
+    }
 }
 
 TEST(recorder_keeps_samples_after_the_last_contact)

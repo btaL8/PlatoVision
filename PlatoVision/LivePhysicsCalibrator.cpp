@@ -27,6 +27,21 @@ namespace
 {
     constexpr auto schema = "plato-live-v1";
     constexpr float degrees = 57.2957795f;
+    // The stroke hides the guide line, the charge bar and the spin dial
+    // 0.3-0.4 s before the cue ball moves. On the 2026-12-03 recording the
+    // last still aim came 308-386 ms before the first motion, so the old
+    // limits (charge 0.20 s, armed aim 0.38 s) kept 14 shots with one charge
+    // reading. Replayed with these, the same recording keeps 18 shots, 16
+    // with a charge. The added shots all carry a dial and a charge reading,
+    // which only the player's own turn shows. Three of the four matched a
+    // tracked first motion, within 0.6 degrees of the stored aim. Fourteen of
+    // the 16 charge readings equal track_export's, which the travel law was
+    // fitted on; for the other two, track_export started its shot 0.5-0.9 s
+    // later and read no charge.
+    constexpr double powerFreshSeconds = dialFreshSeconds;
+    // An aim confirmed at rest arms a shot for this long; the shot is
+    // detected once the ball has moved, after the stroke.
+    constexpr double armSeconds = 0.60;
 
     int wallIndex(cv::Point2f normal)
     {
@@ -842,7 +857,7 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
             s.stableTip.reset();
     }
 
-    if (s.armed && (timestamp - s.armed->timestamp > 0.38 || !sameLayout(rect, s.armed->rect)))
+    if (s.armed && (timestamp - s.armed->timestamp > armSeconds || !sameLayout(rect, s.armed->rect)))
     {
         s.armed.reset();
         s.resetLaunchMotion();
@@ -887,11 +902,11 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
                     break;
                 }
             }
-            // The bar often vanishes before the first moving frame. Bound
-            // both sides of that interval and keep the original reading time.
+            // The bar vanishes with the stroke before the first moving frame,
+            // as the spin dial does, so a reading stays current as long as a
+            // dial reading. Keep the original reading time.
             if (s.armed->powerTime > s.armed->lastStationary ||
-                s.armed->lastStationary - s.armed->powerTime > 0.12 ||
-                s.armed->firstMoving - s.armed->powerTime > 0.20)
+                s.armed->firstMoving - s.armed->powerTime > powerFreshSeconds)
                 s.armed->power.reset();
             s.shot = Shot{std::move(*s.armed), timestamp, std::move(s.launchSamples), {}, false,
                 s.nextSpinKey.exchange(0, std::memory_order_relaxed), std::nullopt};
