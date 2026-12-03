@@ -19,6 +19,24 @@ namespace
             0.0f, 1.0f);
     }
 
+    // First rebound of a center-spin cue ball on any rail
+    // (tools/tests/first_rebound_slope.py, 2026-12-04). Up to 28.66° from the
+    // normal it keeps 0.68 of its tangential slope. Beyond that the share
+    // rises like a ball sliding along the cushion: 1.055 - 0.205 / tan(angle).
+    // Fitted on all four rails; the same values come back with any one
+    // session or recording held out.
+    constexpr float FIRST_STICK_SCALE = 0.68f;
+    constexpr float FIRST_SLIDE_LIMIT = 1.055f;
+    constexpr float FIRST_SLIDE_LOSS = 0.205f;
+    constexpr float FIRST_SLIDE_DEGREES = 28.66f; // atan(0.205 / (1.055 - 0.68))
+
+    float firstSlideSlopeScale(float tangential, float normalComponent)
+    {
+        if (tangential <= FIRST_SLIDE_LOSS / (FIRST_SLIDE_LIMIT - FIRST_STICK_SCALE) * normalComponent)
+            return FIRST_STICK_SCALE;
+        return FIRST_SLIDE_LIMIT - FIRST_SLIDE_LOSS * normalComponent / tangential;
+    }
+
     cv::Point2f normalize(const cv::Point2f& v)
     {
         float length = static_cast<float>(cv::norm(v));
@@ -109,7 +127,7 @@ namespace ReboundCalibration
         ReboundState& state)
     {
         // Calibrate direct rebounds between the horizontal cushions.
-        constexpr float firstBounceSlopeScale = 0.68f;
+        constexpr float firstBounceSlopeScale = FIRST_STICK_SCALE;
         constexpr float secondBounceSlopeScale = 0.38f;
         const bool horizontalCushion =
             normal.x == 0.0f && std::abs(normal.y) == 1.0f;
@@ -117,22 +135,12 @@ namespace ReboundCalibration
         {
             if (reboundIndex == 0)
             {
-                // New direct shots confirm the existing slope through 29.24°
-                // at the top rail and 25.72° at the bottom rail (video-confirmed center).
-                // A tracked center shot at 27.3° on the bottom rail (2026-12-02)
-                // left at 19.0° where this slope gives 19.3°, as the side rails do
-                // at 28-32°, so the bottom rail keeps it to the same limit.
-                constexpr float fadeDegrees = 2.0f;
-                const float measuredLimit = 29.24f;
-                const float angle = std::atan2(std::abs(dir.x), std::abs(dir.y))
-                    * RADIANS_TO_DEGREES;
-                const float weight = 1.0f - std::clamp((angle - measuredLimit) / fadeDegrees, 0.0f, 1.0f);
-                if (weight > 0.0f)
-                {
-                    const float slopeScale = 1.0f + weight * (firstBounceSlopeScale - 1.0f);
-                    dir = normalize({ dir.x * slopeScale, dir.y });
-                    state.firstCalibratedNormalY = normal.y;
-                }
+                // The end rails follow the same law as the side rails. It used
+                // to fade to a mirror beyond 29.24°, but bottom-rail shots at
+                // 30.1-32.1° (2026-12-03, 52-98% charge) kept 0.69-0.72 of the
+                // slope and were drawn 3-9° too wide.
+                dir = normalize({ dir.x * firstSlideSlopeScale(std::abs(dir.x), std::abs(dir.y)), dir.y });
+                state.firstCalibratedNormalY = normal.y;
             }
             else if (reboundIndex == 1 &&
                 normal.y == -state.firstCalibratedNormalY)
@@ -254,6 +262,13 @@ namespace ReboundCalibration
                     const float steepWeight = calibrationWeight(angle, 47.5f, 57.711874f);
                     slopeScale += steepWeight * (0.907f - slopeScale);
                 }
+
+                // Beyond the slide angle every rail keeps the same sliding slope;
+                // the side-rail curves above join it over the two degrees before.
+                const float slideWeight =
+                    std::clamp((angle - (FIRST_SLIDE_DEGREES - 2.0f)) / 2.0f, 0.0f, 1.0f);
+                slopeScale += slideWeight *
+                    (firstSlideSlopeScale(std::abs(dir.y), std::abs(dir.x)) - slopeScale);
 
                 if (slopeScale != 1.0f)
                     dir = normalize({ dir.x, dir.y * slopeScale });
@@ -418,13 +433,26 @@ namespace ReboundCalibration
                 const float coverage = calibrationWeight(angle, 0.0f, 51.75f);
                 base += coverage * (0.466f - slopePerRadius);
             }
-            // Running spin turns a first rebound up to 20 degrees from the
-            // normal 14% more, fading out by 30: tracked rebounds of four
-            // recordings, each held out in turn, mean error 1.33 -> 0.61
-            // degrees (30 rebounds), unchanged beyond 35.
-            const float full = widens
-                ? base * (1.0f + 0.14f * std::clamp(1.0f - (outgoingAngle - 20.0f) / 10.0f, 0.0f, 1.0f))
-                : base * firstCheckScale;
+            // Running spin turns a first rebound 14% more than the base up to
+            // 20 degrees from the normal (spin-free outgoing angle), 24% more
+            // at 22.5, then 0.016 of the base less per degree (1.0 at 37.5,
+            // 0.8 at 50). Refitted with the sliding first-rebound law
+            // (firstSlideSlopeScale), which leaves the side rails narrower
+            // beyond 28.66 degrees in: 130 running first rebounds in 17
+            // sessions or recordings, each held out in turn (the same values
+            // in 16 folds), mean error 0.92 -> 0.69 degrees against the old
+            // fade on the new law, beyond 20 degrees 1.00 -> 0.42 (51, better
+            // on 46) (tools/tests/first_contact_spin.py --fit-taper). The fade from
+            // 1.14 to 1.0 between 20 and 30 degrees it replaces leaned on the
+            // old side-rail curves.
+            constexpr float runningPeak = 1.24f;
+            constexpr float runningPeakAngle = 22.5f;
+            constexpr float runningFallPerDegree = 0.016f;
+            const float runningScale = outgoingAngle <= runningPeakAngle
+                ? 1.14f + (runningPeak - 1.14f) *
+                    std::clamp((outgoingAngle - 20.0f) / (runningPeakAngle - 20.0f), 0.0f, 1.0f)
+                : (std::max)(0.0f, runningPeak - runningFallPerDegree * (outgoingAngle - runningPeakAngle));
+            const float full = widens ? base * runningScale : base * firstCheckScale;
             // Near a perpendicular rebound the spin alone sets the angle, and
             // it turns the ball less: running and check spin both start from
             // firstPerpendicularGain and reach their full gains 9 degrees from

@@ -255,3 +255,56 @@ of them were checked against the video of the 20-45-44 recording. Shot 428.70 le
 strobe picture (13.4° live, 15.7° drawn before, 14.0° now), and shot 473.07 at 16.0° in the
 tracked positions (17.2° live, 19.0° before, 16.4° now). The reference replays are unchanged. No
 first rebound below 50% charge is in the data yet.
+
+## First rebounds beyond 28.7° slide along the rail (December 4, 2026)
+
+A center-spin cue ball off the bottom rail at 30-32° from the normal was drawn 3-9° too wide
+(session 1796331230322427, recording 2026-12-03 23-34-30). The end-rail law kept 0.68 of the
+tangential slope only up to 29.24° and turned into a plain mirror by 31.24°. The ball kept 0.69-0.72
+at every charge from 52% to 98%, as the side rails do at the same angle. On all four rails the share
+of the slope a first rebound keeps follows one curve: 0.68 up to 28.66°, then
+1.055 - 0.205 / tan(angle), as a ball that slides along the cushion loses a fixed share of its
+normal speed from its tangential speed (0.74 at 33°, 0.79 at 38°, 0.86 at 46°, 0.91 at 55°).
+`tools/tests/first_rebound_slope.py` fits it on 249 center-spin first rebounds (215 live in 16
+sessions, 34 tracked in six recordings); every held-out session or recording gives the same
+A = 1.055 and B = 0.205. The end rails now use this law at every angle. The side rails keep their
+own curves below 26.66° and blend into it by 28.66°.
+
+| Center spin, held out, incoming angle | Before | After |
+|---|---|---|
+| 28-33° (17) | 2.88° | 0.27° (all better) |
+| 33-40° (6) | 1.50° | 0.05° |
+| 40-50° (2) / 50° and wider (12) | 0.50° / 0.53° | 0.09° / 0.40° |
+| Bottom rail, all angles (99) | 0.68° | 0.36° (better on 5, worse on none) |
+
+The narrower side-rail rebounds showed that running side spin had been fitted on top of the old,
+too wide curves: with them it matched, and on the new law running spin at 30-40° was drawn 0.6-1.4°
+too narrow. Refitted together (`tools/tests/first_contact_spin.py --fit-taper`), running spin turns a
+first rebound 1.14 times the base up to a spin-free outgoing angle of 20°, 1.24 times at 22.5°, and
+0.016 of the base less per degree after that. This replaces the fade from 1.14 to 1.0 between 20° and
+30°. The peak sits where the cushion starts to slide (28.66° in is 20.4° out). The values are the
+same in 16 of 17 held-out folds. Against the old fade on the new law, running first rebounds go from
+0.92° to 0.69° (130), and from 1.00° to 0.42° beyond 20° (51, better on 46).
+
+The whole engine, old against new, on the same rows (`rebound_error_map` and
+`fit_ball_physics --engine-report`):
+
+| First contacts | Before | After |
+|---|---|---|
+| Live, center spin read from the dial (104) | 0.76° | 0.35° (better on 14, worse on none) |
+| Live, older center-spin sessions (111) | 0.46° | 0.37° (better on 11, worse on 1) |
+| Live, side spin from the dial (112) | 0.88° | 0.74° (better on 21, worse on 9) |
+| Live, spin unknown (67) | 4.11° | 4.13° (8 and 8; these hide spin) |
+| Tracked, six recordings (74) | 0.75° | 0.65° |
+| Spun first rebounds, taper held out (152) | 0.80° | 0.67° |
+
+Second and later contacts do not change. Of the tracked rows the new law never saw, the 23-34-30
+recording gives two center-spin bottom-rail rebounds at 30.9° and 32.0°: 6.97° and 7.31° before,
+0.44° and 0.26° now. Three of its running-spin rows on the right rail at 29-35° got worse by
+0.11-0.17°. In the reference replays the first contacts average 0.50° both ways. The
+three-rail shot ends 52 px from the ball instead of 80. The second leg of the right-rail shot is
+0.96° off instead of 0.81°.
+
+Not measured: an end-rail first rebound beyond 32.1°, and running spin on an end rail beyond
+20° out. Both follow the side rails here. The two slowest bottom-rail shots (0.51 heights per
+second) kept a little less of the slope (0.69) than the law (0.73) and are still 1.0-1.3° wide.

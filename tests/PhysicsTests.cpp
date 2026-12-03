@@ -238,6 +238,62 @@ TEST(first_rebound_spin_starts_lower_near_a_perpendicular_rebound)
     CHECK_NEAR(gain(4.5f, -0.6f), 0.365 + half * (0.466 * 0.3353 - 0.365), 1e-3);
 }
 
+TEST(first_rebound_keeps_a_sliding_slope_on_every_rail)
+{
+    // Share of the tangential slope a center-spin cue ball keeps at its first
+    // rail: 0.68 up to 28.7 degrees from the normal, then 1.055 - 0.205 / tan.
+    const auto kept = [](cv::Point2f normal, float degrees, std::optional<float> power)
+    {
+        const cv::Point2f tangent(normal.y, -normal.x);
+        const float a = float(degrees * CV_PI / 180.0);
+        const cv::Point2f mirror = normal * std::cos(a) + tangent * std::sin(a);
+        ReboundCalibration::ReboundState state;
+        const auto out = ReboundCalibration::adjustDirection(mirror, normal, 0, &normal, power, state);
+        return (out.dot(tangent) / out.dot(normal)) / std::tan(a);
+    };
+    const auto slide = [](double degrees) { return 1.055 - 0.205 / std::tan(degrees * CV_PI / 180.0); };
+    const cv::Point2f top(0, 1), bottom(0, -1), left(1, 0), right(-1, 0);
+    for (const auto& rail : { top, bottom })
+    {
+        CHECK_NEAR(kept(rail, 20.0f, 0.6f), 0.68, 1e-3);
+        CHECK_NEAR(kept(rail, 28.0f, 0.6f), 0.68, 1e-3);
+        // Measured at 30-32 degrees on the bottom rail at 52-98% charge.
+        CHECK_NEAR(kept(rail, 32.0f, 0.6f), slide(32.0), 1e-3);
+        CHECK_NEAR(kept(rail, 45.0f, std::nullopt), slide(45.0), 1e-3);
+        CHECK_NEAR(kept(rail, 60.0f, 0.98f), slide(60.0), 1e-3);
+    }
+    for (const auto& rail : { left, right })
+        for (const auto power : { std::optional<float>(0.6f), std::optional<float>(0.98f), std::optional<float>() })
+        {
+            CHECK_NEAR(kept(rail, 32.0f, power), slide(32.0), 1e-3);
+            CHECK_NEAR(kept(rail, 40.0f, power), slide(40.0), 1e-3);
+            CHECK_NEAR(kept(rail, 52.0f, power), slide(52.0), 1e-3);
+        }
+}
+
+TEST(first_running_spin_peaks_where_the_cushion_starts_to_slide)
+{
+    // Gain per dial radius at a first left-rail contact by the spin-free
+    // outgoing angle: running spin 1.14 times the base (0.466) up to 20
+    // degrees, 1.24 at 22.5, then 0.016 less per degree. Check spin keeps its
+    // third of the base.
+    const cv::Point2f normal(1, 0), tangent(0, -1);
+    const auto gain = [&](float degrees, float spin)
+    {
+        const float a = float(degrees * CV_PI / 180.0);
+        const cv::Point2f outgoing = normal * std::cos(a) + tangent * std::sin(a);
+        const auto spun = ReboundCalibration::applySideSpin(outgoing, normal, spin, 0);
+        return (spun.dot(tangent) / spun.dot(normal) - outgoing.dot(tangent) / outgoing.dot(normal)) / spin;
+    };
+    CHECK_NEAR(gain(20.0f, 0.6f), 0.466 * 1.14, 1e-3);
+    CHECK_NEAR(gain(21.25f, 0.6f), 0.466 * 1.19, 1e-3);
+    CHECK_NEAR(gain(22.5f, 0.6f), 0.466 * 1.24, 1e-3);
+    CHECK_NEAR(gain(30.0f, 0.6f), 0.466 * (1.24 - 0.016 * 7.5), 1e-3);
+    CHECK_NEAR(gain(37.5f, 0.6f), 0.466, 1e-3);
+    CHECK_NEAR(gain(45.0f, 0.6f), 0.466 * 0.88, 1e-3);
+    CHECK_NEAR(gain(30.0f, -0.6f), 0.466 * 0.3353, 1e-3);
+}
+
 TEST(later_running_spin_fades_with_the_rebound_angle)
 {
     // Running spin at the third contact, and at a second contact on the top
