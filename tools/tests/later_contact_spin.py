@@ -26,6 +26,11 @@ same within 0.005 in every fold. Held out: mean error 1.33 -> 0.89 degrees,
 median 0.63 -> 0.22, better on 59 and worse on 19; second top-rail running
 1.35 -> 0.55 (13), third running 1.28 -> 0.84 (44), better in every speed band.
 
+--score 0.240,37,50.5,0.315,0.245 on the unseen 2026-12-03 19-30-04 session:
+three live rebounds, all better (1.22 -> 0.53, 2.18 -> 0.07, and 9.88 -> 6.88
+for a slow ball at 0.34 heights per second); its tracked rebounds had none in
+the law's range.
+
 Each session or recording is held out in turn: the parameters are chosen on
 the others and scored on it. The error is the angle between the predicted
 and measured outgoing directions, in degrees.
@@ -156,6 +161,8 @@ def main():
     ap.add_argument("--live", required=True)
     ap.add_argument("--tracks", nargs="+", required=True)
     ap.add_argument("--top-second", action="store_true")
+    ap.add_argument("--score", metavar="G,P,Z,C3,C4",
+                    help="score this fixed law on the given rows instead of fitting (new data)")
     args = ap.parse_args()
     global TOP_SECOND
     TOP_SECOND = args.top_second
@@ -167,6 +174,16 @@ def main():
         "third, check spin": lambda r: r["prior"] == 2 and not widens(r),
         "fourth+, check spin": lambda r: r["prior"] >= 3 and not widens(r),
     }
+    if args.score:
+        law = tuple(float(x) for x in args.score.split(","))
+        print(f"fixed law G={law[0]:.3f} P={law[1]} Z={law[2]:.1f}  C3={law[3]:.3f}  C4={law[4]:.3f}, old law against it:")
+        for name, test in list(groups.items()) + [("all", lambda r: True)]:
+            for src in ("live", "tracks"):
+                summary(f"{name}, {src}", [r for r in rows if test(r) and r["source"] == src], law)
+        for r in sorted(rows, key=lambda r: (r["source"], r["prior"], angle(r))):
+            print(f"    {r['source']:6} shot {r['shot']:>4} contact {r['prior'] + 1} {'running' if widens(r) else 'check  '}"
+                  f" angle {angle(r):5.1f}  speed {r['speed']:.2f}  error {error(r, old_gain(r)):+6.2f} -> {error(r, new_gain(r, law)):+6.2f}")
+        return
     law = fit(rows)
     print(f"fitted on all: G={law[0]:.3f} P={law[1]} Z={law[2]:.1f}  C3={law[3]:.3f}  C4={law[4]:.3f}")
     for name, test in groups.items():
