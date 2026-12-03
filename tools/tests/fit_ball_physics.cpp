@@ -700,7 +700,10 @@ int main(int argc, char** argv)
         Fit f;
         const auto defaults = BallPhysicsParams{}.values();
         f.params.assign(defaults.begin(), defaults.end());
-        struct Cell { std::vector<double> errors; int beyond = 0; };
+        // sameLeg: the distance to the drawn leg with the same number of
+        // rails passed (the last drawn leg when the drawing ended sooner), so
+        // a point is not credited for lying near a later, unrelated leg.
+        struct Cell { std::vector<double> errors, sameLeg; int beyond = 0; };
         std::map<std::string, std::map<int, Cell>> cells;
         struct Ranked { const Shot* shot; double worst; };
         std::vector<Ranked> ranked;
@@ -755,6 +758,8 @@ int main(int argc, char** argv)
                 const double e = distanceToPath(s.position, path) / R;
                 auto& cell = cells[powerBand(shot.power)][(std::min)(legs, 4)];
                 cell.errors.push_back(e);
+                const std::size_t segment = (std::min)(std::size_t(legs), path.size() - 2);
+                cell.sameLeg.push_back(distanceToPath(s.position, {path[segment], path[segment + 1]}) / R);
                 // Past the drawn end: nearer to the end point than to any
                 // earlier part of the path, and beyond it along the last leg.
                 const cv::Point2d last = path.back(), before = path[path.size() - 2];
@@ -790,8 +795,11 @@ int main(int argc, char** argv)
             {
                 auto& v = cell.errors;
                 std::sort(v.begin(), v.end());
-                std::printf("   leg %d%s  n=%5zu  median %6.2f  p90 %6.2f  past end %d\n", leg, leg == 4 ? "+" : " ",
-                    v.size(), v[v.size() / 2], v[(std::min)(v.size() - 1, v.size() * 9 / 10)], cell.beyond);
+                auto& w = cell.sameLeg;
+                std::sort(w.begin(), w.end());
+                std::printf("   leg %d%s  n=%5zu  median %6.2f  p90 %6.2f  past end %d   same leg: median %6.2f  p90 %6.2f\n",
+                    leg, leg == 4 ? "+" : " ", v.size(), v[v.size() / 2], v[(std::min)(v.size() - 1, v.size() * 9 / 10)],
+                    cell.beyond, w[w.size() / 2], w[(std::min)(w.size() - 1, w.size() * 9 / 10)]);
             }
         }
         // Path length: the engine ends the drawn path where the power says

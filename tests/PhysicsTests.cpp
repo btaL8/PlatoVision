@@ -205,10 +205,45 @@ TEST(check_side_spin_keeps_a_third_of_the_running_effect)
     // Later contacts use their own gains.
     const float second = slope(ReboundCalibration::applySideSpin(outgoing, normal, -0.6f, 1)) - before;
     const float third = slope(ReboundCalibration::applySideSpin(outgoing, normal, -0.6f, 2)) - before;
-    CHECK_NEAR(third / second, 0.1379 / 0.3916, 1e-3);
+    CHECK_NEAR(third / second, 0.240 / 0.3916, 1e-3);
     // Check spin keeps more of its effect than running spin by the third contact.
     const float thirdCheck = slope(ReboundCalibration::applySideSpin(outgoing, normal, 0.6f, 2)) - before;
-    CHECK_NEAR(std::abs(thirdCheck) / std::abs(third), 0.2751 / 0.1379, 1e-3);
+    CHECK_NEAR(std::abs(thirdCheck) / std::abs(third), 0.315 / 0.240, 1e-3);
+    const float fourthCheck = slope(ReboundCalibration::applySideSpin(outgoing, normal, 0.6f, 3)) - before;
+    CHECK_NEAR(std::abs(fourthCheck) / std::abs(third), 0.245 / 0.240, 1e-3);
+}
+
+TEST(later_running_spin_fades_with_the_rebound_angle)
+{
+    // Running spin at the third contact, and at a second contact on the top
+    // rail: full up to 37 degrees from the normal, none at 50.5, and at most
+    // half the other way beyond.
+    const auto gain = [](cv::Point2f normal, float degrees, int prior)
+    {
+        const cv::Point2f tangent(normal.y, -normal.x);
+        const float a = float(degrees * CV_PI / 180.0);
+        const cv::Point2f outgoing = normal * std::cos(a) + tangent * std::sin(a);
+        // Positive spin along the tangent side widens this rebound.
+        const auto spun = ReboundCalibration::applySideSpin(outgoing, normal, 0.6f, prior);
+        return (spun.dot(tangent) / spun.dot(normal) - outgoing.dot(tangent) / outgoing.dot(normal)) / 0.6f;
+    };
+    const cv::Point2f left(1, 0), top(0, 1), bottom(0, -1);
+    CHECK_NEAR(gain(left, 30.0f, 2), 0.240, 1e-3);
+    CHECK_NEAR(gain(left, 37.0f, 2), 0.240, 1e-3);
+    CHECK_NEAR(gain(left, 45.0f, 2), 0.240 * 5.5 / 13.5, 1e-3);
+    CHECK_NEAR(gain(left, 50.5f, 2), 0.0, 1e-3);
+    CHECK_NEAR(gain(left, 65.0f, 2), -0.120, 1e-3);
+    CHECK_NEAR(gain(top, 30.0f, 1), 0.240, 1e-3);
+    CHECK_NEAR(gain(top, 45.0f, 1), 0.240 * 5.5 / 13.5, 1e-3);
+    // A second contact on any other rail keeps its own gain and taper.
+    CHECK_NEAR(gain(bottom, 30.0f, 1), 0.3916, 1e-3);
+    CHECK_NEAR(gain(bottom, 47.0f, 1), 0.3916 * 0.5, 1e-3);
+
+    // Running and check spin still meet at a perpendicular third rebound.
+    const cv::Point2f normal(1, 0), tangent(0, -1);
+    const auto straight = ReboundCalibration::applySideSpin(normal, normal, 0.6f, 2);
+    const auto mirrored = ReboundCalibration::applySideSpin(normal, normal, -0.6f, 2);
+    CHECK_NEAR(straight.dot(tangent) / straight.dot(normal), -mirrored.dot(tangent) / mirrored.dot(normal), 1e-5);
 }
 
 TEST(invalid_power_is_ignored)

@@ -335,13 +335,28 @@ namespace ReboundCalibration
         // six sessions (tools/tests/fit_side_spin.py). They replace one
         // retention factor of 0.83, which overstated the third contact.
         constexpr float secondContactGain = 0.3916f;
-        // A second contact on the top rail keeps little of the spin effect
-        // (seven contacts). By the third contact running spin keeps less of
-        // its effect than check spin (19 and 5 contacts). With these the
-        // held-out error goes from 1.64 to 1.36 degrees.
+        // Check spin at a second contact on the top rail (no measured case),
+        // and running spin from the fourth contact on (none measured either).
         constexpr float secondTopGain = 0.0914f;
         constexpr float laterRunningGain = 0.1379f;
-        constexpr float laterCheckGain = 0.2751f;
+        // Running spin at the third contact, and at a second contact on the
+        // top rail, by the spin-free outgoing angle a from the normal: 0.240
+        // up to 37 degrees, falling to none at 50.5 and the other way beyond
+        // (at most half). Check spin adds 0.315 at the third contact and 0.245
+        // from the fourth on. Fitted on 81 dial-read rebounds from two
+        // sources, 45 in eight live sessions and 36 in three video
+        // recordings; each session or recording held out in turn: mean error
+        // 1.33 -> 0.89 degrees, median 0.63 -> 0.22, better at every arriving
+        // speed (tools/tests/later_contact_spin.py --top-second). The old
+        // constants (0.138 at the third contact, 0.091 at the second on the
+        // top rail) were right near 45 degrees only: a third running rebound
+        // at 24-34 degrees left about 2.2 degrees wider than drawn, in every
+        // recording.
+        constexpr float fadingRunningGain = 0.240f;
+        constexpr float fadingRunningFull = 37.0f;
+        constexpr float fadingRunningZero = 50.5f;
+        constexpr float thirdCheckGain = 0.315f;
+        constexpr float laterCheckGain = 0.245f;
         // Spin that narrows the rebound opposes the ball's motion along the
         // rail and keeps about a third of its effect at the first contact.
         // Fitted to 91 dial-read contacts and checked on each held-out session.
@@ -354,20 +369,31 @@ namespace ReboundCalibration
             (std::max)(std::abs(outgoing.dot(normal)), EPS);
         const float checkBlend = std::clamp(tangentSlope / 0.0874887f, 0.0f, 1.0f); // tan(5 degrees)
 
-        float gain = normal.y > 0.0f ? secondTopGain : secondContactGain;
-        if (priorContacts >= 2)
-            gain = widens ? laterRunningGain : laterRunningGain + checkBlend * (laterCheckGain - laterRunningGain);
-        if (priorContacts >= 1 && widens)
+        const float outgoingAngle = std::atan2(std::abs(outgoing.dot(tangent)), std::abs(outgoing.dot(normal)))
+            * RADIANS_TO_DEGREES;
+        const bool secondTop = priorContacts == 1 && normal.y > 0.0f;
+        float gain = secondContactGain;
+        if (priorContacts == 2 || secondTop)
         {
-            // From the second contact on, running spin turns the ball less the
-            // more it runs along the rail: full effect up to 42 degrees from the
-            // normal, none at 52, and half of it the other way beyond 57.
-            // Fitted on 119 tracked rebounds of four recordings, each held out
-            // in turn: mean error 1.77 -> 1.38 degrees, and at second end-rail
-            // contacts beyond 50 degrees 5.17 -> 1.40 (tools/tests/rebound_cells.py).
-            const float angle = std::atan2(std::abs(outgoing.dot(tangent)), std::abs(outgoing.dot(normal)))
-                * RADIANS_TO_DEGREES;
-            gain *= (std::max)(-0.5f, 1.0f - (std::max)(0.0f, angle - 42.0f) / 10.0f);
+            // Check spin blends in from the running gain at a perpendicular
+            // rebound, where the two meet.
+            const float running = fadingRunningGain * std::clamp(
+                (fadingRunningZero - outgoingAngle) / (fadingRunningZero - fadingRunningFull), -0.5f, 1.0f);
+            const float check = secondTop ? secondTopGain : thirdCheckGain;
+            gain = widens ? running : fadingRunningGain + checkBlend * (check - fadingRunningGain);
+        }
+        else if (priorContacts >= 3)
+            gain = widens ? laterRunningGain : laterRunningGain + checkBlend * (laterCheckGain - laterRunningGain);
+        if (((priorContacts == 1 && !secondTop) || priorContacts >= 3) && widens)
+        {
+            // At a second contact off the top rail (and the fourth on, not measured) running
+            // spin turns the ball less the more it runs along the rail: full
+            // effect up to 42 degrees from the normal, none at 52, and half of
+            // it the other way beyond 57. Fitted on 119 tracked rebounds of four
+            // recordings, each held out in turn: mean error 1.77 -> 1.38
+            // degrees, and at second end-rail contacts beyond 50 degrees
+            // 5.17 -> 1.40 (tools/tests/rebound_cells.py).
+            gain *= (std::max)(-0.5f, 1.0f - (std::max)(0.0f, outgoingAngle - 42.0f) / 10.0f);
         }
         if (priorContacts == 0)
         {

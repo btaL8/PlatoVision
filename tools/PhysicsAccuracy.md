@@ -177,3 +177,43 @@ charge reading is above 80%. Deceleration on the first leg is 1.2 table heights/
 (still sliding) and 0.3 on slower ones (rolling), which is why a single drag value differed by 70%
 between sessions. `tools/tests/data_coverage.py` lists the tip and charge cells that the recorded
 shots cover; a model can be validated only in a covered cell.
+
+## Side spin at later contacts fades with the rebound angle (December 3, 2026)
+
+A tracked third rebound with running side spin at 24-34° from the normal left about 2.2° wider
+than drawn: 6 of 7 such rebounds, in all three recordings that have one. The constant third-contact gain (0.138) was right
+only near 45°. The live sessions, recorded separately from the videos, show the same curve, and so
+do second contacts on the top rail (gain 0.091 before):
+
+| Spin-free outgoing angle | ≤ 34° | 38-43° | 45-48° | ≥ 50° |
+|---|---|---|---|---|
+| Gain needed (slope per dial radius), most rows | 0.21-0.26 | 0.13-0.19 | 0.03-0.10 | ≤ 0 |
+
+A few rows in each band are far off in either direction (for example 0.12 at 34° and 0.39-0.54 at
+43-46°), which is why the fit minimizes the absolute error.
+
+`tools/tests/later_contact_spin.py --top-second` fits one law to both sources: running spin
+adds 0.240 up to 37°, falls to none at 50.5° and turns the other way beyond, at most half. Check
+spin adds 0.315 at the third contact and 0.245 from the fourth on. Each live session and each
+video recording is held out in turn; the fitted values change by at most 0.005 between folds.
+
+| 81 rebounds, held out | Before | After |
+|---|---|---|
+| All, mean / median | 1.33° / 0.63° | 0.89° / 0.22° |
+| Third contact, running (44) | 1.28° | 0.84° |
+| Second contact on the top rail, running (13) | 1.35° | 0.55° |
+| Third contact, check (9) | 1.05° | 0.62° |
+| Fourth and later, check (12) | 1.06° | 0.88° |
+
+The rows are better in each arriving-speed band (below 0.8, 0.8-1.1 and above 1.1 table heights/s).
+On the engine's whole cue path (`fit_ball_physics --engine-report`), the median error after the
+third rail goes from 0.61 to 0.49 ball radii at 50-80% power (90th percentile 1.84 to 0.82) and
+from 1.60 to 1.31 above 80%; after the fourth rail from 1.38 to 1.00. Other rebounds are unchanged.
+The two third contacts in the practice-video reference shots, both at 42-48°, where the old and new
+gains are close, moved 0.15° and 0.25° the wrong way (`video_spin_replays.expected.csv`). Running
+spin from the fourth contact on and check spin at a second top-rail contact have no measured case
+and keep their gains.
+
+`fit_ball_physics --engine-report` also prints a same-leg error, the distance to the drawn leg
+with the same number of rails passed. The older figure takes the nearest point of the whole drawn
+path, so a later leg that happens to cross the measured one can hide a miss.
