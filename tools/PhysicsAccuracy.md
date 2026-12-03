@@ -217,3 +217,41 @@ and keep their gains.
 `fit_ball_physics --engine-report` also prints a same-leg error, the distance to the drawn leg
 with the same number of rails passed. The older figure takes the nearest point of the whole drawn
 path, so a later leg that happens to cross the measured one can hide a miss.
+
+## First rebounds near a perpendicular hit (December 3, 2026)
+
+A first rebound with side spin whose spin-free outgoing angle is under about 7° was drawn wider
+than the ball went, by 2.0-3.0° on average. All 15 such rebounds under 5° in four live sessions
+were too wide. Near a
+perpendicular hit the spin alone sets the outgoing angle, so these rebounds show the gain
+directly. The gain each rebound needed rises smoothly with the spin-free angle, and the live and
+tracked rows agree where both exist (7.7-10°):
+
+| Spin-free outgoing angle | 0-2° | 2-4° | 4-6° | 7-8° | 8-10° | 13-16° |
+|---|---|---|---|---|---|---|
+| Running gain needed (slope per dial radius) | 0.35-0.36 | 0.38-0.44 | 0.41-0.46 | 0.48-0.51 | 0.46-0.61, most 0.48-0.55 | 0.52-0.58, one 0.74 |
+
+Check spin needed 0.31-0.35 at 1-2° and 0.11-0.17 at 9-12°. The old law started both from the
+base gain (0.42, or 0.466 on the side rails) and reached the full gains (running x1.14, check
+x0.335) within 5°.
+
+`tools/tests/first_contact_spin.py` keeps the full gains and fits where they start and how far
+the blend runs: 0.365 at a perpendicular rebound, reaching the full gains at 9°, linear in the
+outgoing slope. Each live session and each video recording is held out in turn; the fitted values
+stay within 0.350-0.365 and 8.5-9°.
+
+| 138 first rebounds with side spin, held out | Before | After |
+|---|---|---|
+| Spin-free angle 0-5° (24) | 1.91° | 0.60° (better on 22) |
+| 5-10° (30) | 0.95° | 0.65° (better on 12, worse on 7) |
+| Beyond 10° (84) | unchanged | unchanged |
+| Charge 50-80% (35) / 80% and above (83) | 1.41° / 0.87° | 0.87° / 0.68° |
+| Live (98) / tracked (40) | 1.27° / 0.70° | 0.91° / 0.56° |
+| All, mean / median | 1.11° / 0.83° | 0.81° / 0.45° |
+
+Every arriving-speed band improves. The video tracks have few near-perpendicular first rebounds,
+because `track_export` often starts such a shot after the ball has already left the rail. Two
+of them were checked against the video of the 20-45-44 recording. Shot 428.70 left at 13.6° in the
+strobe picture (13.4° live, 15.7° drawn before, 14.0° now), and shot 473.07 at 16.0° in the
+tracked positions (17.2° live, 19.0° before, 16.4° now). The reference replays are unchanged. No
+first rebound below 50% charge is in the data yet.

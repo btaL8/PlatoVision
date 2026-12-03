@@ -213,6 +213,31 @@ TEST(check_side_spin_keeps_a_third_of_the_running_effect)
     CHECK_NEAR(std::abs(fourthCheck) / std::abs(third), 0.245 / 0.240, 1e-3);
 }
 
+TEST(first_rebound_spin_starts_lower_near_a_perpendicular_rebound)
+{
+    // Gain per dial radius added to the outgoing slope at a first contact on
+    // the left rail, by the spin-free outgoing angle from the normal.
+    const cv::Point2f normal(1, 0), tangent(0, -1);
+    const auto gain = [&](float degrees, float spin)
+    {
+        const float a = float(degrees * CV_PI / 180.0);
+        const cv::Point2f outgoing = normal * std::cos(a) + tangent * std::sin(a);
+        const auto spun = ReboundCalibration::applySideSpin(outgoing, normal, spin, 0);
+        return (spun.dot(tangent) / spun.dot(normal) - outgoing.dot(tangent) / outgoing.dot(normal)) / spin;
+    };
+    // Positive spin widens (runs), negative narrows (checks) here.
+    CHECK_NEAR(gain(0.0f, 0.6f), 0.365, 1e-3);
+    CHECK_NEAR(gain(0.0f, -0.6f), 0.365, 1e-3);
+    // Full gains from 9 degrees on: 0.466 on a side rail, 14% more running.
+    CHECK_NEAR(gain(9.0f, 0.6f), 0.466 * 1.14, 1e-3);
+    CHECK_NEAR(gain(9.0f, -0.6f), 0.466 * 0.3353, 1e-3);
+    CHECK_NEAR(gain(15.0f, 0.6f), 0.466 * 1.14, 1e-3);
+    // Linear in the outgoing slope between.
+    const double half = std::tan(4.5 * CV_PI / 180.0) / std::tan(9.0 * CV_PI / 180.0);
+    CHECK_NEAR(gain(4.5f, 0.6f), 0.365 + half * (0.466 * 1.14 - 0.365), 1e-3);
+    CHECK_NEAR(gain(4.5f, -0.6f), 0.365 + half * (0.466 * 0.3353 - 0.365), 1e-3);
+}
+
 TEST(later_running_spin_fades_with_the_rebound_angle)
 {
     // Running spin at the third contact, and at a second contact on the top

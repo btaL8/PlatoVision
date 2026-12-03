@@ -361,6 +361,18 @@ namespace ReboundCalibration
         // rail and keeps about a third of its effect at the first contact.
         // Fitted to 91 dial-read contacts and checked on each held-out session.
         constexpr float firstCheckScale = 0.3353f;
+        // First contacts near a perpendicular rebound: the gain at the normal,
+        // and the spin-free outgoing angle where the full gains apply. The
+        // gain each rebound needed rises from about 0.35 at the normal to
+        // the full running gain near 9 degrees, and check spin falls to its
+        // own by then. Fitted on 138 dial-read first rebounds (98 in 13 live
+        // sessions, 40 tracked in six recordings), each session or recording
+        // held out in turn (G0 0.350-0.365, B 8.5-9 in every fold): within 5
+        // degrees of the normal mean error 1.91 -> 0.60 degrees (24, better
+        // on 22), 5-10 degrees 0.95 -> 0.65 (30), all 1.11 -> 0.81; better
+        // at every charge and arriving speed (tools/tests/first_contact_spin.py).
+        constexpr float firstPerpendicularGain = 0.365f;
+        constexpr float firstBlendSlope = 0.158384f; // tan(9 degrees)
         const cv::Point2f tangent(normal.y, -normal.x);
         const bool widens = outgoing.dot(tangent) * sideSpin * outgoing.dot(normal) > 0.0f;
         // Near a perpendicular rebound nothing moves along the rail to oppose
@@ -397,29 +409,30 @@ namespace ReboundCalibration
         }
         if (priorContacts == 0)
         {
-            gain = slopePerRadius;
+            float base = slopePerRadius;
             if (normal.y == 0.0f)
             {
                 // First side-cushion contacts in session 1796113462902239.
                 // Taper outside the observed outgoing-angle range.
                 const float angle = std::atan2(std::abs(outgoing.y), std::abs(outgoing.x)) * RADIANS_TO_DEGREES;
                 const float coverage = calibrationWeight(angle, 0.0f, 51.75f);
-                gain += coverage * (0.466f - slopePerRadius);
+                base += coverage * (0.466f - slopePerRadius);
             }
-            if (!widens)
-                gain *= 1.0f + checkBlend * (firstCheckScale - 1.0f);
-            else
-            {
-                // Running spin turns a first rebound up to 20 degrees from the
-                // normal 14% more, fading out by 30: tracked rebounds of four
-                // recordings, each held out in turn, mean error 1.33 -> 0.61
-                // degrees (30 rebounds), unchanged beyond 35. Blended in over the
-                // first 5 degrees like the check scale, so running and check
-                // spin still meet at a perpendicular rebound.
-                const float angle = std::atan2(std::abs(outgoing.dot(tangent)), std::abs(outgoing.dot(normal)))
-                    * RADIANS_TO_DEGREES;
-                gain *= 1.0f + 0.14f * checkBlend * std::clamp(1.0f - (angle - 20.0f) / 10.0f, 0.0f, 1.0f);
-            }
+            // Running spin turns a first rebound up to 20 degrees from the
+            // normal 14% more, fading out by 30: tracked rebounds of four
+            // recordings, each held out in turn, mean error 1.33 -> 0.61
+            // degrees (30 rebounds), unchanged beyond 35.
+            const float full = widens
+                ? base * (1.0f + 0.14f * std::clamp(1.0f - (outgoingAngle - 20.0f) / 10.0f, 0.0f, 1.0f))
+                : base * firstCheckScale;
+            // Near a perpendicular rebound the spin alone sets the angle, and
+            // it turns the ball less: running and check spin both start from
+            // firstPerpendicularGain and reach their full gains 9 degrees from
+            // the normal (firstBlendSlope). The old blend started at the base
+            // and ran over 5 degrees; all 15 such rebounds under 5 degrees in
+            // four live sessions left 0.9-3.7 degrees narrower than drawn.
+            const float firstBlend = std::clamp(tangentSlope / firstBlendSlope, 0.0f, 1.0f);
+            gain = firstPerpendicularGain + firstBlend * (full - firstPerpendicularGain);
         }
         // Ease out of the center deadband so moving the marker across one
         // threshold cannot jump the end of a long rebound by several pixels.
