@@ -118,7 +118,9 @@ int main(int argc, char** argv)
             ++skipped;
             continue;
         }
-        const auto table = TableGeometry{}.build(shot->rect, shot->pockets, shot->radius);
+        // As live: older shot files hold the circle fit of the launch frame.
+        const auto table = TableGeometry{}.build(shot->rect, shot->pockets,
+            TableGeometry::drawnBallRadius(shot->rect));
         if (!table.valid)
         {
             ++skipped;

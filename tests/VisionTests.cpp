@@ -136,6 +136,31 @@ TEST(pipeline_draws_a_prediction_on_a_synthetic_table)
     CHECK(cv::countNonZero(difference) > 500);
 }
 
+TEST(live_ball_radius_comes_from_the_table_not_the_circle_fit)
+{
+    // In recorded games the circle fit of the still cue ball read 17.2-18.6
+    // pixels on some shots and 19.9-22.3 on others, while the touching balls
+    // of every opening rack sat 40.8 pixels apart on a 697-pixel-wide table.
+    // Motion limits, pocket gaps and the shot files are in ball radii, so
+    // they must not follow the fit.
+    std::vector<float> radii;
+    for (const float drawn : {17.5f, 21.5f})
+    {
+        testing::SceneOptions options;
+        options.cueRadius = drawn;
+        const auto scene = renderScene({520.4f, 1300.7f}, 23.0f, {300, 800}, true, options);
+        auto frame = scene.frame.clone();
+        TrajectoryPipeline pipeline;
+        const auto stats = pipeline.process(frame, TrajectoryPipeline::Clock::now(),
+            std::chrono::microseconds(1'000'000));
+        CHECK(stats.cueFound);
+        CHECK(stats.geometryValid);
+        radii.push_back(stats.cueRadius);
+    }
+    CHECK_NEAR(radii[0], 20.4f, 0.05f);
+    CHECK_NEAR(radii[1], 20.4f, 0.05f);
+}
+
 TEST(parallel_aim_draws_the_same_preview_as_serial_aim)
 {
     // A still cue ball reuses the aim started from the previous frame. A

@@ -91,6 +91,9 @@ namespace
     // are still on the cushion. Recorded slides stayed within 0.3 radii.
     constexpr float cushionClearance = 0.5f;
 
+    // The most a straight leaving fit may miss its samples by, in ball radii.
+    constexpr float maxLeavingResidual = 0.05f;
+
     struct ContactCandidate
     {
         ObservedCushionContact contact;
@@ -203,6 +206,13 @@ namespace
                 if (leaving.residual > 0.25 * radius || leaving.velocity.dot(rail.normal) <= 0.0f)
                     continue;
             }
+            // The leaving line is one straight leg. Its fit stayed within
+            // 0.012 radii of the samples on every other contact of seven
+            // recorded games. Near a corner, a leg too short to measure
+            // before the next rail was fitted through a frame after it:
+            // 0.15-0.20 radii, and up to 16 degrees off.
+            if (leaving.residual > maxLeavingResidual * radius)
+                continue;
             if (inside > 1 || sliding > 0)
             {
                 const float crossing = cross(arriving.direction, leaving.direction);

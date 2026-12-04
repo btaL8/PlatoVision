@@ -5,6 +5,17 @@
 #include <cmath>
 #include <array>
 
+float TableGeometry::drawnBallRadius(const cv::Rect& felt)
+{
+    // The touching balls of the four opening racks in the recorded games
+    // sit 40.8-41.0 pixels apart on a felt 697 pixels wide. A circle fit to
+    // one still ball reads 17.2-18.6 pixels on some frames, the edge of its
+    // face inside the dark outline, and 19.9-22.3 on others, the outline or
+    // its shadow.
+    constexpr float radiusPerWidth = 20.4f / 697.0f;
+    return radiusPerWidth * static_cast<float>((std::min)(felt.width, felt.height));
+}
+
 TableModel TableGeometry::build(
     const cv::Rect& tableRect,
     const std::vector<DetectedPocket>& pockets,

@@ -38,6 +38,7 @@ namespace testing
         float guideLength = 14.0f;      // in ball radii from the cue ball center
         float guideErrorDegrees = 0.0f; // the guide is drawn this far off the aim
         bool stick = false;             // draw the cue stick behind the ball on the aim
+        float cueRadius = 0.0f;         // drawn cue ball radius; 0 draws it at scene.radius
     };
 
     // Render a simplified portrait table: dark rails, green felt, black
@@ -88,7 +89,8 @@ namespace testing
         }
         cv::circle(scene.frame, fixed(objectBall), cvRound(scene.radius * scale),
             cv::Scalar(30, 30, 200), cv::FILLED, cv::LINE_AA, shift);
-        cv::circle(scene.frame, fixed(cue), cvRound(scene.radius * scale),
+        const float cueRadius = options.cueRadius > 0.0f ? options.cueRadius : scene.radius;
+        cv::circle(scene.frame, fixed(cue), cvRound(cueRadius * scale),
             cv::Scalar(245, 245, 245), cv::FILLED, cv::LINE_AA, shift);
         return scene;
     }

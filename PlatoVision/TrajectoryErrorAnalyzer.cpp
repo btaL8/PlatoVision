@@ -163,7 +163,7 @@ namespace
     TableModel buildReplayTable(const Replay& replay, const LivePhysicsProfile* profile)
     {
         if (!replay.pockets.empty())
-            return TableGeometry{}.build(replay.table, replay.pockets, replay.cue.radius, profile);
+            return TableGeometry{}.build(replay.table, replay.pockets, TableGeometry::drawnBallRadius(replay.table), profile);
 
         // This format describes open-table clips using the six pocket anchors.
         // Replays with an observed pocket or object-ball contact are excluded upstream.
@@ -178,7 +178,7 @@ namespace
             {{x, y + h}, corner, 1}, {{x + w, y + h}, corner, 1},
             {vertical ? cv::Point2f(x, y + h / 2) : cv::Point2f(x + w / 2, y), middle, 1},
             {vertical ? cv::Point2f(x + w, y + h / 2) : cv::Point2f(x + w / 2, y + h), middle, 1}},
-            replay.cue.radius, profile);
+            TableGeometry::drawnBallRadius(replay.table), profile);
     }
 
     std::string_view statusName(ContactStatus status)

@@ -582,6 +582,7 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
         auto cue = ballDetector_.trackCue(frame, stats.tableRect, *movingCue_, maxTravel);
         if (cue)
         {
+            cue->radius = TableGeometry::drawnBallRadius(stats.tableRect);
             const auto table = tableGeometry_.build(stats.tableRect, pockets, cue->radius);
             cv::Point2f center;
             TrajectoryPrecision::refineCueCenter(frame, *cue, &center);
@@ -636,7 +637,12 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     // Filtering guide rings below can move or erase vector entries. Preserve
     // the exact cue-ball sample used to build this frame's table and motion.
     const auto refinedCue = *cue;
-    const auto table = tableGeometry_.build(stats.tableRect, pockets, refinedCue.radius);
+    // The circle fit sets the scale for finding the aim around the ball.
+    // Motion limits, pocket gaps and the shot files use the radius the balls
+    // are drawn at, which the fit misses by up to 15% from frame to frame.
+    auto measuredCue = refinedCue;
+    measuredCue.radius = TableGeometry::drawnBallRadius(stats.tableRect);
+    const auto table = tableGeometry_.build(stats.tableRect, pockets, measuredCue.radius);
     stats.geometryValid = table.valid;
     clock.mark(PipelineStage::CueRefine);
     if (!table.valid)
@@ -648,7 +654,7 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     {
         if (calibration_ && mediaTime)
             calibration_->observe(std::chrono::duration<double>(*mediaTime).count(),
-                stats.tableRect, table, refinedCue, motionCenter, balls, aim, power, stats.motion, frame);
+                stats.tableRect, table, measuredCue, motionCenter, balls, aim, power, stats.motion, frame);
     };
 
     if (mediaTime)
@@ -656,14 +662,14 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
         const cv::Point2f tableOffset(
             static_cast<float>(stats.tableRect.x - motionTable_.x),
             static_cast<float>(stats.tableRect.y - motionTable_.y));
-        if (motionTable_.empty() || cv::norm(tableOffset) > refinedCue.radius ||
-            std::abs(stats.tableRect.width - motionTable_.width) > refinedCue.radius ||
-            std::abs(stats.tableRect.height - motionTable_.height) > refinedCue.radius)
+        if (motionTable_.empty() || cv::norm(tableOffset) > measuredCue.radius ||
+            std::abs(stats.tableRect.width - motionTable_.width) > measuredCue.radius ||
+            std::abs(stats.tableRect.height - motionTable_.height) > measuredCue.radius)
             motionTracker_.reset();
         motionTable_ = stats.tableRect;
         const double seconds = std::chrono::duration<double>(*mediaTime).count();
         stats.measuredCue = motionCenter;
-        stats.cueRadius = refinedCue.radius;
+        stats.cueRadius = measuredCue.radius;
         stats.motion = motionTracker_.observeCue(motionCenter, seconds, table);
         if (stats.motion.moving)
         {
@@ -671,7 +677,7 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
             if (stats.motion.velocity)
             {
                 lastTrackTime_ = *mediaTime;
-                movingCue_ = refinedCue;
+                movingCue_ = measuredCue;
             }
             collect({}, std::nullopt);
             previous_.reset();
@@ -718,8 +724,8 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     collect(aim, power);
     auto profile = calibration_ ? calibration_->profile() : nullptr;
     std::optional<TableModel> adjustedTable;
-    if (profile && profile->matches(stats.tableRect, refinedCue.radius))
-        adjustedTable = tableGeometry_.build(stats.tableRect, pockets, refinedCue.radius, profile.get());
+    if (profile && profile->matches(stats.tableRect, measuredCue.radius))
+        adjustedTable = tableGeometry_.build(stats.tableRect, pockets, measuredCue.radius, profile.get());
     if (!adjustedTable || !adjustedTable->valid)
         profile.reset();
     const auto& predictionTable = profile ? *adjustedTable : table;

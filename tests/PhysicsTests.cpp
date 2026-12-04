@@ -579,6 +579,44 @@ TEST(motion_tracker_keeps_an_approaching_sample_off_the_outgoing_side)
     CHECK_NEAR(std::atan2(std::abs(out.x), -out.y) * 180.0 / CV_PI, 24.4, 0.5);
 }
 
+TEST(motion_tracker_measures_no_rebound_across_the_next_rail)
+{
+    // Shot 17 of 2026-12-03 20:45, along the top rail at 74 degrees into the
+    // top-left corner. The ball meets the left rail at 473.721, 0.14 s after
+    // the top one. With the drawn radius of 20.4 pixels, two samples are
+    // still on the top cushion and the clear ones left cover only 0.076 s
+    // until the frame after the left-rail contact. Fitted through that
+    // frame, the line left the top rail at 71.2 degrees. The video shows
+    // 74.1. With the 17.7 pixels of the launch frame's circle fit, one
+    // sample is on the cushion and the leg is measured before the corner.
+    constexpr std::array<std::array<double, 3>, 15> samples{{
+        {473.384309, 737.776306152, 759.779663086}, {473.417331, 698.273010254, 748.659790039},
+        {473.436109, 659.445861816, 737.458862305}, {473.460309, 621.310791016, 726.544494629},
+        {473.490186, 564.709533691, 710.258728027}, {473.516999, 527.558532715, 699.554626465},
+        {473.542631, 490.884796143, 689.082946777}, {473.564399, 436.886962891, 673.741760254},
+        {473.589279, 402.603546143, 673.423583984}, {473.614329, 369.616271973, 683.012939453},
+        {473.639182, 336.996032715, 692.100585938}, {473.664768, 288.968719482, 706.150390625},
+        {473.690068, 257.534637451, 715.215698242}, {473.716017, 226.453613281, 723.925964355},
+        {473.738793, 225.625289917, 734.876647949}}};
+    for (const float radius : {17.7f, 20.4f})
+    {
+        const auto table = TableGeometry{}.build(referenceRect(), referencePockets(), radius);
+        MotionTracker tracker;
+        int measured = 0;
+        for (const auto& [t, x, y] : samples)
+        {
+            const auto motion = tracker.observeCue({static_cast<float>(x), static_cast<float>(y)}, t, table);
+            if (!motion.contact || motion.contact->sample.cushionNormal != cv::Point2f(0, 1))
+                continue;
+            ++measured;
+            const auto& out = motion.contact->sample.outgoingVelocity;
+            CHECK_NEAR(std::atan2(std::abs(out.x), out.y) * 180.0 / CV_PI, 74.1, 0.5);
+        }
+        // A leg too short to measure before the corner is left unmeasured.
+        CHECK(measured == (radius < 20.0f ? 1 : 0));
+    }
+}
+
 TEST(live_profile_round_trip_and_validation)
 {
     const auto directory = std::filesystem::temp_directory_path() / "platovision-tests";

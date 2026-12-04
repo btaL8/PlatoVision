@@ -203,9 +203,112 @@ The replays reproduced the 99 shots both have. No contact was lost or gained. Ra
 (0.09°). By charge, 50–80% went from 0.46° to 0.10° and 80% and above from 0.12° to 0.06°. Shot 8
 now measures 24.5° live.
 
-Not fixed: the full-frame detection still takes in the shadow, and the live table still takes
-each frame's detected radius, so the contact limits stay up to 20% looser on those frames
-(21.6 px in shot 8).
+Not fixed: the full-frame detection still takes in the shadow. The live table no longer takes each
+frame's detected radius (next section).
+
+## The drawn ball radius (December 4, 2026)
+
+The circle fit to the cue ball does not give a steady radius. On a felt 697 pixels wide it reads
+17.2–18.6 px on some frames, the edge of the white face inside the dark outline, and 19.9–22.3 px
+on others, the outline or the shadow below it. The live table took each frame's value, so the
+motion limits, the pocket gaps, the calibrator's thresholds and the `r` of the shot files moved
+with it.
+
+The game draws every ball at one size. The touching balls of the four opening racks in the
+recordings sit 40.8–41.0 px apart, a radius of 20.4 px. The outer edge of the outline of 89 still
+cue balls measured 20.67 px (median; 10–90%: 20.45–21.04), the same whether the fit on that frame
+read about 18 or about 21. `TableGeometry::drawnBallRadius` scales 20.4/697 by the short side of
+the felt rectangle. The live analysis now builds every table, the calibrator's cue, the moving-cue
+reference, the profile match and the shot files with it, and so does `--analyze-cue-replays`. The
+aim detection, the stick check and the steady-aim check keep the fitted radius, which sets the
+scale of the pixels they look at. The center refinement keeps it on frames from the full
+detection. On frames tracked locally it now gets the drawn radius, which those frames used to
+inherit from the last full detection.
+
+The steady radius exposed a tracker fault near corners. In shot 17 of 20-45-44 the ball left the
+top rail and reached the side rail a few frames later. With 20.4 px the top-rail contact was
+decided only on the frame after the side rail, and its straight leaving line was fitted through
+that frame: 71.2° instead of the 74.1° of the video. The old code measured it in time only because
+that frame's fit read 17.7 px, which kept the limits tight.
+
+A leaving line is one straight leg. With the drawn radius, 173 of the 177 contacts in the seven
+recordings had a leaving fit within 0.011 radii of its samples. That includes, in every recording,
+all 125 contacts measured within 1° of the video. Four missed by 0.149–0.174 radii. Three were
+corner contacts, with the next rail 0.14–0.16 s later. The fourth was a last contact bent by a
+ball collision. Only shot 17's has a video line. Another moved from the old code's 38.8° to 22.8°.
+
+The tracker now rejects a split whose leaving fit misses its samples by more than 0.05 radii. On
+these recordings any limit from 0.012 to 0.148 makes the same decisions. A rejected contact is left
+unmeasured, and the shot stops before it. When it is the first contact, the shot is not saved.
+
+Re-measured on the stored samples of the seven sessions with a video:
+
+| Outgoing angle against the video | Contacts | Mean error | More than 2° off |
+|---|---|---|---|
+| Old code | 126 | 0.10° | 0 |
+| Drawn radius alone | 127 | 0.12° | 1 |
+| Drawn radius and the leaving-fit limit | 124 | 0.10° | 0 |
+
+Five contacts are no longer measured: two corner contacts (one is shot 17's), one the old code
+decided late and measured wrong, one bent by a ball collision, and one with no video line. Three
+are new. The reference replays (`video_spin_replays.expected.csv`) changed only in the visible
+length of two paths, which scales with the radius: 276 to 324 px and 117 to 123 px.
+
+The seven recordings were also replayed through the live analysis with the old and the new code,
+over the same spans as the replays in the section above (`paired.py`, then a whole-shot
+comparison). 97 shots are in both. Their 95 shared contacts measure the same:
+
+| Outgoing angle against the video (mean error) | Contacts | Old | New |
+|---|---|---|---|
+| All | 62 | 0.09° | 0.09° |
+| Arriving at 1.1 table heights/s or more | 29 | 0.07° | 0.07° |
+| 0.8–1.1 | 18 | 0.09° | 0.09° |
+| 0.5–0.8 | 14 | 0.10° | 0.10° |
+| Below 0.5 | 1 | 0.51° | 0.51° |
+| Charge 80% and above | 35 | 0.07° | 0.07° |
+| Charge 50–80% | 21 | 0.10° | 0.10° |
+| Charge below 50% | 4 | 0.25° | 0.25° |
+
+No recording changed. No contact is more than 2° off in either. Incoming angles stay at 0.10° (76).
+One shared contact moved by more than 0.2°: 11-38-07 at 751.2 s, 34.6° to 31.8°. It is a corner
+with the next rail 0.17 s later, and it has no video line.
+
+The new code saves fewer shots in these cases:
+
+| Recording, launch | Old contacts | Why the new code drops them | Checked against the video |
+|---|---|---|---|
+| 11-38-07, 80.5 s | 1 | Leaving fit runs through the cue's hit on an object ball | Incoming 5.85° vs 5.62°; outgoing not measured |
+| 20-30-08, 209.7 s | 1 | Same | Incoming 10.38° vs 10.78°; outgoing not measured |
+| 20-30-08, 501.7 s | 2 | Corner: right rail, then bottom rail 0.16 s later; the first contact is rejected | First: incoming 27.22° vs 27.32°, outgoing not measured. Second: outgoing 53.91° vs 53.81° |
+| 19-30-04, 534.3 s (contact 2 of 2) | 1 | The cue passed inside the calibrator's clearance around an object ball | Not measured (corner, next rail 0.15 s later) |
+
+A replay with the leaving-fit limit switched off keeps the first three and still drops the fourth.
+The calibrator ends a track when the path comes within the object ball's radius plus 1.15 cue radii
+of an object ball. With 20.4 px instead of the 18.1 px fit stored for that shot, the clearance grew
+by about 2.6 px.
+
+In the corner shot the old outgoing angle of the first contact, 30.6°, disagrees by 4° with the
+incoming angle of the second, 55.4° from the bottom rail (34.6° from the right rail). The second
+contact, lost with it, was right.
+
+The new code saves one shot the old code refused as "not straight": 19-30-04, 449.7 s. It measures
+14.46° in and 10.09° out, against 14.58° and 10.30° in the video.
+
+Timing on 3000 frames of 23-34-30 (1080×2460, `pipeline_benchmark`):
+- The ball counts as moving on 9 fewer frames (250 vs 259), and the aim detection runs on 9 more
+  (2734 vs 2725). That adds 63 ms of aim time over the 3000 frames, 0.02 ms a frame.
+- Mean frame time was 12.3 ms before and 12.7 ms after in two runs, with p95 16.9 and 17.9 ms. A
+  second pair of builds that also logged each frame gave 12.6 and 12.7 ms, with p95 17.7 ms in
+  both.
+- The aim detection takes 2.18 ms a call in both.
+
+Not measured on the phone.
+
+Not fixed:
+- The physics engine still places a ball contact at the sum of the two fitted radii (cue about 18
+  or 21 px, object ball about 20.5) instead of 40.8 px.
+- When the first contact of a shot is rejected, the contacts after it are lost too. In these
+  replays one of them was correct.
 
 ## Why a shot was not saved
 

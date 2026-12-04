@@ -27,6 +27,10 @@ struct TableModel
 class TableGeometry
 {
 public:
+    // The radius the game draws and places balls at, from the felt
+    // rectangle the table detector finds.
+    static float drawnBallRadius(const cv::Rect& felt);
+
     TableModel build(
         const cv::Rect& tableRect,
         const std::vector<DetectedPocket>& pockets,
