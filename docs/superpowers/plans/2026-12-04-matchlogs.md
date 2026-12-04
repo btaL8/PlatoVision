@@ -10,6 +10,8 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-04-matchlogs-design.md`
 
+**Execution order:** Tasks 1, 2, 3, 5, 6, 4, 7. The launcher (Task 4) calls the archiver built in Task 5.
+
 ## Global Constraints
 
 **Engine and data**
@@ -219,6 +221,7 @@
   - «تعذّر قياسها»: not saved in either run, and the reason is the outcome text.
   - «قيد الاكتمال»: not saved, the match is incomplete, and a recording exists without a replay.
 - **`no_profile_passed`.** List every failed stage from `report.json` `stages`: number, reason, and the numeric fields. Map each reason string to its threshold by reading `score_stage` in `tools/live_physics_calibration.py`. Add the line «التقرير يغطي كل البيانات حتى هذا القيم».
+- **Tracks.** If `<data>\tracks\<recording base>.csv` exists, each `shot` row whose `launch_s` falls inside the match goes into the match's `مسارات\tracks.csv`, together with that shot's `ball`, `pos` and `end` rows. Otherwise the summary says «مسارات الكرات المستهدفة: غير متاحة» and gives the reason.
 - **Coverage.** `<engine> --coverage <data>` stdout goes to `معايرة\coverage.txt`. Without an engine, write «غير متاح: لم يُعطَ مسار البرنامج».
 
 - [ ] **Step 1: Write the failing tests.** In `test_match_logs.py`, build synthetic `live-calibration-data` trees in a `tempfile.TemporaryDirectory`, using small helper writers for `matches.csv`, `motions.csv`, `N.csv` (two lines are enough: `plato-live-v1` and a `shot` line with the launch time in field 13) and `events.csv`.
@@ -261,6 +264,9 @@
   - The outgoing angle is from the contact point to the next contact, or the last point, for both prediction and observation.
   - Report the signed and absolute error, and the contact point error in px and in radii.
   - Group by power (<0.40, 0.40–0.70, >0.70, «غير معروف») and by side spin (|x|<0.08 none, left, right, «غير معروف»).
+- **Object ball, when tracks exist.**
+  - Compare the first direction of the predicted object path with the tracked ball nearest the predicted ball contact. That direction runs from the ball's rest position to the point where it is 6 radii away.
+  - A shot with no tracked ball moving within 0.5 s of launch is listed as «لم تُطابَق».
 - **Coverage map.** Six rail segments (side rails split at the table's mid height) × order 1–3. Empty cells are «غير مقاس».
 
 - [ ] **Step 1: Write the failing tests.**
@@ -268,6 +274,7 @@
   - `test_folder_and_zip_count_once`: analyse with both the folder and the ZIP present, then with only the ZIP (folder deleted). The first run gives `new == [1]` and the second `skipped == [1]`, with identical per-match JSON.
   - `test_changed_match_is_reanalysed`: append a row to a sliced `events.csv` inside the folder and rebuild the ZIP. Expect `changed == [1]` and one index row for match 1.
   - `test_completed_match_is_reanalysed`: an `incomplete` match becomes complete with a new hash and is re-analysed.
+  - `test_object_first_direction`: a predicted object segment at 30° against a tracked ball moving at 33° gives an error of +3.
   - `test_wrong_wall_is_explicit_failure`: predicted walls 1,2 against observed 1,3. Order 2 is «فشل صريح».
 - [ ] **Step 2: Run and check RED.**
 - [ ] **Step 3: Implement.**
