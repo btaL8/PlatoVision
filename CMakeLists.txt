@@ -129,6 +129,11 @@ if(PLATOVISION_BUILD_TESTS)
     # Recorded reference shots must keep their exact predictions. See
     # tools/tests/check_replay_guard.py to review and accept a change.
     find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME match_logs
+            COMMAND Python3::Interpreter -I -m unittest discover
+                -s ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests -p test_match_logs.py)
+    endif()
     if(PLATOVISION_BUILD_APP AND Python3_Interpreter_FOUND)
         add_test(NAME reference_shot_predictions
             COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/check_replay_guard.py

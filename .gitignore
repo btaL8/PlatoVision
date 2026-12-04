@@ -364,6 +364,7 @@ FodyWeavers.xsd
 # Local live calibration data and Python environment
 /live-calibration-data/
 /recordings/
+/MatchLogs/
 /.venv/
 __pycache__/
 
