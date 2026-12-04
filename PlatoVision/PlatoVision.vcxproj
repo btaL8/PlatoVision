@@ -156,6 +156,7 @@
     <ClCompile Include="AimDetector.cpp" />
     <ClCompile Include="BallDetector.cpp" />
     <ClCompile Include="main.cpp" />
+    <ClCompile Include="MotionLog.cpp" />
     <ClCompile Include="MotionTracker.cpp" />
     <ClCompile Include="LivePhysicsCalibrator.cpp" />
     <ClCompile Include="LiveLearning.cpp" />
@@ -166,6 +167,7 @@
   <ItemGroup>
     <ClInclude Include="AimDetector.h" />
     <ClInclude Include="BallDetector.h" />
+    <ClInclude Include="MotionLog.h" />
     <ClInclude Include="MotionTracker.h" />
     <ClInclude Include="LivePhysicsCalibrator.h" />
     <ClInclude Include="LiveLearning.h" />

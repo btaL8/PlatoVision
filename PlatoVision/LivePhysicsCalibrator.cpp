@@ -3,6 +3,7 @@
 #include "TrajectoryValidator.h"
 #include "SpinIndicator.h"
 #include "ShotCoverage.h"
+#include "MotionLog.h"
 
 #include <algorithm>
 #include <atomic>
@@ -22,6 +23,7 @@
 #include <string>
 #include <thread>
 #include <utility>
+#include <variant>
 
 namespace
 {
@@ -465,8 +467,8 @@ std::optional<cv::Point2f> LivePhysicsProfile::rebound(const cv::Point2f& reflec
 
 struct LivePhysicsCalibrator::State
 {
-    explicit State(std::filesystem::path dir)
-        : directory(std::move(dir)), session(directory / "sessions" / sessionId()),
+    State(std::filesystem::path dir, std::string from)
+        : directory(std::move(dir)), session(directory / "sessions" / sessionId()), source(std::move(from)),
           worker([this](std::stop_token stop) { run(stop); })
     {
     }
@@ -518,18 +520,29 @@ struct LivePhysicsCalibrator::State
             std::uint64_t count = 0;
             for (;;)
             {
-                std::optional<Shot> item;
+                std::optional<Queued> queued;
                 {
                     std::unique_lock lock(mutex);
                     ready.wait_until(lock, nextReload, [&] { return stop.stop_requested() || !pending.empty(); });
                     if (!pending.empty())
                     {
-                        item = std::move(pending.front());
+                        queued = std::move(pending.front());
                         pending.pop_front();
                         ready.notify_all();
                     }
                     else if (stop.stop_requested())
                         break;
+                }
+                std::optional<Shot> item;
+                if (queued)
+                {
+                    if (const auto* mark = std::get_if<MatchMark>(&*queued))
+                    {
+                        if (!appendMatchMark(session, *mark))
+                            std::cerr << "Live calibration could not write matches.csv\n";
+                    }
+                    else
+                        item = std::move(std::get<Shot>(*queued));
                 }
                 if (item)
                 {
@@ -631,6 +644,18 @@ struct LivePhysicsCalibrator::State
         shot.reset();
     }
 
+    // Match marks never wait for the writer, so the analysis thread cannot
+    // stall on them.
+    void pushMark(std::string event, std::string detail, double time)
+    {
+        MatchMark mark{time, localTimeNow(), std::move(event), std::move(detail)};
+        std::lock_guard lock(mutex);
+        if (workerFailed)
+            return;
+        pending.push_back(std::move(mark));
+        ready.notify_one();
+    }
+
     void resetLaunchMotion()
     {
         launchSamples.clear();
@@ -638,6 +663,11 @@ struct LivePhysicsCalibrator::State
     }
 
     std::filesystem::path directory, session;
+    std::string source;
+    bool matchStarted = false;
+    double lastObserved = 0.0;
+    std::atomic<bool> boundaryRequested{false};
+    std::string endReason = "unknown"; // Guarded by mutex.
     std::optional<Launch> armed;
     struct ChargeSample { double time; float power; };
     std::deque<ChargeSample> missedCharges;
@@ -649,7 +679,8 @@ struct LivePhysicsCalibrator::State
     bool waitingForRest = false;
     std::mutex mutex;
     std::condition_variable ready;
-    std::deque<Shot> pending;
+    using Queued = std::variant<Shot, MatchMark>;
+    std::deque<Queued> pending;
     bool workerFailed = false;
     struct SpinRegion
     {
@@ -671,14 +702,35 @@ struct LivePhysicsCalibrator::State
     std::jthread worker;
 };
 
-LivePhysicsCalibrator::LivePhysicsCalibrator(std::filesystem::path dir)
-    : state_(std::make_unique<State>(std::move(dir)))
+LivePhysicsCalibrator::LivePhysicsCalibrator(std::filesystem::path dir, std::string source)
+    : state_(std::make_unique<State>(std::move(dir), std::move(source)))
 {
 }
 
 LivePhysicsCalibrator::~LivePhysicsCalibrator()
 {
-    state_->finish();
+    auto& s = *state_;
+    s.finish();
+    if (s.matchStarted)
+    {
+        std::string reason;
+        {
+            std::lock_guard lock(s.mutex);
+            reason = s.endReason;
+        }
+        s.pushMark("end", std::move(reason), s.lastObserved);
+    }
+}
+
+void LivePhysicsCalibrator::startNewMatch() noexcept
+{
+    state_->boundaryRequested.store(true, std::memory_order_relaxed);
+}
+
+void LivePhysicsCalibrator::setEndReason(std::string reason)
+{
+    std::lock_guard lock(state_->mutex);
+    state_->endReason = std::move(reason);
 }
 
 int LivePhysicsCalibrator::selectSpinIndicator(cv::Rect region, cv::Size size, const cv::Mat& preview)
@@ -757,6 +809,16 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
         return;
     if (s.last && timestamp <= s.last->timestamp)
         return;
+    // Only frames with a table reach the calibrator, so a boundary pressed
+    // in a menu is stamped when the next game's table appears.
+    if (!s.matchStarted)
+    {
+        s.matchStarted = true;
+        s.pushMark("start", s.source, timestamp);
+    }
+    if (s.boundaryRequested.exchange(false, std::memory_order_relaxed))
+        s.pushMark("boundary", "key N", timestamp);
+    s.lastObserved = timestamp;
     if (s.last && timestamp - s.last->timestamp > 0.20)
         interrupt();
 

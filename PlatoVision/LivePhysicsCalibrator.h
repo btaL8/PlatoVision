@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <memory>
 #include <span>
+#include <string>
 
 class LivePhysicsProfile
 {
@@ -46,7 +47,9 @@ private:
 class LivePhysicsCalibrator
 {
 public:
-    explicit LivePhysicsCalibrator(std::filesystem::path output);
+    // `source` goes into matches.csv: "live", "live recording=<file>" or
+    // "replay recording=<file>" (MotionLog.h).
+    explicit LivePhysicsCalibrator(std::filesystem::path output, std::string source = "live");
     ~LivePhysicsCalibrator();
 
     LivePhysicsCalibrator(const LivePhysicsCalibrator&) = delete;
@@ -64,6 +67,10 @@ public:
     float previewSideSpin(double timestamp) const; // Analysis thread only.
     const std::filesystem::path& sessionDirectory() const;
     void interrupt();
+    // Any thread: the next analysed frame starts a new match (the N key).
+    void startNewMatch() noexcept;
+    // Why the run ended, written as the end mark when the calibrator closes.
+    void setEndReason(std::string reason);
     std::shared_ptr<const LivePhysicsProfile> profile() const;
 
 private:

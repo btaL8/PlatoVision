@@ -103,7 +103,7 @@ int replayRecording(const std::filesystem::path& video,
     long long frames = 0, withTable = 0;
     std::chrono::microseconds last{};
     {
-        LivePhysicsCalibrator calibrator(outputDirectory);
+        LivePhysicsCalibrator calibrator(outputDirectory, "replay recording=" + video.filename().string());
         TrajectoryPipeline pipeline(&calibrator);
         // Learn from the recording the way live play does, shot by shot.
         LiveShotLearner learner;
@@ -128,6 +128,7 @@ int replayRecording(const std::filesystem::path& video,
                   << learned.shot << " shots: law error " << learned.lawError << " deg, learned "
                   << learned.learnedError << " deg (each judged before it was learned), "
                   << learned.activeCells << " cells in use.\n";
+        calibrator.setEndReason(frames < 0 ? "replay-failed" : "replay-finished");
         // Destroying the calibrator saves the last finished shot.
     }
     if (frames < 0)

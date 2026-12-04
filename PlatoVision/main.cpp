@@ -558,11 +558,15 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
             << "\nEvery clean rail contact teaches the next shot's rebound. Press R to forget what was learned.\n";
 
         std::unique_ptr<LivePhysicsCalibrator> calibration;
+        int matchInRun = 1;
         if (calibrationOutput)
         {
-            calibration = std::make_unique<LivePhysicsCalibrator>(calibrationOutput);
+            const std::string source = recordingPath
+                ? "live recording=" + std::filesystem::path(recordingPath).filename().string() : "live";
+            calibration = std::make_unique<LivePhysicsCalibrator>(calibrationOutput, source);
             std::cout << "Live physics calibration logging to " << calibrationOutput
                 << "\nPortrait spin dial is automatic. Press S to select a custom spin dial."
+                << "\nPress N when a match ends and the next one starts (each run is its own match too)."
                 << "\nSpin label for next shot (match cue tip; 0 clears):"
                 << "\n7 8 9\n4 5 6\n1 2 3\n";
         }
@@ -886,6 +890,12 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                 calibration->labelNextShot(key - '0');
                 std::cout << "Next shot spin label: " << static_cast<char>(key) << '\n';
             }
+            if (calibration && (key == 'n' || key == 'N'))
+            {
+                calibration->startNewMatch();
+                std::cout << "Match " << matchInRun++ << " of this run ended; its folder is written "
+                    "when PlatoVision closes.\n";
+            }
             if (key == 'r' || key == 'R')
             {
                 resetLearning = true;
@@ -894,7 +904,12 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
             if (key == 27 ||
                 cv::getWindowProperty(window, cv::WND_PROP_VISIBLE) < 1 ||
                 captureDone.load() || analysisFailed.load())
+            {
+                if (calibration)
+                    calibration->setEndReason(analysisFailed.load() ? "analysis-failed" :
+                        !captureDone.load() ? "user" : captureFailed.load() ? "stream-lost" : "stream-ended");
                 break;
+            }
         }
 
         captureThread.request_stop();

@@ -21,6 +21,7 @@ set(PLATOVISION_SOURCES
     PlatoVision/LivePhysicsCalibrator.cpp
     PlatoVision/LiveLearning.cpp
     PlatoVision/FastHough.cpp
+    PlatoVision/MotionLog.cpp
     PlatoVision/MotionTracker.cpp
     PlatoVision/PhysicsEngine.cpp
     PlatoVision/PocketDetector.cpp
@@ -121,7 +122,7 @@ if(PLATOVISION_BUILD_TESTS)
     enable_testing()
     add_executable(platovision_tests tests/main.cpp tests/PhysicsTests.cpp tests/VisionTests.cpp
         tests/SpinIndicatorTests.cpp tests/LiveRecorderTests.cpp
-        tests/ShotCoverageTests.cpp tests/BallPhysicsTests.cpp)
+        tests/ShotCoverageTests.cpp tests/BallPhysicsTests.cpp tests/MatchLogTests.cpp)
     target_link_libraries(platovision_tests PRIVATE platovision_core)
     add_test(NAME platovision_tests COMMAND platovision_tests)
 
