@@ -53,15 +53,6 @@ namespace
     // from the stored aim.
     constexpr double unconfirmedArmSeconds = 0.38;
 
-    int wallIndex(cv::Point2f normal)
-    {
-        if (normal.x == 1.0f && normal.y == 0.0f) return 0;
-        if (normal.x == -1.0f && normal.y == 0.0f) return 1;
-        if (normal.x == 0.0f && normal.y == 1.0f) return 2;
-        if (normal.x == 0.0f && normal.y == -1.0f) return 3;
-        return -1;
-    }
-
     bool inRange(float value, float minimum, float maximum)
     {
         return std::isfinite(value) && value >= minimum && value <= maximum;
@@ -518,6 +509,15 @@ struct LivePhysicsCalibrator::State
             std::filesystem::file_time_type lastProfileTime{};
             auto nextReload = std::chrono::steady_clock::now();
             std::uint64_t count = 0;
+            // What happened to each recently popped shot, by launch time, so
+            // the motion it came from can name it.
+            std::deque<std::pair<double, std::string>> shotOutcomes;
+            const auto remember = [&](double launch, std::string outcome)
+            {
+                shotOutcomes.emplace_back(launch, std::move(outcome));
+                if (shotOutcomes.size() > 16)
+                    shotOutcomes.pop_front();
+            };
             for (;;)
             {
                 std::optional<Queued> queued;
@@ -541,6 +541,8 @@ struct LivePhysicsCalibrator::State
                         if (!appendMatchMark(session, *mark))
                             std::cerr << "Live calibration could not write matches.csv\n";
                     }
+                    else if (auto* record = std::get_if<MotionRecord>(&*queued))
+                        writeMotionRecord(*record, shotOutcomes);
                     else
                         item = std::move(std::get<Shot>(*queued));
                 }
@@ -553,9 +555,13 @@ struct LivePhysicsCalibrator::State
                     {
                         const auto path = session / (std::to_string(++count) + ".csv");
                         if (!writeShot(path, *item))
+                        {
                             std::cerr << "Live calibration could not save shot " << count << '\n';
+                            remember(launched, "not saved; the shot file could not be written");
+                        }
                         else
                         {
+                            remember(launched, "saved " + std::to_string(count));
                             const char* source = item->spinReading ? "indicator" :
                                 (item->spinKey ? "manual" : "unknown");
                             std::cout << "Saved shot " << count << " | Spin: " << source
@@ -568,8 +574,12 @@ struct LivePhysicsCalibrator::State
                         }
                     }
                     else
-                        logEvent(launched, "not saved; " +
-                            (reason.empty() ? std::string("fewer than three track samples") : reason));
+                    {
+                        const auto text = "not saved; " +
+                            (reason.empty() ? std::string("fewer than three track samples") : reason);
+                        logEvent(launched, text);
+                        remember(launched, text);
+                    }
                 }
                 if (std::chrono::steady_clock::now() >= nextReload)
                 {
@@ -601,6 +611,116 @@ struct LivePhysicsCalibrator::State
             ready.notify_all();
             std::cerr << "Live calibration worker: " << e.what() << '\n';
         }
+    }
+
+    // Worker thread: append one motion to motions.csv. A recorded motion is
+    // named after the shot whose launch falls inside it.
+    void writeMotionRecord(MotionRecord& record, const std::deque<std::pair<double, std::string>>& outcomes)
+    {
+        if (record.recorded)
+        {
+            record.outcome = "recorded; outcome not found";
+            for (auto it = outcomes.rbegin(); it != outcomes.rend(); ++it)
+                if (it->first >= record.start - 1.0 && it->first <= record.end)
+                {
+                    record.outcome = it->second;
+                    break;
+                }
+        }
+        if (!motionLog.is_open())
+        {
+            std::error_code error;
+            std::filesystem::create_directories(session, error);
+            const bool fresh = !std::filesystem::exists(session / "motions.csv", error);
+            motionLog.open(session / "motions.csv", std::ios::app);
+            motionLog.imbue(std::locale::classic());
+            if (fresh)
+                writeMotionHeader(motionLog);
+        }
+        writeMotion(motionLog, record);
+        motionLog.flush();
+        if (!motionLog)
+            std::cerr << "Live calibration could not write motions.csv\n";
+    }
+
+    // Analysis thread: what was known when a motion started.
+    void startMotion(MotionRecord& record) const
+    {
+        const double t = record.start;
+        if (lastAim)
+        {
+            const double angle = std::atan2(lastAim->direction.y, lastAim->direction.x) * 180.0 / CV_PI;
+            record.aimDegrees = angle < 0.0 ? angle + 360.0 : angle;
+            record.aimAge = t - lastAim->time;
+        }
+        if (lastPower && t - lastPower->time <= powerFreshSeconds)
+            record.power = lastPower->value;
+        if (stableTip && t - stableTip->timestamp <= dialFreshSeconds)
+        {
+            record.spinX = stableTip->tip.x;
+            record.spinY = stableTip->tip.y;
+            record.spinSource = "dial";
+        }
+        else if (lastConfirmedDial)
+            record.dialAge = t - *lastConfirmedDial;
+    }
+
+    // Analysis thread: a shot started during the open motion replaces the
+    // motion's own readings with the shot's.
+    void linkShotToMotion()
+    {
+        auto* record = motions.current();
+        if (!shot || !record || record->recorded)
+            return;
+        const auto& launch = shot->launch;
+        record->recorded = true;
+        record->power = launch.power;
+        const double angle = std::atan2(launch.aim.direction.y, launch.aim.direction.x) * 180.0 / CV_PI;
+        record->aimDegrees = angle < 0.0 ? angle + 360.0 : angle;
+        record->aimAge = launch.firstMoving - launch.aimTime;
+        record->spinX.reset();
+        record->spinY.reset();
+        record->spinSource.clear();
+        record->dialAge.reset();
+        if (shot->spinReading)
+        {
+            record->spinX = shot->spinReading->tip.x;
+            record->spinY = shot->spinReading->tip.y;
+            record->spinSource = "dial";
+        }
+        else if (shot->spinKey)
+        {
+            record->spinX = keypadSideSpin(shot->spinKey);
+            record->spinSource = "key";
+        }
+        else
+            record->dialAge = shot->dialAge;
+    }
+
+    // Analysis thread: hand finished motions to the writer without waiting.
+    void flushMotions()
+    {
+        while (auto record = motions.takeFinished())
+        {
+            if (!record->recorded && record->outcome.empty())
+                record->outcome = lastNotRecorded && lastNotRecorded->first >= record->start - 0.5 &&
+                        lastNotRecorded->first <= record->end + 0.05
+                    ? lastNotRecorded->second
+                    : "not recorded; no aim was confirmed at rest before the motion";
+            std::lock_guard lock(mutex);
+            if (workerFailed)
+                continue;
+            pending.push_back(std::move(*record));
+            ready.notify_one();
+        }
+    }
+
+    // A motion that will not become a shot: say why, in events.csv and in
+    // the motion's row.
+    void notRecorded(double time, std::string text)
+    {
+        logEvent(time, text);
+        lastNotRecorded = std::pair(time, std::move(text));
     }
 
     // Explain shots that are lost or shortened, in the console and in
@@ -679,7 +799,7 @@ struct LivePhysicsCalibrator::State
     bool waitingForRest = false;
     std::mutex mutex;
     std::condition_variable ready;
-    using Queued = std::variant<Shot, MatchMark>;
+    using Queued = std::variant<Shot, MatchMark, MotionRecord>;
     std::deque<Queued> pending;
     bool workerFailed = false;
     struct SpinRegion
@@ -695,6 +815,13 @@ struct LivePhysicsCalibrator::State
     std::optional<cv::Point2f> lastConfirmedTip;
     std::mutex logMutex;
     std::ofstream eventLog;
+    std::ofstream motionLog; // Worker thread only.
+    MotionLog motions;
+    struct TimedAim { cv::Point2f direction; double time; };
+    struct TimedPower { float value; double time; };
+    std::optional<TimedAim> lastAim;
+    std::optional<TimedPower> lastPower;
+    std::optional<std::pair<double, std::string>> lastNotRecorded;
     // The cue rested long enough to aim since it last moved.
     bool restedBeforeMove = false;
     std::atomic<int> nextSpinKey{0};
@@ -711,6 +838,8 @@ LivePhysicsCalibrator::~LivePhysicsCalibrator()
 {
     auto& s = *state_;
     s.finish();
+    s.motions.interrupt();
+    s.flushMotions();
     if (s.matchStarted)
     {
         std::string reason;
@@ -780,6 +909,8 @@ void LivePhysicsCalibrator::interrupt()
 {
     auto& s = *state_;
     s.finish();
+    s.motions.interrupt();
+    s.flushMotions();
     s.missedCharges.clear();
     s.last.reset();
     s.previewTip = {};
@@ -821,6 +952,15 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
     s.lastObserved = timestamp;
     if (s.last && timestamp - s.last->timestamp > 0.20)
         interrupt();
+    if (aim.valid && aim.confidence >= 0.70f)
+        s.lastAim = State::TimedAim{aim.direction, timestamp};
+    if (power)
+        s.lastPower = State::TimedPower{*power, timestamp};
+    s.linkShotToMotion();
+    if (s.motions.observe(timestamp, position, motion, cue.radius, s.shot.has_value()))
+        s.startMotion(*s.motions.current());
+    s.linkShotToMotion();
+    s.flushMotions();
 
     const MotionSample now{position, timestamp};
     const auto previous = std::exchange(s.last, now);
@@ -1002,13 +1142,13 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
             if (launch.firstMoving - launch.aimTime > unconfirmedArmSeconds && !launch.power &&
                 !s.shot->spinReading && s.shot->spinKey == 0)
             {
-                s.logEvent(timestamp, "not recorded; the aim was confirmed more than 0.38 s before the motion "
+                s.notRecorded(timestamp, "not recorded; the aim was confirmed more than 0.38 s before the motion "
                     "and neither the charge bar nor the spin dial was read (expected when it is not your shot)");
                 s.shot.reset();
             }
             return;
         }
-        s.logEvent(timestamp, "not recorded; the launch path passes near " +
+        s.notRecorded(timestamp, "not recorded; the launch path passes near " +
             obstacleOnPath(s.armed->table, s.armed->obstacles, s.armed->stationaryCenter, position));
         s.restedBeforeMove = false;
         s.armed.reset();
@@ -1018,7 +1158,7 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
     // A shot starts only from an aim confirmed while the cue was still.
     if (motion.velocity && !s.waitingForRest && !s.armed && s.restedBeforeMove)
     {
-        s.logEvent(timestamp, "not recorded; the cue moved without a guide line confirmed at rest "
+        s.notRecorded(timestamp, "not recorded; the cue moved without a guide line confirmed at rest "
             "(expected when it is not your shot)");
         s.restedBeforeMove = false;
     }

@@ -29,3 +29,91 @@ std::string localTimeNow();
 // Appends one row to <session>/matches.csv, writing the header when the
 // file is new. Returns false when the file cannot be written.
 bool appendMatchMark(const std::filesystem::path& session, const MatchMark& mark);
+
+// motions.csv: every motion of the cue ball, recorded as a shot or not.
+//
+//   plato-motions-v1
+//   motion,id,start_s,end_s,radius_px,aim_deg,aim_age_s,power,spin_x,spin_y,spin_source,
+//          dial_age_s,predicted_age_s,outcome
+//   predicted,id,path,order,kind,wall,x,y     the guide drawn before the motion (cue/object;
+//                                             wall/ball/pocket/rest; wall index or -1)
+//   point,id,time_s,x,y                       the cue ball's measured path
+//   wall,id,order,wall,time_s,x,y             rail contacts in the order measured
+//
+// An empty field was not read. aim_deg is the image direction from +x toward
+// +y (down), 0 to 360. Spin is in ball radii, right and up positive;
+// spin_source is "dial" or "key" (a key sets only spin_x). outcome is
+// "saved N", "not saved; <why>" or "not recorded; <why>".
+
+#include "MotionTracker.h"
+
+#include <deque>
+#include <iosfwd>
+#include <optional>
+#include <vector>
+
+// The rail of an inward rail normal: 0 left, 1 right, 2 top, 3 bottom, -1 none.
+int wallIndex(cv::Point2f normal);
+
+struct PredictedEvent
+{
+    std::string path;
+    int order = 0;
+    std::string kind;
+    int wall = -1;
+    cv::Point2f point{};
+};
+
+struct ObservedWall
+{
+    int order = 0;
+    int wall = -1;
+    double time = 0.0;
+    cv::Point2f point{};
+};
+
+struct MotionRecord
+{
+    int id = 0;
+    double start = 0.0, end = 0.0;
+    float radius = 0.0f;
+    std::optional<double> aimDegrees, aimAge;
+    std::optional<float> power, spinX, spinY;
+    std::string spinSource;
+    std::optional<double> dialAge, predictedAge;
+    bool recorded = false;
+    std::string outcome;
+    std::vector<PredictedEvent> predicted;
+    std::vector<MotionSample> path;
+    std::vector<ObservedWall> walls;
+};
+
+void writeMotionHeader(std::ostream& out);
+void writeMotion(std::ostream& out, const MotionRecord& record);
+
+// Splits the cue ball's track into motions. A motion starts at the first
+// moving frame and ends once the ball has been still for 0.30 s with no shot
+// being recorded, or when the track is interrupted.
+class MotionLog
+{
+public:
+    static constexpr double stillSeconds = 0.30;
+    static constexpr std::size_t maxPoints = 2000;
+
+    // Returns true when this frame started a motion; current() then holds it.
+    bool observe(double timestamp, cv::Point2f position, const TimedCueMotion& motion, float radius,
+        bool shotActive);
+    MotionRecord* current() { return open_ ? &*open_ : nullptr; }
+    void interrupt();
+    std::optional<MotionRecord> takeFinished();
+
+private:
+    void close();
+
+    std::optional<MotionRecord> open_;
+    std::deque<MotionRecord> finished_;
+    std::optional<MotionSample> previous_;
+    double lastMoving_ = 0.0;
+    std::optional<double> stillSince_;
+    int nextId_ = 1;
+};
