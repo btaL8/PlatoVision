@@ -306,9 +306,122 @@ Not measured on the phone.
 
 Not fixed:
 - The physics engine still places a ball contact at the sum of the two fitted radii (cue about 18
-  or 21 px, object ball about 20.5) instead of 40.8 px.
+  or 21 px, object ball about 20.5) instead of 40.8 px. Fixed in the next section.
 - When the first contact of a shot is rejected, the contacts after it are lost too. In these
   replays one of them was correct.
+
+## The ball contact (December 4, 2026)
+
+The engine put a ball contact where the two centers were the sum of the two fitted radii apart.
+Those radii change from frame to frame (previous section), so the contact did too.
+`shot_outcome_check` with `PLATO_CONTACTS` and `PLATO_NEAR` lists it on every aimed frame around
+the tracked contacts. It was 38.0–42.8 px: the median aim was 41.0 px. That is nine aims with a
+ball-first prediction in five recordings, 113 frames, 70 of them one aim at 38.0 px.
+
+What the recordings show (distances on a felt 697 px across, where touching balls are drawn 40.8
+px apart):
+
+**The touch happens at the drawn diameter.** The cue's passes near a resting ball were measured
+frame by frame with a fresh circle fit of both balls, not from the tracks. The distance is from the
+struck ball's center to the cue's straight line before the contact.
+
+| Recording, shot | Distance | Cue speed | Struck ball |
+|---|---|---|---|
+| 11-38-07, 73 | 39.6 px | about 0.7 table heights/s | moved |
+| 11-38-07, 13 | 37.5 px | about 0.8 | moved |
+| 17-59-36, 17 | 34.9 px | about 0.35 | moved |
+| 23-34-30, 39 | 38.5 px | about 0.9–1.5 | did not move |
+| 17-59-36, 31 | 39.4 px | about 0.8–0.9 | did not move |
+| 20-45-44, 42 | 40.2 px | about 1.2–1.6 | did not move |
+| 11-38-07, 42 | 40.6 px | about 0.2–0.5 | did not move |
+
+The speeds are rough: they come from frame-to-frame differences of the fitted centers. The game's
+own aiming guide draws its hollow ring 39.7 px from the ball it will hit (median of 17 shots in six
+recordings, quartiles 39.1–43.3). A smaller touch distance, such as the 35.5 px that fits the
+directions best on its own, would miss the first two contacts. Three of the four passes that slipped
+by within 40.8 px arrived at 0.8 table heights/s or faster. The fourth, at 40.6 px, is within the
+measurement error.
+
+**The struck ball leaves wider than the touch geometry, more so the faster the cue ball arrives.**
+The distance that fits the struck balls' directions falls from about 38 px below 0.6 table
+heights/s to about 32 px above 0.9. This fits a game that notices the touch a moment late, after
+the cue center has run on into the overlap. That is a hypothesis about the game, not tested
+further.
+
+The engine now:
+- puts every ball contact at twice the drawn radius;
+- moves the cue center on along its path by its arriving speed times 0.015 s, at most through the
+  overlap, and sends the struck ball along the line of centers halfway along that run;
+- takes the arriving speed from what it already knows before the shot: the charge gives the roll
+  distance (`shotTravelDistance`), and the cloth slowing (`travelAfterImpact`) turns the distance
+  still left at the contact into a speed (`ReboundCalibration::arrivalSpeed`);
+- without a charge reading, takes 0.70 table heights/s, the median of these contacts.
+
+The drawn cue ball (the ghost ball) stays where the balls first touch. The cue ball still leaves at
+right angles to the struck ball, from that point.
+
+`tools/tests/ball_contact_notice.py` scores this against the tracked first contacts, holding out
+each recording in turn. It found 69 first contacts in the seven recordings and kept 34 in six. Left
+out:
+- 28 whose struck ball's samples were not on one line within 0.2 radii (not checked one by one;
+  a wrong match, a second collision or a nearby rail can each do this);
+- 4 nearly straight on (cut below 5°), where the direction carries almost no information about the
+  distance;
+- 2 at cuts of 131° and 138°, which are wrong-ball matches;
+- 1 (23-34-30, shot 47) whose fitted incoming samples crossed a rail rebound.
+
+"Touch" is the line of centers at the first touch (40.8 px), "constant" a single smaller distance
+(fitted: 34.5–36.0 px), "notice" the engine's new rule (the delay fitted as 0.013–0.015 s in every
+fold), and "no charge" the same rule at the training recordings' median speed. Mean error of the
+struck ball's direction, in degrees:
+
+| Held out | Contacts | Touch | Constant | Notice | No charge |
+|---|---|---|---|---|---|
+| All (median) | 34 | 5.28 (4.06) | 4.06 (3.15) | 3.18 (2.68) | 3.96 (3.07) |
+| 11-38-07 | 15 | 6.08 | 4.10 | 3.10 | 4.06 |
+| 17-59-36 | 3 | 5.73 | 4.14 | 2.13 | 3.75 |
+| 19-30-04 | 4 | 2.25 | 3.57 | 3.40 | 3.78 |
+| 20-30-08 | 1 | 5.76 | 2.15 | 0.04 | 1.20 |
+| 20-45-44 | 7 | 6.59 | 2.97 | 3.96 | 3.56 |
+| 23-34-30 | 4 | 2.56 | 6.70 | 3.49 | 5.33 |
+| Arriving below 0.6 table heights/s | 14 | 4.71 | 4.73 | 4.19 | 4.59 |
+| 0.6–0.9 | 13 | 4.35 | 2.31 | 1.82 | 2.24 |
+| 0.9 and above | 7 | 8.14 | 5.94 | 3.71 | 5.90 |
+| Charge below 60% | 4 | 3.38 | 5.60 | 4.09 | 5.43 |
+| Charge 60–90% | 16 | 3.58 | 3.68 | 2.84 | 3.37 |
+| Charge 90% and above | 14 | 7.77 | 4.05 | 3.32 | 4.22 |
+| Cut 5–25° | 18 | 2.31 | 2.58 | 2.67 | 2.57 |
+| Cut 25–45° | 11 | 7.05 | 5.22 | 3.24 | 4.94 |
+| Cut 45–70° | 5 | 12.07 | 6.83 | 4.92 | 6.83 |
+
+Against the touch geometry, the notice rule is better on 23 contacts and worse on 11. The speed the
+engine knows before the shot follows the measured arriving speed: correlation 0.84, median 0.70
+against 0.63 table heights/s.
+
+The old engine's distances, taken as one fixed distance for all 34 contacts, score 4.17° mean
+(3.20° median) at 38.0 px, 4.71° (3.96°) at 39.5, 5.28° (4.06°) at 40.8 and 6.00° (4.63°) at 42.4.
+Nothing is fitted in these, so they are not held out. The new rule's 3.18° (2.68°) is held out.
+
+A live replay could not check this further. `shot_outcome_check` reads no charge. In the full run
+of 11-38-07 it followed only 11 struck balls, with errors of 15–40°, and one of them was the wrong
+ball. That noise comes from the detected aim, not from the contact.
+
+Timing: the speed lookup is the same bisection `travelAfterImpact` already runs twice per
+prediction. One more takes 3.8 µs. A whole prediction of a cut shot with a charge took 18–34 µs,
+measured while 14 replays ran on the same 12-core machine. The live analysis makes two
+predictions per aimed frame, so the change adds about 8 µs to a 16.7 ms frame. Not measured on the
+phone.
+
+Not fixed or not measured:
+- The engine draws every pass within 40.8 px as a touch. The game let four such passes through,
+  three of them at 0.8 table heights/s or faster.
+- It is worse than the touch geometry on:
+  - cuts below 25° (2.67 vs 2.31°, 18 contacts);
+  - charges below 60% (4.09 vs 3.38°, 4 contacts);
+  - recordings 19-30-04 and 23-34-30 (4 contacts each).
+- Some slow shots left narrower than the touch geometry allows (23-34-30 shot 34: as if the centers
+  were 46.0 px apart, at 0.45 table heights/s). Friction throw could do this. It is not modeled.
+- The cue ball's path after the contact was not re-measured. No follow or draw shots were recorded.
 
 ## Why a shot was not saved
 

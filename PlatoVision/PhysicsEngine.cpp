@@ -124,6 +124,41 @@ namespace
         return center;
     }
 
+    // Two balls touch when their centers are one drawn diameter apart. The
+    // circle fits that give each ball its radius read it up to 15% small or
+    // large from frame to frame (TableGeometry::drawnBallRadius); thin cuts in
+    // the recordings touched with the cue's line 37.5 and 39.6 px from the
+    // struck ball's center on a felt where the drawn diameter is 40.8.
+    float contactDistance(const TableModel& table, float movingRadius, float ballRadius)
+    {
+        return table.ballRadius > EPS ? 2.0f * table.ballRadius : movingRadius + ballRadius;
+    }
+
+    // The game turns two touching balls a moment late: the cue center has
+    // run on into the overlap by its speed times this delay (at most through
+    // the overlap), and the line of centers halfway along that run is the
+    // struck ball's direction. Fitted to 34 tracked first contacts in six
+    // recordings, each recording held out in turn (0.013-0.015 s in every
+    // fold): mean error of the struck ball's direction 5.28 -> 3.18 deg,
+    // median 4.06 -> 2.68 (tools/tests/ball_contact_notice.py,
+    // tools/LivePhysicsCalibration.md, December 4, 2026).
+    constexpr float noticeDelay = 0.015f;               // seconds
+    // Without a charge reading the cue ball is taken to arrive at the median
+    // speed of those contacts (held out 3.96 / 3.07 deg).
+    constexpr float typicalArrivalSpeed = 0.70f;        // table heights per second
+
+    cv::Point2f noticedContactNormal(
+        const PhysicsCollision& touch, cv::Point2f direction, float distance, float speed)
+    {
+        const cv::Point2f center = touch.position - touch.normal * distance;
+        const float overlap = -2.0f * distance * touch.normal.dot(direction);
+        if (!(overlap > 0.0f) || !(speed > 0.0f))
+            return touch.normal;
+        const float run = (std::min)(speed * noticeDelay, overlap);
+        const auto normal = normalize(touch.position + direction * (0.5f * run) - center);
+        return normal == cv::Point2f{} ? touch.normal : normal;
+    }
+
     PhysicsCollision findCollision(
         const TableModel& table,
         const std::vector<DetectedBall>& balls,
@@ -172,7 +207,7 @@ namespace
                 origin,
                 direction,
                 center,
-                movingRadius + ball.radius,
+                contactDistance(table, movingRadius, ball.radius),
                 distance))
             {
                 cv::Point2f position =
@@ -519,7 +554,12 @@ PhysicsResult PhysicsEngine::predict(
         result.ghostBall = collision.position;
         result.ghostBallValid = true;
 
-        const cv::Point2f objectDirection = -collision.normal;
+        // cueTravel now holds the distance the cue ball had left at the touch.
+        const float arrivalSpeed = cueTravel
+            ? ReboundCalibration::arrivalSpeed(*cueTravel, powerReferenceBounds)
+            : typicalArrivalSpeed * ReboundCalibration::tableHeight(powerReferenceBounds);
+        const cv::Point2f objectDirection = -noticedContactNormal(collision, incomingDirection,
+            contactDistance(table, cueBall.radius, target.radius), arrivalSpeed);
 
         float transfer = incomingDirection.dot(
             objectDirection

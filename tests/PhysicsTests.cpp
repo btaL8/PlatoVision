@@ -69,6 +69,20 @@ namespace
         for (std::size_t i = 1; i < path.size(); ++i)
             CHECK_NEAR(cv::norm(path[i].start - path[i - 1].end), 0.0, 0.05);
     }
+
+    // The struck ball's angle from the cue's line, in degrees, when the cue
+    // center moving along the line passes `offset` from the struck ball's
+    // center at `speed` pixels per second: the game notices the touch after
+    // the cue center has run speed x 0.015 s into the overlap (at most
+    // through it), and the line of centers halfway along that run is the
+    // struck ball's direction.
+    double cutAfterNotice(float offset, float speed)
+    {
+        const float diameter = 2.0f * radius;
+        const float half = std::sqrt(diameter * diameter - offset * offset);
+        const float run = (std::min)(speed * 0.015f, 2.0f * half);
+        return std::atan2(offset, half - 0.5f * run) * 180.0 / CV_PI;
+    }
 }
 
 TEST(table_geometry_builds_six_cushions_for_reference_layout)
@@ -147,8 +161,83 @@ TEST(cut_shot_sends_cue_and_object_ball_at_right_angles)
     const auto objectDirection = unit(result.objectPath[0]);
     const auto cueDirection = unit(result.cuePath[1]);
     CHECK_NEAR(objectDirection.dot(cueDirection), 0.0, 1e-4);
-    // A 30-degree cut: the object ball leaves 30 degrees from the aim line.
-    CHECK_NEAR(std::asin(objectDirection.x) * 180.0 / CV_PI, 30.0, 0.01);
+    // The balls touch in a 30-degree cut. With no charge reading the cue ball
+    // is taken to arrive at the typical speed, and the object ball leaves a
+    // little wider (see struck_ball_leaves_from_where_the_game_notices_the_touch).
+    const float typicalSpeed = 0.70f * ReboundCalibration::tableHeight(table.powerReferenceBounds);
+    CHECK_NEAR(std::asin(objectDirection.x) * 180.0 / CV_PI, cutAfterNotice(radius, typicalSpeed), 0.01);
+    CHECK(std::asin(objectDirection.x) * 180.0 / CV_PI > 31.0);
+}
+
+TEST(ball_contact_happens_one_drawn_diameter_apart)
+{
+    // A circle fit reads a ball up to 15% small or large from frame to frame,
+    // but the game's balls touch when their centers are one drawn diameter
+    // apart (touches with the cue's line 37.5 and 39.6 px from the struck
+    // ball's center, on a felt where the diameter is 40.8).
+    const auto table = referenceTable();
+    const auto start = tableCenter(table);
+    auto smallCue = ball(start, true);
+    auto smallTarget = ball(start + cv::Point2f(1.8f * radius, 300));
+    smallCue.radius = smallTarget.radius = 0.85f * radius;
+    const auto touched = PhysicsEngine{}.predict(table, {smallCue, smallTarget}, aimAlong(start, {0, 1}),
+        std::nullopt, PredictionScope::CueAndObject);
+    CHECK(touched.firstCollision.type == CollisionType::Ball);
+    CHECK_NEAR(cv::norm(touched.ghostBall - smallTarget.center), 2.0f * radius, 0.01);
+
+    auto bigCue = ball(start, true);
+    auto bigTarget = ball(start + cv::Point2f(2.1f * radius, 300));
+    bigCue.radius = bigTarget.radius = 1.15f * radius;
+    const auto missed = PhysicsEngine{}.predict(table, {bigCue, bigTarget}, aimAlong(start, {0, 1}),
+        std::nullopt, PredictionScope::CueAndObject);
+    CHECK(missed.firstCollision.type != CollisionType::Ball);
+}
+
+TEST(struck_ball_leaves_from_where_the_game_notices_the_touch)
+{
+    // Tracked first contacts left wider than the touching geometry, the more
+    // so the faster the cue ball arrived. The cue center runs on into the
+    // overlap before the game turns the balls; the line of centers halfway
+    // through that run (speed x 0.015 s, at most the whole overlap) sets
+    // the struck ball's direction.
+    const auto table = referenceTable();
+    const auto start = tableCenter(table);
+    const auto target = start + cv::Point2f(radius, 300);
+    const auto bounds = table.powerReferenceBounds;
+    const float toContact = 300.0f - std::sqrt(3.0f) * radius;
+    double previous = 30.0;
+    for (const float power : {0.5f, 1.0f})
+    {
+        const auto result = PhysicsEngine{}.predict(table, {ball(start, true), ball(target)},
+            aimAlong(start, {0, 1}), power, PredictionScope::CueAndObject);
+        CHECK(result.ghostBallValid);
+        // The overlay still draws the cue ball where the two balls touch.
+        CHECK_NEAR(cv::norm(result.ghostBall - target), 2.0f * radius, 0.01);
+        const float speed = ReboundCalibration::arrivalSpeed(
+            *ReboundCalibration::shotTravelDistance(bounds, power) - toContact, bounds);
+        const double cut = std::asin(unit(result.objectPath[0]).x) * 180.0 / CV_PI;
+        CHECK_NEAR(cut, cutAfterNotice(radius, speed), 0.01);
+        CHECK(cut > previous + 0.5);
+        previous = cut;
+        // The cue ball still leaves at right angles to the struck ball.
+        CHECK_NEAR(unit(result.objectPath[0]).dot(unit(result.cuePath[1])), 0.0, 1e-4);
+    }
+    // Straight on, running on changes nothing.
+    const auto straight = PhysicsEngine{}.predict(table, {ball(start, true), ball(start + cv::Point2f(0, 300))},
+        aimAlong(start, {0, 1}), 1.0f, PredictionScope::CueAndObject);
+    CHECK_NEAR(unit(straight.objectPath[0]).x, 0.0, 1e-5);
+}
+
+TEST(arrival_speed_inverts_the_cloth_slowing)
+{
+    const auto bounds = referenceTable().powerReferenceBounds;
+    const float remaining = 0.8f * bounds.height;
+    const float speed = ReboundCalibration::arrivalSpeed(remaining, bounds);
+    CHECK(speed > 0.0f);
+    CHECK_NEAR(ReboundCalibration::arrivalSpeed(0.0f, bounds), 0.0, 1e-6);
+    // A ball left with 0.6 of that speed rolls what travelAfterImpact gives.
+    const float after = ReboundCalibration::travelAfterImpact(remaining, 0.6f, bounds);
+    CHECK_NEAR(ReboundCalibration::arrivalSpeed(after, bounds), 0.6 * speed, 1e-3 * speed);
 }
 
 TEST(aim_into_a_corner_pocket_ends_in_the_pocket)

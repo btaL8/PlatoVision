@@ -521,6 +521,43 @@ namespace ReboundCalibration
         return 1.0f;
     }
 
+    namespace
+    {
+        // The cloth slowing of travelAfterImpact: c + k v.
+        constexpr double slowingPerSpeed = 0.717;      // 1/s
+        constexpr double slowingAtRest = 0.041;        // table heights / s^2
+
+        // The power reference span is the contact-line height of the
+        // reference table: (1959.5 - 675.5) / 1360 of the table height.
+        double heightOf(const cv::Rect2f& powerReferenceBounds)
+        {
+            return powerReferenceBounds.height * (1360.0 / 1284.0);
+        }
+
+        // How far a ball starting at `speed` pixels per second rolls.
+        double rollDistance(double speed, const cv::Rect2f& powerReferenceBounds)
+        {
+            const double k = slowingPerSpeed;
+            const double c = slowingAtRest * heightOf(powerReferenceBounds);
+            return speed <= 0.0 ? 0.0 : speed / k - (c / (k * k)) * std::log1p(k * speed / c);
+        }
+
+        // The speed that rolls `remaining` pixels; rollDistance is increasing, so bisect.
+        double speedFor(double remaining, const cv::Rect2f& powerReferenceBounds)
+        {
+            double lo = 0.0, hi = std::max(1.0, slowingPerSpeed * remaining +
+                slowingAtRest * heightOf(powerReferenceBounds) / slowingPerSpeed);
+            while (rollDistance(hi, powerReferenceBounds) < remaining)
+                hi *= 2.0;
+            for (int i = 0; i < 60; ++i)
+            {
+                const double mid = 0.5 * (lo + hi);
+                (rollDistance(mid, powerReferenceBounds) < remaining ? lo : hi) = mid;
+            }
+            return 0.5 * (lo + hi);
+        }
+    }
+
     float travelAfterImpact(float remaining, float speedShare, const cv::Rect2f& powerReferenceBounds)
     {
         if (!(remaining > 0.0f) || !(speedShare > 0.0f) || !std::isfinite(remaining))
@@ -542,26 +579,21 @@ namespace ReboundCalibration
         // kinetic energy (sin^2: drawn about 4x short) and 0.39 with this
         // one, 0.39 / 0.59 / 0.40 in the three recordings that have such
         // shots; nothing here was fitted to them.
-        constexpr double slowingPerSpeed = 0.717;      // 1/s
-        constexpr double slowingAtRest = 0.041;        // table heights / s^2
-        // The power reference span is the contact-line height of the
-        // reference table: (1959.5 - 675.5) / 1360 of the table height.
-        const double tableHeight = powerReferenceBounds.height * (1360.0 / 1284.0);
-        const double k = slowingPerSpeed, c = slowingAtRest * tableHeight;
-        auto distanceFrom = [&](double v)
-        {
-            return v <= 0.0 ? 0.0 : v / k - (c / (k * k)) * std::log1p(k * v / c);
-        };
-        // The arriving speed: distanceFrom is increasing, so bisect.
-        double lo = 0.0, hi = std::max(1.0, k * remaining + c / k);
-        while (distanceFrom(hi) < remaining)
-            hi *= 2.0;
-        for (int i = 0; i < 60; ++i)
-        {
-            const double mid = 0.5 * (lo + hi);
-            (distanceFrom(mid) < remaining ? lo : hi) = mid;
-        }
-        return static_cast<float>(distanceFrom(0.5 * (lo + hi) * speedShare));
+        return static_cast<float>(rollDistance(
+            speedFor(remaining, powerReferenceBounds) * speedShare, powerReferenceBounds));
+    }
+
+    float arrivalSpeed(float remaining, const cv::Rect2f& powerReferenceBounds)
+    {
+        if (!(remaining > 0.0f) || !std::isfinite(remaining) ||
+            !std::isfinite(powerReferenceBounds.height) || powerReferenceBounds.height <= 0.0f)
+            return 0.0f;
+        return static_cast<float>(speedFor(remaining, powerReferenceBounds));
+    }
+
+    float tableHeight(const cv::Rect2f& powerReferenceBounds)
+    {
+        return static_cast<float>(heightOf(powerReferenceBounds));
     }
 
     std::optional<float> remainingVerticalTravel(

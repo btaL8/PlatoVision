@@ -103,9 +103,13 @@ namespace
         throws.emplace_back(cut, error);
         if (shot.aim.power)
             throwByPower.emplace_back(*shot.aim.power, error);
-        std::printf("object,%s,%.3f,%.3f,cut_deg=%.2f,error_deg=%.3f,samples=%zu,travel_r=%.2f\n",
+        // The engine's distance between centers at the contact, on the scale
+        // of a felt 697 pixels across.
+        const double contact = 2.0 * shot.aim.radius * 697.0 /
+            (std::min)(shot.aim.table.width, shot.aim.table.height);
+        std::printf("object,%s,%.3f,%.3f,cut_deg=%.2f,error_deg=%.3f,samples=%zu,travel_r=%.2f,contact_px697=%.2f\n",
             recording, shot.launched, shot.aim.power.value_or(-1.0f), cut, error,
-            shot.offsets.size(), travel / shot.aim.radius);
+            shot.offsets.size(), travel / shot.aim.radius, contact);
     }
 
     void finishRest(const char* recording, const Tracked& shot)
@@ -169,10 +173,31 @@ int main(int argc, char** argv)
 
     std::setvbuf(stdout, nullptr, _IOLBF, 1 << 12);
     // Optional: PLATO_DEBUG_DIR saves the first frames of each followed object
-    // ball; PLATO_UNTIL stops each recording after that many seconds.
+    // ball; PLATO_UNTIL stops each recording after that many seconds;
+    // PLATO_NEAR="t1,t2,..." analyzes only the frames from 4 s before to 3 s
+    // after those times (for example the launches of chosen shots);
+    // PLATO_CONTACTS prints the engine's ball-contact distance on every aimed
+    // frame whose prediction meets a ball first.
+    const bool listContacts = std::getenv("PLATO_CONTACTS") != nullptr;
     const char* debugDir = std::getenv("PLATO_DEBUG_DIR");
     const char* untilText = std::getenv("PLATO_UNTIL");
     const double until = untilText ? std::atof(untilText) : 1e12;
+    std::vector<double> near;
+    if (const char* nearText = std::getenv("PLATO_NEAR"))
+        for (const char* p = nearText; *p; )
+        {
+            char* end = nullptr;
+            const double t = std::strtod(p, &end);
+            if (end == p)
+                break;
+            near.push_back(t);
+            p = *end == ',' ? end + 1 : end;
+        }
+    const auto wanted = [&](double now)
+    {
+        return near.empty() || std::any_of(near.begin(), near.end(),
+            [&](double t) { return now >= t - 4.0 && now <= t + 3.0; });
+    };
     std::printf("kind,recording,time_s,power,values...\n");
     for (int file = 1; file < argc; ++file)
     {
@@ -187,6 +212,8 @@ int main(int argc, char** argv)
             const double now = media.count() / 1e6;
             if (now > until)
                 return false;
+            if (!wanted(now))
+                return true;
             const cv::Mat raw = tracked ? frame.clone() : cv::Mat();
             const auto stats = pipeline.process(frame, TrajectoryPipeline::Clock::now(), media);
 
@@ -282,6 +309,9 @@ int main(int argc, char** argv)
                     aim.ghost = prediction.ghostBall;
                     aim.predicted = unit(leg.end - leg.start);
                     aim.radius = 0.5f * static_cast<float>(cv::norm(leg.start - prediction.ghostBall));
+                    if (listContacts)
+                        std::printf("contact,%s,%.3f,contact_px697=%.2f\n", recording, now,
+                            2.0 * aim.radius * 697.0 / (std::min)(aim.table.width, aim.table.height));
                     // Fast balls cross a short window in a frame or two, so
                     // follow the whole straight first leg.
                     aim.freeTravel = static_cast<float>(cv::norm(leg.end - leg.start)) - 1.5f * aim.radius;

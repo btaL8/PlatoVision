@@ -46,6 +46,13 @@ namespace ReboundCalibration
     // from kinetic energy.
     float travelAfterImpact(float remaining, float speedShare, const cv::Rect2f& powerReferenceBounds);
 
+    // The speed, in pixels per second, of a ball that still had `remaining`
+    // pixels to roll: the inverse of the cloth slowing above.
+    float arrivalSpeed(float remaining, const cv::Rect2f& powerReferenceBounds);
+
+    // The table height the slowing is measured in, from the power reference span.
+    float tableHeight(const cv::Rect2f& powerReferenceBounds);
+
     std::optional<float> remainingVerticalTravel(
         const cv::Point2f& start,
         const cv::Point2f& direction,
