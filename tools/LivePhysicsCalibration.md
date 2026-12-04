@@ -514,3 +514,66 @@ a shot is not recorded, not saved, or saved with fewer contacts than were observ
 - the launch path or a leg passes within the margin of a named pocket or an object ball;
 - the measured incoming direction differs from the straight leg by more than 3 degrees;
 - the track bends more than 0.35 ball radii, or has fewer than three samples on a leg.
+
+## Match folders (MatchLogs)
+
+Press **N** in the PlatoVision window when one match ends and the next begins in the same run. The
+console answers `Match k of this run ended; its folder is written when PlatoVision closes.` Without
+N, a whole run is one match.
+
+When PlatoVision closes, the launcher waits for the replay import and for `track_export` (the
+object-ball paths of the recording, which runs beside the import at below-normal priority and
+prints `Extra wait for the object-ball paths: N s`). It then runs
+`python -I tools\match_logs.py archive`, which writes one folder per match:
+
+```
+MatchLogs\قيم-0001\
+  ملخص-القيم.txt     start and end, shots seen / saved / left out and why, what calibration still lacks
+  مباشر\<session>\    the live session's logs, cut to this match, in their own formats
+  إعادة\<session>\    the replay of the recording, cut at the same capture times
+  مسارات\tracks.csv   object-ball paths from track_export, when the recording was tracked
+  معايرة\             report.json and the coverage of the calibration data when archived
+  الفيديو.mp4         a hard link to the recording, or الفيديو.txt with its path (not in the ZIP)
+  match.json          sources, times, statuses and the content hash
+MatchLogs\قيم-0001.zip   the same logs without the video
+```
+
+Numbers continue across runs. A match whose session has no `end` row (crash, killed process) is
+archived as incomplete; a match whose recording is not yet replayed waits for the replay and is
+rebuilt in place when it appears. Nothing in `live-calibration-data` is changed.
+
+Each session now writes two more files:
+
+- `matches.csv`: `start` (first analysed frame), `boundary` (N), `end` with the reason
+  (`user`, `stream-lost`, `stream-ended`, `analysis-failed`, `replay-finished`, `replay-failed`,
+  or `unknown`).
+- `motions.csv` (`plato-motions-v1`): every cue-ball motion, saved or not, with the aim, charge and
+  spin known before it (empty when not read), the guide drawn for the last aim armed at rest, the
+  observed path and rails, and the outcome (`saved N`, or why it was not saved or not recorded).
+  An aim or guide older than 0.60 s (the time an aim stays armed) is left out.
+  While the cue ball is lost, the detector sometimes reports an object ball instead (in
+  2026-12-04_14-51-48, ball 10, 18.9 radii away). So a point more than 4 ball radii from the last
+  one is held, and counts only when:
+  - it was reachable at 300 radii per second;
+  - the next point moves on from it by more than 0.2 radii;
+  - the next point is not nearer the last accepted point than it.
+
+  A motion starts only when the accepted position moves more than 0.16 radii. In that recording the
+  log went from 35 motions to 25 for the 17 shots track_export found, every shot still with
+  its motion. The other motions are cue-ball movements that are not shots (ball-in-hand drags,
+  nudges, false launches); each states why it was not saved.
+
+To analyse new matches, run:
+
+```powershell
+python -I tools\match_logs.py analyse --out MatchLogs
+```
+
+It reads folders and ZIPs, counts each match once (a folder and its ZIP are one match), and
+analyses again a match whose logs changed or that became complete. For the cue ball it compares
+each drawn rail with the observed one in order (a different rail is an explicit failure). For the
+object ball it compares the first direction over 6 radii with the track_export shot launched
+during the motion. A ball the guide said would be hit that never moves is an explicit failure.
+Failures name the match and the motion number in its summary. Results go to
+`MatchLogs\فهرس-التحليل.csv`, `MatchLogs\تحليل\قيم-NNNN.txt` and `.json`, and
+`MatchLogs\تحليل\الملخص-التراكمي.txt`.

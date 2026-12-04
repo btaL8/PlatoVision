@@ -7,7 +7,8 @@
 # with too few samples is not saved. The recording keeps every frame, so its
 # replay usually saves more shots. -Replace moves the live sessions of the same
 # game to live-calibration-data\superseded, so no shot is counted twice. The
-# replay is kept only when it saved at least as many shots as those sessions.
+# replay is used only when it saved at least as many shots as those sessions;
+# otherwise it is kept in live-calibration-data\unused-replays for comparison.
 param(
     [Parameter(Mandatory = $true)][string]$Recording,
     [string[]]$Replace = @(),
@@ -52,8 +53,16 @@ try {
     }
 
     if ($replayShots -eq 0 -or $replayShots -lt $liveShots) {
-        Write-Host "Kept the live session: the replay saved $replayShots shots, live saved $liveShots."
+        # The calibration keeps the live shots. The replay stays beside them,
+        # where the worker does not read it, so the match folder
+        # (tools\match_logs.py) can say which shots differ and why.
+        $unused = Join-Path $data "unused-replays"
+        New-Item -ItemType Directory -Path $unused -Force | Out-Null
+        foreach ($dir in $replayed) {
+            Move-Item -LiteralPath $dir.FullName -Destination $unused
+        }
         Remove-Item -LiteralPath $staging -Recurse -Force
+        Write-Host "Kept the live session: the replay saved $replayShots shots, live saved $liveShots. The replay is in unused-replays for comparison."
         exit 0
     }
 

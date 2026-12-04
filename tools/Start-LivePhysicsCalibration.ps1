@@ -12,6 +12,7 @@ try {
     $pythonPath = (Get-Command $Python -CommandType Application).Source
     $enginePath = (Resolve-Path -LiteralPath $Engine).Path
     $scriptPath = Join-Path $PSScriptRoot "live_physics_calibration.py"
+    $matchLogs = Join-Path $PSScriptRoot "match_logs.py"
     $directory = Join-Path $root "live-calibration-data"
     New-Item -ItemType Directory -Path $directory -Force | Out-Null
 
@@ -19,6 +20,17 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw "Install numpy, scipy and scikit-learn in the Python environment selected by -Python."
     }
+
+    # One folder per match in MatchLogs. A match left by a run that was cut
+    # off is archived now, marked incomplete.
+    $archive = {
+        & $pythonPath -I $matchLogs archive --data $directory --out (Join-Path $root "MatchLogs") `
+            --recordings (Join-Path $root "recordings") --engine $enginePath
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warning "The match folders could not be written ($LASTEXITCODE)."
+        }
+    }
+    & $archive
 
     $arguments = '"{0}" "{1}" --engine "{2}" --watch' -f $scriptPath, $directory, $enginePath
     $worker = Start-Process -FilePath $pythonPath -ArgumentList $arguments -WorkingDirectory $root `
@@ -54,6 +66,31 @@ try {
             Move-Item -LiteralPath $partial -Destination $recording
         }
     }
+
+    # Every ball's path, for the match folder, runs beside the replay.
+    $tracker = $null
+    $tracksFile = $null
+    $trackExport = Join-Path $root "build\Release\track_export.exe"
+    if ($recording -and (Test-Path -LiteralPath $recording)) {
+        if (Test-Path -LiteralPath $trackExport) {
+            $tracks = Join-Path $directory "tracks"
+            New-Item -ItemType Directory -Path $tracks -Force | Out-Null
+            $tracksFile = Join-Path $tracks ([System.IO.Path]::GetFileNameWithoutExtension($recording) + ".csv")
+            $tracker = Start-Process -FilePath $trackExport -ArgumentList ('"{0}"' -f (Resolve-Path -LiteralPath $recording).Path) `
+                -WorkingDirectory $root -PassThru -WindowStyle Hidden `
+                -RedirectStandardOutput "$tracksFile.part" -RedirectStandardError "$tracksFile.log"
+            # Without its handle held from the start, the process object
+            # reports no exit code once it has exited.
+            $null = $tracker.Handle
+            if (-not $tracker.HasExited) {
+                $tracker.PriorityClass = "BelowNormal"
+            }
+        }
+        else {
+            Write-Warning "$trackExport is missing (build it with CMake); the match folder will lack object-ball paths."
+        }
+    }
+
     # Import even when PlatoVision reported an error, for example a lost
     # stream: the frames recorded until then are still a game.
     if ($recording -and (Test-Path -LiteralPath $recording)) {
@@ -61,14 +98,42 @@ try {
         # live analysis dropped and replaces this game's live session.
         $newSessions = @(Get-ChildItem -LiteralPath (Join-Path $directory "sessions") -Directory |
             Where-Object { $sessionsBefore -notcontains $_.Name } | ForEach-Object Name)
-        & (Join-Path $PSScriptRoot "Import-Recording.ps1") -Recording $recording -Replace $newSessions -Engine $enginePath
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        try {
+            & (Join-Path $PSScriptRoot "Import-Recording.ps1") -Recording $recording -Replace $newSessions -Engine $enginePath
+        }
+        catch {
+            Write-Warning "The replay import failed: $_"
+        }
+        Write-Host ("Replay import: {0:N0} s" -f $clock.Elapsed.TotalSeconds)
     }
+    $workerResult = 0
+    if ($engineResult -eq 0) {
+        # The collector flushes the last completed shot when PlatoVision exits.
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        & $pythonPath $scriptPath $directory --engine $enginePath
+        $workerResult = $LASTEXITCODE
+        Write-Host ("Calibration pass: {0:N0} s" -f $clock.Elapsed.TotalSeconds)
+    }
+    if ($tracker) {
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        Write-Host "Waiting for the object-ball paths ..."
+        $tracker.WaitForExit()
+        if ($tracker.ExitCode -eq 0) {
+            Move-Item -LiteralPath "$tracksFile.part" -Destination $tracksFile -Force
+        }
+        else {
+            Write-Warning "track_export failed ($($tracker.ExitCode)); see $tracksFile.log"
+        }
+        Write-Host ("Extra wait for the object-ball paths: {0:N0} s" -f $clock.Elapsed.TotalSeconds)
+    }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    & $archive
+    Write-Host ("Match folders: {0:N0} s" -f $clock.Elapsed.TotalSeconds)
     if ($engineResult -ne 0) {
         exit $engineResult
     }
-    # The collector flushes the last completed shot when PlatoVision exits.
-    & $pythonPath $scriptPath $directory --engine $enginePath
-    exit $LASTEXITCODE
+    exit $workerResult
 }
 finally {
     Pop-Location
