@@ -565,6 +565,12 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
         // Six pocket anchors are required for every usable measurement.
         movingCue_.reset();
         previous_.reset();
+        // Felt without six pockets is not a table, so the next frame searches
+        // the whole frame instead of only around it: on 2026-12-04 a 64 x 59
+        // felt-colored icon held the local search for two minutes while the
+        // real table was on screen. On a real table that briefly lost a pocket
+        // the whole-frame search returns the same rectangle, a few ms later.
+        lastTableRect_ = {};
         return stats;
     }
     // Log the raw control while the six pockets identify the layout, even

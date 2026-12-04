@@ -1,6 +1,9 @@
 // Time each TrajectoryPipeline stage on a recorded video.
 //
 //   pipeline_benchmark <video> [max_frames] [--no-media-time] [--serial-aim]
+//                      [--from <seconds>] [--csv <per_frame.csv>]
+//
+// --from starts at that video time; --csv writes each frame's stage times.
 //
 // Frames are processed as fast as possible with the video timestamps as
 // media time, as in the timed scrcpy preview. Decoding is timed separately.
@@ -15,6 +18,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <string>
@@ -52,12 +56,18 @@ int main(int argc, char** argv)
     }
     int maxFrames = 1 << 30;
     bool mediaTime = true, parallelAim = true;
+    double from = 0.0;
+    std::ofstream perFrame;
     for (int i = 2; i < argc; ++i)
     {
         if (std::strcmp(argv[i], "--no-media-time") == 0)
             mediaTime = false;
         else if (std::strcmp(argv[i], "--serial-aim") == 0)
             parallelAim = false;
+        else if (std::strcmp(argv[i], "--from") == 0 && i + 1 < argc)
+            from = std::stod(argv[++i]);
+        else if (std::strcmp(argv[i], "--csv") == 0 && i + 1 < argc)
+            perFrame.open(argv[++i]);
         else
             maxFrames = std::stoi(argv[i]);
     }
@@ -67,6 +77,15 @@ int main(int argc, char** argv)
     {
         std::cerr << "cannot open " << argv[1] << '\n';
         return 1;
+    }
+    if (from > 0.0)
+        video.set(cv::CAP_PROP_POS_MSEC, from * 1000.0);
+    if (perFrame)
+    {
+        perFrame << "media_s,total_ms";
+        for (std::size_t i = 0; i < static_cast<std::size_t>(PipelineStage::Count); ++i)
+            perFrame << ',' << PipelineTimings::name(static_cast<PipelineStage>(i));
+        perFrame << ",ball_count,aim_valid,prediction_valid,local_track,table_x,table_y,table_w,table_h,pockets\n";
     }
 
     constexpr auto stageCount = static_cast<std::size_t>(PipelineStage::Count);
@@ -94,6 +113,15 @@ int main(int argc, char** argv)
             std::chrono::steady_clock::now() - decoded).count());
         for (std::size_t i = 0; i < stageCount; ++i)
             stages[i].push_back(stats.timings.microseconds[i]);
+        if (perFrame)
+        {
+            perFrame << video.get(cv::CAP_PROP_POS_MSEC) / 1000.0 << ',' << totals.back() / 1000.0;
+            for (std::size_t i = 0; i < stageCount; ++i)
+                perFrame << ',' << stats.timings.microseconds[i] / 1000.0;
+            perFrame << ',' << stats.ballCount << ',' << stats.aimValid << ',' << stats.predictionValid
+                << ',' << stats.localCueTrack << ',' << stats.tableRect.x << ',' << stats.tableRect.y
+                << ',' << stats.tableRect.width << ',' << stats.tableRect.height << ',' << stats.pocketCount << '\n';
+        }
         tracked += stats.localCueTrack;
         predicted += stats.predictionValid;
         noTable += stats.tableRect.empty();

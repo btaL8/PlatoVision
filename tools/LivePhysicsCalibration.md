@@ -423,6 +423,43 @@ Not fixed or not measured:
   were 46.0 px apart, at 0.45 table heights/s). Friction throw could do this. It is not modeled.
 - The cue ball's path after the contact was not re-measured. No follow or draw shots were recorded.
 
+## Nothing drawn for minutes (December 4, 2026)
+
+Live session 2026-12-04 12:24 (recording `2026-12-04_12-24-47.mp4`, 160 s) drew nothing at all. Its
+`timing/frames.csv` has no cue, aim or prediction in any of its 6,339 frames, and analysis took 2.4 ms
+(median), as when no table is found. The game switched between the green table and a light
+themed table, which the detector does not support.
+
+The cause was the table search. At 36.8 s, as the screen switched themes, the largest felt-colored
+area was a 64 x 59 px icon at the bottom right (961, 2363). Each later frame searched only around the
+previous rectangle. That search kept finding the icon: it stayed inside the margin and kept its area.
+So the green table was never searched for again, and with no pockets nothing else ran.
+
+Fix (`TrajectoryPipeline::process`): when felt has fewer than six pockets, the next frame searches
+the whole frame. Test: `table_is_found_again_after_felt_without_pockets`.
+
+`pipeline_benchmark`, old vs new (`--csv` writes each frame's stages, table and pockets; `--from`
+starts at a video time):
+
+| Recording | Frames | Prediction old -> new | Digest |
+|---|---|---|---|
+| 2026-12-04_12-24-47 | 6,340 | 0 -> 1,241 (green table at 37-63 s and 122-129 s) | changed |
+| 2026-12-04_12-16-43 | 16,168 | 10,255 -> 10,255 | identical |
+| 2026-12-03_23-34-30 | 46,016 | 28,629 -> 28,629 | identical |
+
+The full-frame search costs 3.9 ms (median, 5.1 ms p95) instead of 0.1 ms. It runs only on frames
+without six pockets, where the rest of the analysis does not run. Frames on a found table are
+unchanged, as the identical digests show. Not measured live yet.
+
+Not fixed:
+- The themed table is not detected, so it never draws.
+- In the earlier session that day (12:16:43), analysis was slow from 355 s to 385 s: median 37-57 ms
+  against 21 ms for the session, up to 155 ms, while aiming at a still cue ball. The same frames
+  replayed alone took 10.4 ms median (max 21.7 ms), so the frame content is ruled out. One replay
+  next to a full calibration-worker check (53 s) stayed fast, but the analyzed frames overlapped only
+  the end of that check, so the worker is unlikely but not ruled out. Four replays in parallel
+  doubled the mean (10 -> 22 ms), so load from another program is possible. No log shows the cause.
+
 ## Why a shot was not saved
 
 The console prints a `Shot log` line, and `events.csv` in the session directory records it, whenever

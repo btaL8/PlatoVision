@@ -224,6 +224,29 @@ TEST(table_detection_follows_a_moved_or_resized_table)
     CHECK(pipeline.process(larger).tableRect == grown);
 }
 
+TEST(table_is_found_again_after_felt_without_pockets)
+{
+    // Live session 2026-12-04 12:24: during a switch between table themes the
+    // largest felt-colored area was a 64 x 59 icon at the bottom of the
+    // screen. The search around the previous rectangle kept finding that
+    // icon, so the real table was never searched for again and nothing was
+    // drawn for the remaining two minutes.
+    const cv::Rect icon(961, 2300, 64, 59);
+    cv::Mat menu(2400, 1080, CV_8UC3, cv::Scalar(40, 70, 110));
+    cv::rectangle(menu, icon, cv::Scalar(40, 140, 30), cv::FILLED);
+    TrajectoryPipeline pipeline;
+    const auto first = pipeline.process(menu);
+    CHECK(first.tableRect == icon);
+    CHECK(first.pocketCount != 6);
+
+    auto scene = renderScene({520.4f, 1300.7f}, 23.0f, {300, 800});
+    cv::rectangle(scene.frame, icon, cv::Scalar(40, 140, 30), cv::FILLED);
+    const auto stats = pipeline.process(scene.frame);
+    CHECK(stats.tableRect == referenceRect());
+    CHECK(stats.pocketCount == 6);
+    CHECK(stats.predictionValid);
+}
+
 TEST(cue_stick_axis_lies_on_the_aim)
 {
     for (const float degrees : {-38.0f, -12.6f, 0.0f, 7.3f, 21.9f, 44.0f})
