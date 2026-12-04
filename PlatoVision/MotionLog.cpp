@@ -97,50 +97,107 @@ void writeMotion(std::ostream& out, const MotionRecord& m)
 bool MotionLog::observe(double timestamp, cv::Point2f position, const TimedCueMotion& motion, float radius,
     bool shotActive)
 {
+    // While the cue ball is lost the detector can report another ball, for
+    // one frame or many (2026-12-04_14-51-48: object ball 10, 18.9 radii
+    // from the resting cue ball, also after gaps of 0.25 s). A sample that
+    // far is held. It counts once it was reachable in time and the next
+    // sample moves on from it, as a fast ball between sparse frames does: a
+    // ball that stays where it is never does, and a next sample nearer the
+    // last accepted point than the held one shows a detour (97.9 s).
+    const MotionSample now{position, timestamp};
+    const auto reach = [&](const MotionSample& from, const MotionSample& to)
+    {
+        return maxSpeedRadii * radius * (to.timestamp - from.timestamp) + 2.0 * radius;
+    };
+    const bool jump = previous_ && cv::norm(position - previous_->position) > jumpRadii * radius;
+    bool confirmed = false;
+    if (candidate_ && previous_)
+    {
+        const double hop = cv::norm(position - candidate_->position);
+        confirmed = hop > 0.2 * radius && hop <= reach(*candidate_, now) &&
+            cv::norm(candidate_->position - previous_->position) <= reach(*previous_, *candidate_) &&
+            cv::norm(position - previous_->position) >= hop;
+    }
+    if (jump && !confirmed)
+    {
+        candidate_ = now;
+        noteContact(motion.contact);
+        settle(timestamp, false, shotActive);
+        return false;
+    }
+    bool started = false;
+    if (confirmed)
+        started = advance(*candidate_, true, radius, shotActive, std::nullopt);
+    candidate_.reset();
+    // For a few frames after a jump to another ball the tracker's fit still
+    // holds the jump and calls the still cue ball moving, so only a step of
+    // the accepted position starts a motion. The tracker's velocity keeps a
+    // slow ball's motion open.
     const bool moved = previous_ && cv::norm(position - previous_->position) > 0.16 * radius;
-    const bool moving = motion.moving || moved;
-    previous_ = MotionSample{position, timestamp};
+    const bool moving = moved || (open_ && motion.velocity.has_value());
+    return advance(now, moving, radius, shotActive, motion.contact) || started;
+}
+
+bool MotionLog::advance(const MotionSample& sample, bool moving, float radius, bool shotActive,
+    const std::optional<ObservedCushionContact>& contact)
+{
+    previous_ = sample;
     if (!open_)
     {
         if (!moving)
             return false;
         open_ = MotionRecord{};
         open_->id = nextId_++;
-        open_->start = timestamp;
-        open_->end = timestamp;
+        open_->start = sample.timestamp;
+        open_->end = sample.timestamp;
         open_->radius = radius;
-        open_->path.push_back({position, timestamp});
-        lastMoving_ = timestamp;
+        open_->path.push_back(sample);
+        lastMoving_ = sample.timestamp;
         stillSince_.reset();
         return true;
     }
     auto& record = *open_;
-    if (record.path.size() < maxPoints && cv::norm(position - record.path.back().position) > 0.04 * radius)
-        record.path.push_back({position, timestamp});
-    if (motion.contact)
-    {
-        const int wall = wallIndex(motion.contact->sample.cushionNormal);
-        if (wall >= 0 && (record.walls.empty() || motion.contact->timestamp > record.walls.back().time))
-            record.walls.push_back({static_cast<int>(record.walls.size()) + 1, wall, motion.contact->timestamp,
-                motion.contact->sample.impactPosition});
-    }
+    if (record.path.size() < maxPoints && cv::norm(sample.position - record.path.back().position) > 0.04 * radius)
+        record.path.push_back(sample);
+    noteContact(contact);
+    settle(sample.timestamp, moving, shotActive);
+    return false;
+}
+
+void MotionLog::noteContact(const std::optional<ObservedCushionContact>& contact)
+{
+    if (!open_ || !contact)
+        return;
+    auto& walls = open_->walls;
+    const int wall = wallIndex(contact->sample.cushionNormal);
+    if (wall >= 0 && (walls.empty() || contact->timestamp > walls.back().time))
+        walls.push_back({static_cast<int>(walls.size()) + 1, wall, contact->timestamp,
+            contact->sample.impactPosition});
+}
+
+void MotionLog::settle(double timestamp, bool moving, bool shotActive)
+{
+    if (!open_)
+        return;
     if (moving)
     {
         lastMoving_ = timestamp;
         stillSince_.reset();
-        return false;
+        return;
     }
     if (!stillSince_)
         stillSince_ = timestamp;
     if (timestamp - *stillSince_ >= stillSeconds && !shotActive)
         close();
-    return false;
 }
 
+// The last accepted position stays: after a gap the first sample can be
+// another ball, and a cue ball that really moved meanwhile is found again by
+// the jump rule once it moves on.
 void MotionLog::interrupt()
 {
     close();
-    previous_.reset();
+    candidate_.reset();
     stillSince_.reset();
 }
 

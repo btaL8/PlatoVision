@@ -67,6 +67,10 @@ public:
     float previewSideSpin(double timestamp) const; // Analysis thread only.
     const std::filesystem::path& sessionDirectory() const;
     void interrupt();
+    // Analysis thread, after observe() for the same frame: the guide drawn
+    // for it. The guide of the last aim armed at rest goes with the next
+    // motion in motions.csv when it is at most 0.60 s old.
+    void notePrediction(double timestamp, const PhysicsResult& prediction);
     // Any thread: the next analysed frame starts a new match (the N key).
     void startNewMatch() noexcept;
     // Why the run ended, written as the end mark when the calibrator closes.

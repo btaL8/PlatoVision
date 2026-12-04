@@ -614,10 +614,11 @@ struct LivePhysicsCalibrator::State
     }
 
     // Worker thread: append one motion to motions.csv. A recorded motion is
-    // named after the shot whose launch falls inside it.
+    // named after the shot whose launch falls inside it, unless finish()
+    // already said why its shot was dropped.
     void writeMotionRecord(MotionRecord& record, const std::deque<std::pair<double, std::string>>& outcomes)
     {
-        if (record.recorded)
+        if (record.recorded && record.outcome.empty())
         {
             record.outcome = "recorded; outcome not found";
             for (auto it = outcomes.rbegin(); it != outcomes.rend(); ++it)
@@ -643,11 +644,13 @@ struct LivePhysicsCalibrator::State
             std::cerr << "Live calibration could not write motions.csv\n";
     }
 
-    // Analysis thread: what was known when a motion started.
+    // Analysis thread: what was known when a motion started. An aim or a
+    // guide older than an armed aim may be (0.60 s) belongs to an earlier
+    // moment of the game, not to this motion.
     void startMotion(MotionRecord& record) const
     {
         const double t = record.start;
-        if (lastAim)
+        if (lastAim && t - lastAim->time <= armSeconds)
         {
             const double angle = std::atan2(lastAim->direction.y, lastAim->direction.x) * 180.0 / CV_PI;
             record.aimDegrees = angle < 0.0 ? angle + 360.0 : angle;
@@ -663,6 +666,11 @@ struct LivePhysicsCalibrator::State
         }
         else if (lastConfirmedDial)
             record.dialAge = t - *lastConfirmedDial;
+        if (lastPredictionTime && t - *lastPredictionTime <= armSeconds)
+        {
+            record.predicted = lastPrediction;
+            record.predictedAge = t - *lastPredictionTime;
+        }
     }
 
     // Analysis thread: a shot started during the open motion replaces the
@@ -746,11 +754,19 @@ struct LivePhysicsCalibrator::State
         eventLog.flush();
     }
 
-    void finish()
+    // `ended` says why the track stopped early, if it did.
+    void finish(const std::string& ended = {})
     {
         if (!shot)
             return;
-        if (!shot->contacts.empty() || shot->samples.size() >= 3)
+        if (shot->contacts.empty() && shot->samples.size() < 3)
+        {
+            // The worker never sees this shot; its motion says why.
+            if (auto* record = motions.current(); record && record->recorded)
+                record->outcome = "not saved; fewer than three track samples" +
+                    (ended.empty() ? std::string() : "; " + ended);
+        }
+        else
         {
             // Preserve finished shots even when the writer is briefly busy.
             std::unique_lock lock(mutex);
@@ -822,6 +838,10 @@ struct LivePhysicsCalibrator::State
     std::optional<TimedAim> lastAim;
     std::optional<TimedPower> lastPower;
     std::optional<std::pair<double, std::string>> lastNotRecorded;
+    // The guide drawn for the last aim armed at rest, frozen into the next
+    // motion (analysis thread).
+    std::vector<PredictedEvent> lastPrediction;
+    std::optional<double> lastPredictionTime;
     // The cue rested long enough to aim since it last moved.
     bool restedBeforeMove = false;
     std::atomic<int> nextSpinKey{0};
@@ -849,6 +869,60 @@ LivePhysicsCalibrator::~LivePhysicsCalibrator()
         }
         s.pushMark("end", std::move(reason), s.lastObserved);
     }
+}
+
+namespace
+{
+    const char* eventKind(CollisionType type)
+    {
+        switch (type)
+        {
+        case CollisionType::Cushion: return "wall";
+        case CollisionType::Ball: return "ball";
+        case CollisionType::Pocket: return "pocket";
+        case CollisionType::Rest: return "rest";
+        default: return "end";
+        }
+    }
+
+    // The path's start as order 0, then one event per segment end. The cue
+    // path stops at its third rail or at the first ball or pocket; the
+    // object path keeps its first three events.
+    void appendPredicted(std::vector<PredictedEvent>& events, const char* path,
+        const std::vector<TrajectorySegment>& segments, bool cue)
+    {
+        if (segments.empty())
+            return;
+        events.push_back({path, 0, "start", -1, segments.front().start});
+        int order = 0, walls = 0;
+        for (const auto& segment : segments)
+        {
+            const bool wall = segment.endType == CollisionType::Cushion;
+            events.push_back({path, ++order, eventKind(segment.endType),
+                wall ? wallIndex(segment.contactNormal) : -1, segment.end});
+            walls += wall;
+            if (cue ? walls >= 3 || segment.endType == CollisionType::Ball ||
+                    segment.endType == CollisionType::Pocket
+                : order >= 3)
+                break;
+        }
+    }
+}
+
+void LivePhysicsCalibrator::notePrediction(double timestamp, const PhysicsResult& prediction)
+{
+    auto& s = *state_;
+    // observe() armed this frame's aim just before: the guide drawn for it
+    // is what the player saw before the stroke. Guides drawn while the ball
+    // rolls belong to no aim.
+    if (!prediction.valid || prediction.cuePath.empty() || !s.armed ||
+        std::abs(s.armed->aimTime - timestamp) > 1e-6)
+        return;
+    // clear() keeps the capacity, so steady aiming does not allocate.
+    s.lastPrediction.clear();
+    appendPredicted(s.lastPrediction, "cue", prediction.cuePath, true);
+    appendPredicted(s.lastPrediction, "object", prediction.objectPath, false);
+    s.lastPredictionTime = timestamp;
 }
 
 void LivePhysicsCalibrator::startNewMatch() noexcept
@@ -999,13 +1073,15 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
         }
         if (interrupted || shot.samples.size() >= 720)
         {
+            std::string ended;
             if (!sameLayout(rect, shot.launch.rect))
-                s.logEvent(timestamp, "track ended after " + std::to_string(shot.contacts.size()) +
-                    " contacts; the table layout changed");
+                ended = "the table layout changed";
             else if (interrupted)
+                ended = "the cue reached " + obstacleOnPath(shot.launch.table,
+                    shot.launch.obstacles, previous->position, position);
+            if (!ended.empty())
                 s.logEvent(timestamp, "track ended after " + std::to_string(shot.contacts.size()) +
-                    " contacts; the cue reached " + obstacleOnPath(shot.launch.table,
-                        shot.launch.obstacles, previous->position, position));
+                    " contacts; " + ended);
             // A ball or pocket interaction terminates the cue-only track.
             if (!shot.contacts.empty())
             {
@@ -1013,7 +1089,7 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
                 keepTail(shot, end);
                 std::erase_if(shot.samples, [&](const MotionSample& p) { return p.timestamp > end; });
             }
-            s.finish();
+            s.finish(ended);
             s.waitingForRest = true;
             return;
         }

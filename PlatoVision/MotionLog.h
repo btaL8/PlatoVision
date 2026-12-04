@@ -92,13 +92,22 @@ void writeMotionHeader(std::ostream& out);
 void writeMotion(std::ostream& out, const MotionRecord& record);
 
 // Splits the cue ball's track into motions. A motion starts at the first
-// moving frame and ends once the ball has been still for 0.30 s with no shot
-// being recorded, or when the track is interrupted.
+// frame that moved more than 0.16 radii, continues while frames move or the
+// tracker measures a velocity, and ends once the ball has been still for
+// 0.30 s with no shot being recorded, or when the track is interrupted.
 class MotionLog
 {
 public:
     static constexpr double stillSeconds = 0.30;
     static constexpr std::size_t maxPoints = 2000;
+    // A sample this many ball radii from the last accepted one is held until
+    // the next sample moves on from it.
+    static constexpr float jumpRadii = 4.0f;
+    // The fastest believable cue ball, in radii per second. Consecutive
+    // points of the saved shots in live-calibration-data (10040 steps, as of
+    // 2026-12-04) run continuously up to 250; the 30 faster ones are jumps of
+    // 30 to 60 radii within one frame.
+    static constexpr double maxSpeedRadii = 300.0;
 
     // Returns true when this frame started a motion; current() then holds it.
     bool observe(double timestamp, cv::Point2f position, const TimedCueMotion& motion, float radius,
@@ -108,11 +117,16 @@ public:
     std::optional<MotionRecord> takeFinished();
 
 private:
+    bool advance(const MotionSample& sample, bool moving, float radius, bool shotActive,
+        const std::optional<ObservedCushionContact>& contact);
+    void noteContact(const std::optional<ObservedCushionContact>& contact);
+    void settle(double timestamp, bool moving, bool shotActive);
     void close();
 
     std::optional<MotionRecord> open_;
     std::deque<MotionRecord> finished_;
     std::optional<MotionSample> previous_;
+    std::optional<MotionSample> candidate_;
     double lastMoving_ = 0.0;
     std::optional<double> stillSince_;
     int nextId_ = 1;

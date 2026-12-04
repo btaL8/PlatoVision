@@ -750,6 +750,8 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     stats.previewSideSpin = sideSpin;
     auto prediction = predictCue(stats.tableRect, predictionTable, balls, refinedCue, aim,
         power, sampleTime, profile.get(), sideSpin);
+    if (calibration_ && mediaTime)
+        calibration_->notePrediction(seconds, prediction);
     clock.mark(PipelineStage::Prediction);
     // On recorded games a guide of 15 radii or more is read to 0.1 degree at
     // the 90th percentile, like the stick; shorter guides alone drift more.
