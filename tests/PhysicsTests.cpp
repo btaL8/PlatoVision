@@ -303,6 +303,26 @@ TEST(check_side_spin_keeps_a_third_of_the_running_effect)
     CHECK_NEAR(std::abs(fourthCheck) / std::abs(third), 0.245 / 0.240, 1e-3);
 }
 
+TEST(second_rail_check_spin_turns_the_ball_less)
+{
+    // Session 1796383854061927 shots 26 and 27: across the table with right
+    // spin, the ball reached the left rail moving against the spin and left
+    // it about 5 degrees narrower than drawn (gain 0.23 needed, 0.3916 used).
+    const cv::Point2f normal(1, 0), tangent(0, -1);
+    const auto slope = [&](cv::Point2f v) { return v.dot(tangent) / v.dot(normal); };
+    const auto gain = [&](float plainSlope, float spin)
+    {
+        const cv::Point2f outgoing = cv::Point2f(1.0f, -plainSlope) * (1.0f / std::hypot(1.0f, plainSlope));
+        return (slope(ReboundCalibration::applySideSpin(outgoing, normal, spin, 1)) - plainSlope) / spin;
+    };
+    CHECK_NEAR(gain(-0.032f, 0.6f), 0.228, 1e-3);  // check spin, 1.8 degrees from the normal
+    CHECK_NEAR(gain(0.40f, -0.6f), 0.228, 1e-3);   // check spin, 22 degrees
+    CHECK_NEAR(gain(0.030f, 0.6f), 0.3916, 1e-3);  // running spin keeps its gain
+    // At the normal the two meet, so turning the aim across it moves the line smoothly.
+    CHECK_NEAR(gain(0.0f, 0.6f), 0.3916, 1e-3);
+    CHECK_NEAR(gain(-0.5f * 0.0174551f, 0.6f), 0.5 * (0.3916 + 0.228), 2e-3);
+}
+
 TEST(first_rebound_spin_starts_lower_near_a_perpendicular_rebound)
 {
     // Gain per dial radius added to the outgoing slope at a first contact on

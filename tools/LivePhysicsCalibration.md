@@ -460,6 +460,51 @@ Not fixed:
   the end of that check, so the worker is unlikely but not ruled out. Four replays in parallel
   doubled the mean (10 -> 22 ms), so load from another program is possible. No log shows the cause.
 
+## Check spin at a second rail (December 4, 2026)
+
+User report with phone clips (IMG_1315-1317): rebounds drawn wrong on shots played across the table
+near a perpendicular. Session 1796383854061927 (recording `2026-12-04_14-30-53.mp4`), shots 26 and
+27: right spin, the first rail (right) was drawn within 0.2 degrees. The ball then reached the left
+rail moving against the spin and left it 5.2 and 5.5 degrees narrower than drawn.
+
+`rebound_error_map` over all saved sessions (606 contacts) shows the spin's push along the rail
+(gain per dial radius):
+
+| Second contact, not the top rail | Rows | Sessions | Gain needed (median, range) | Engine |
+|---|---|---|---|---|
+| Running, within 5 degrees of the normal | 7 | 3 | 0.392 (0.382-0.431) | 0.3916 |
+| Running, 15-35 degrees | 11 | 8 | 0.429 (0.299-0.515) | 0.3916 |
+| Check, any angle | 5 | 4 | 0.228 (0.000-0.294) | 0.3916 |
+
+The first rail's push does not explain the difference. Running second contacts needed 0.38-0.48
+after first-rail gains from 0.11 to 0.44.
+
+Fix (`applySideSpin`): check spin at a second contact off a side or bottom rail uses 0.228. It is
+reached from the running gain over the first degree from the normal, so the line moves smoothly when
+the aim crosses it. `tools/tests/second_contact_check.py`, each session held out in turn:
+
+| Session | Shot | Before | After (gain fitted on the others) |
+|---|---|---|---|
+| 1796152234059784 | 8 | 6.67 | 3.70 |
+| 1796319275519969 | 16 | 6.60 | 1.46 |
+| 1796324534206069 | 13 | 2.74 | 1.78 |
+| 1796383854061927 | 26 | 5.21 | 1.52 |
+| 1796383854061927 | 27 | 5.51 | 1.22 |
+
+Mean 5.35 -> 1.94 degrees, median 5.51 -> 1.52. A 2-degree blend scores 1.77, a 5-degree blend
+4.52. Left out: 1796319275519969 shot 14 (engine error 39.8 degrees; it needed a gain of -0.98, a
+tracking or matching fault). Engine before vs after on all 606 contacts: only these six change, mean
+error 1.357 -> 1.318 degrees.
+
+Not fixed or not measured:
+- Five cases in four sessions: experimental. Charges 79-98%, arriving at 0.35-1.23 table heights/s;
+  nothing below 79% charge.
+- Shot 27 kept going: third and fourth rails 6.1 and 4.4 degrees narrower than drawn (check spin
+  near the normal, 0.07 needed against about 0.26). Two rows in one session, not changed.
+- Shots 7 and 24 of the same session (15.9 and 29.5 degrees) had no spin reading: the last dial
+  reading was 15.7 and 16.3 s old. Using such old readings is not supported. Of three saved shots
+  with one, one matched the ball, one did not (23-34-30 shot 27), and shot 24 is a tracking fault.
+
 ## Why a shot was not saved
 
 The console prints a `Shot log` line, and `events.csv` in the session directory records it, whenever

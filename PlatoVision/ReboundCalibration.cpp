@@ -350,6 +350,16 @@ namespace ReboundCalibration
         // six sessions (tools/tests/fit_side_spin.py). They replace one
         // retention factor of 0.83, which overstated the third contact.
         constexpr float secondContactGain = 0.3916f;
+        // Check spin at a second contact off a side or bottom rail. All five
+        // dial-read cases needed less than the running gain (0.000-0.294,
+        // median 0.228): five rebounds in four live sessions, each session
+        // held out in turn, mean error 5.35 -> 1.94 degrees, better on all
+        // five (tools/tests/second_contact_check.py; one more left out, a
+        // 39.8-degree tracking fault). Running second contacts near it need
+        // 0.38-0.43, so the check gain is reached over the first degree from
+        // the normal, where the two meet. Few cases: experimental.
+        constexpr float secondCheckGain = 0.228f;
+        constexpr float secondCheckBlendSlope = 0.0174551f; // tan(1 degree)
         // Check spin at a second contact on the top rail (no measured case),
         // and running spin from the fourth contact on (none measured either).
         constexpr float secondTopGain = 0.0914f;
@@ -411,6 +421,9 @@ namespace ReboundCalibration
         }
         else if (priorContacts >= 3)
             gain = widens ? laterRunningGain : laterRunningGain + checkBlend * (laterCheckGain - laterRunningGain);
+        else if (!widens)
+            gain = secondContactGain + std::clamp(tangentSlope / secondCheckBlendSlope, 0.0f, 1.0f) *
+                (secondCheckGain - secondContactGain);
         if (((priorContacts == 1 && !secondTop) || priorContacts >= 3) && widens)
         {
             // At a second contact off the top rail (and the fourth on, not measured) running
