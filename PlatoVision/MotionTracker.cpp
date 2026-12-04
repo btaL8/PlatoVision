@@ -185,6 +185,14 @@ namespace
             std::size_t sliding = 0;
             while (sliding < after.size() && onCushion(after[sliding]))
                 ++sliding;
+            // A sample past the clearance that comes before one on the
+            // cushion is still approaching the rail. In a recorded game such
+            // a split passed the residual limit on a frame whose detected
+            // radius was 12% large, and turned a 24.4 degree rebound into 29.7.
+            // The split that puts the sample on the incoming side measures
+            // this contact instead.
+            if (std::any_of(after.begin() + sliding, after.end(), onCushion))
+                continue;
             const auto clear = observed(after.subspan(sliding));
             if (clear.size() < 3 || clear.back().timestamp - clear.front().timestamp < minContactSpan)
                 continue;

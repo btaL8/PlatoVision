@@ -32,6 +32,80 @@ namespace
         return std::abs(reference.height / reference.width - portraitAspect) <=
             0.05f * portraitAspect;
     }
+
+    struct WhiteCentroid
+    {
+        cv::Point2f center;
+        cv::Point2f core;
+        int support = 0;
+        int coreSupport = 0;
+        bool valid = false;
+    };
+
+    // The brightness centroid of the white pixels within 1.05 radii of
+    // around and, with withCore, of the visible white core.
+    WhiteCentroid whiteCentroid(const cv::Mat& frame, cv::Point2f around, float radius, bool withCore)
+    {
+        WhiteCentroid result;
+        const float aperture = 1.05f * radius;
+        if (around.x - aperture < 1.0f || around.x + aperture >= frame.cols - 1.0f ||
+            around.y - aperture < 1.0f || around.y + aperture >= frame.rows - 1.0f)
+            return result;
+
+        const int half = cvCeil(aperture);
+        const int centerX = cvRound(around.x);
+        const int centerY = cvRound(around.y);
+        if (centerX - half < 0 || centerX + half >= frame.cols ||
+            centerY - half < 0 || centerY + half >= frame.rows)
+            return result;
+
+        double mass = 0.0, momentX = 0.0, momentY = 0.0;
+        double coreMass = 0.0, coreX = 0.0, coreY = 0.0;
+        for (int y = centerY - half; y <= centerY + half; ++y)
+        {
+            const auto* row = frame.ptr<cv::Vec3b>(y);
+            const float dy = y - around.y;
+            for (int x = centerX - half; x <= centerX + half; ++x)
+            {
+                const float dx = x - around.x;
+                if (dx * dx + dy * dy > aperture * aperture)
+                    continue;
+
+                const auto& bgr = row[x];
+                const int neutral = (std::min)({bgr[0], bgr[1], bgr[2]});
+                const int weight = neutral - 164;
+                if (weight <= 0)
+                    continue;
+
+                momentX += static_cast<double>(weight) * x;
+                momentY += static_cast<double>(weight) * y;
+                mass += weight;
+                ++result.support;
+
+                if (withCore && neutral > 185)
+                {
+                    // Flatten brightness inside the visible white core so a
+                    // highlight has less leverage over the center estimate.
+                    const double coreWeight = std::sqrt(neutral - 185.0);
+                    coreMass += coreWeight;
+                    coreX += coreWeight * x;
+                    coreY += coreWeight * y;
+                    ++result.coreSupport;
+                }
+            }
+        }
+
+        if (mass == 0.0 || result.support < 0.30f * radius * radius)
+            return result;
+
+        result.center = cv::Point2f(static_cast<float>(momentX / mass),
+            static_cast<float>(momentY / mass));
+        if (coreMass > 0.0)
+            result.core = cv::Point2f(static_cast<float>(coreX / coreMass),
+                static_cast<float>(coreY / coreMass));
+        result.valid = true;
+        return result;
+    }
 }
 
 void TrajectoryPrecision::refineCueCenter(const cv::Mat& frame, DetectedBall& cue,
@@ -45,77 +119,40 @@ void TrajectoryPrecision::refineCueCenter(const cv::Mat& frame, DetectedBall& cu
         !std::isfinite(cue.radius) || cue.radius <= 0.0f)
         return;
 
-    const float aperture = 1.05f * cue.radius;
-    if (cue.center.x - aperture < 1.0f || cue.center.x + aperture >= frame.cols - 1.0f ||
-        cue.center.y - aperture < 1.0f || cue.center.y + aperture >= frame.rows - 1.0f)
+    const auto detected = cue.center;
+    auto measured = whiteCentroid(frame, detected, cue.radius, motionCenter != nullptr);
+    if (!measured.valid)
         return;
 
-    const int half = cvCeil(aperture);
-    const int centerX = cvRound(cue.center.x);
-    const int centerY = cvRound(cue.center.y);
-    if (centerX - half < 0 || centerX + half >= frame.cols ||
-        centerY - half < 0 || centerY + half >= frame.rows)
-        return;
-
-    double mass = 0.0, momentX = 0.0, momentY = 0.0;
-    int support = 0;
-    double coreMass = 0.0, coreX = 0.0, coreY = 0.0;
-    int coreSupport = 0;
-
-    for (int y = centerY - half; y <= centerY + half; ++y)
+    bool onBall = cv::norm(measured.center - detected) <= 0.33f * cue.radius;
+    bool recentered = false;
+    if (!onBall)
     {
-        const auto* row = frame.ptr<cv::Vec3b>(y);
-        const float dy = y - cue.center.y;
-        for (int x = centerX - half; x <= centerX + half; ++x)
+        // In recorded games a full-frame detection that took in the shadow
+        // below the ball sat a third of a radius off it, near the rail after
+        // a bounce. The aperture around it cut off the far side of the ball,
+        // the centroid moved just past the limit above, and the detection
+        // was used instead. Measured again around that first centroid, the
+        // aperture holds the whole ball. Those centers lay 0.33-0.39 radii
+        // from the detection and within 0.10 radii of the ball in the video.
+        // A detection more than half a radius off is kept, as before.
+        const auto again = whiteCentroid(frame, measured.center, cue.radius, motionCenter != nullptr);
+        if (again.valid && cv::norm(again.center - detected) <= 0.5f * cue.radius)
         {
-            const float dx = x - cue.center.x;
-            if (dx * dx + dy * dy > aperture * aperture)
-                continue;
-
-            const auto& bgr = row[x];
-            const int neutral = (std::min)({bgr[0], bgr[1], bgr[2]});
-            const int weight = neutral - 164;
-            if (weight <= 0)
-                continue;
-
-            momentX += static_cast<double>(weight) * x;
-            momentY += static_cast<double>(weight) * y;
-            mass += weight;
-            ++support;
-
-            if (motionCenter && neutral > 185)
-            {
-                // Flatten brightness inside the visible white core so a
-                // highlight has less leverage over the center estimate.
-                const double coreWeight = std::sqrt(neutral - 185.0);
-                coreMass += coreWeight;
-                coreX += coreWeight * x;
-                coreY += coreWeight * y;
-                ++coreSupport;
-            }
+            measured = again;
+            onBall = recentered = true;
         }
     }
-
-    if (mass == 0.0 || support < 0.30f * cue.radius * cue.radius)
-        return;
-
-    const cv::Point2f refined(static_cast<float>(momentX / mass),
-        static_cast<float>(momentY / mass));
-    const auto detected = cue.center;
-    if (cv::norm(refined - detected) <= 0.33f * cue.radius)
-        cue.center = refined;
+    if (onBall)
+        cue.center = measured.center;
     if (!motionCenter)
         return;
 
     *motionCenter = cue.center;
-    if (coreSupport >= 0.55f * support)
-    {
-        const cv::Point2f core(static_cast<float>(coreX / coreMass),
-            static_cast<float>(coreY / coreMass));
-        if (cv::norm(core - refined) <= 0.12f * cue.radius &&
-            cv::norm(core - detected) <= 0.33f * cue.radius)
-            *motionCenter = core;
-    }
+    if (measured.coreSupport >= 0.55f * measured.support &&
+        cv::norm(measured.core - measured.center) <= 0.12f * cue.radius &&
+        (recentered || cv::norm(measured.core - detected) <= 0.33f * cue.radius))
+        *motionCenter = measured.core;
 }
 
 TrajectoryPrecision::VisibleCuePath TrajectoryPrecision::visibleCuePath(

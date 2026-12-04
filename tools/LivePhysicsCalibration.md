@@ -142,16 +142,69 @@ matches 297 contacts against 296 (one lost, two gained). On the full video track
 against 128. With the current rebound laws, the engine's error against all 297 re-measured contacts
 in 20 sessions goes from 1.49° to 1.29°.
 
-Not fixed: on four contacts, one or two live samples right after the rail sit 5–7 px (0.3–0.4
-radii) closer to the rail than the video track. These include the two slowest bottom-rail shots of
-23-34-30 (shots 7 and 8, 0.51 table heights per second). Without the cushion sample that had partly
-offset the lag, shot 8 now measures 4.1° narrow instead of 1.2°. The video shows both rebounds at
-24.4°, where the sliding law draws them (24.4° and 24.5°). The lag comes from the live ball detection after
-a bounce, not from this fit.
+On four contacts, one or two live samples right after the rail sat 5–7 px closer to it than the
+video track. Two of them are the slowest bottom-rail shots of 23-34-30, and shot 8 measured 4.1°
+narrow. The next section covers the cause and the fix.
 
 Shot files recorded before this change keep the old outgoing directions. `remeasure_contacts`
 shows the new ones, but stored samples stop shortly after the last contact. It can therefore miss a
 slow contact that the live tracker now reports later.
+
+## Detections that took in the shadow (December 4, 2026)
+
+All of the samples that sat toward the rail had whole- or half-pixel coordinates. The center
+refinement had not been applied to them. There were 16 such samples in the seven sessions that have a
+video, and 40 of the 10,743 samples in all stored sessions. A replay of the recordings reproduced
+all 16. Each came from the full-frame circle detection. In shot 8 that detection took over for four
+frames after the bounce, while the recent samples still bent and the local track reported no
+motion. The ball casts a shadow below it, and near the bottom rail the circle took the shadow in.
+The detection sat 0.30–0.37 ball radii below the ball, with a radius of 19.0–21.2 px instead of
+about 18. The refinement measures the white pixels within 1.05 detected radii. That aperture cut off
+the top of the ball. The centroid moved 0.33–0.36 detected radii, just past the 0.33 limit, so the
+detection was kept as it was.
+
+`refineCueCenter` now measures again around the first centroid when it moves past that limit. It
+keeps the second centroid if it lies within half a radius of the detection, which the 16 did
+(0.33–0.39). On 17 replayed frames with an independent video position, detections 0.26–0.33 radii
+off became 0.03–0.10 off. Detections further off keep the old result: 330 of the 472 refused first
+passes in the replays, all from the full-frame detection.
+
+The corrected samples exposed a second fault. The live table is built with each frame's detected
+radius, and the residual limit scales with it. On a frame with a 20.1 px radius, shot 8 accepted
+a split whose outgoing side began with a sample still approaching the rail, and measured 29.7°.
+The tracker now rejects a split when a sample past the cushion clearance comes before one on the
+cushion. The split that puts that sample on the incoming side measures the contact instead.
+
+Re-measured on the stored samples of the same seven sessions, with the 16 samples replaced by what
+the new refinement gives on the same frames (`tools/tests/contact_vs_track.py`):
+
+| Outgoing angle, mean error | Before | After |
+|---|---|---|
+| All contacts (126) | 0.18° | 0.10° |
+| Arriving at 1.1 table heights/s or more (65) | 0.10° | 0.06° |
+| 0.8–1.1 (35) | 0.11° | 0.11° |
+| 0.5–0.8 (22) | 0.48° | 0.12° |
+| Below 0.5 (4) | 0.38° | 0.38° |
+
+Contacts more than 2° off go from 2 to 0. By charge, 50–80% goes from 0.32° to 0.13°, 80% and
+above from 0.10° to 0.07°, and below 50% stays at 0.19°. No recording got worse. Incoming angles
+stay at 0.13°. All 190 contacts are still matched. Eight contacts changed. The seven with a video
+line all moved toward it. Shots 7, 8 and 9 of 23-34-30 went from 22.2°, 20.3° and 35.5° to 24.4°,
+24.5° and 36.0°, against 24.4°, 24.4° and 35.9° in the video. The eighth (19-30-04, shot 17, 28.0°
+to 24.2°) has only two tracked points after the rail. Its live samples there lie on a 24.0–24.2°
+line.
+
+The stored samples do not show the radius fault, so the seven recordings were also replayed
+through the live analysis with the old and the new code, each up to the last of the 16 samples.
+The replays reproduced the 99 shots both have. No contact was lost or gained. Raw samples went from
+14 to 0. Against the video (63 contacts with a line), the outgoing error went from 0.25° to 0.09°:
+0.67° to 0.10° at 0.5–0.8 heights/s, 0.14° to 0.06° at 1.1 and above, unchanged at 0.8–1.1
+(0.09°). By charge, 50–80% went from 0.46° to 0.10° and 80% and above from 0.12° to 0.06°. Shot 8
+now measures 24.5° live.
+
+Not fixed: the full-frame detection still takes in the shadow, and the live table still takes
+each frame's detected radius, so the contact limits stay up to 20% looser on those frames
+(21.6 px in shot 8).
 
 ## Why a shot was not saved
 

@@ -50,6 +50,48 @@ TEST(ball_detector_finds_the_cue_ball)
     CHECK(cv::norm(refined.center - cue) < 0.5);
 }
 
+TEST(cue_center_is_refined_from_a_detection_that_took_in_the_shadow)
+{
+    // A lit cue ball, darker toward the bottom, with its shadow below it, as
+    // in the recorded games: the white disk is 16.5 pixels across a detected
+    // radius of 18. There a full-frame detection near the bottom rail took
+    // in the shadow and sat 0.30-0.37 radii below the ball.
+    const float radius = 18.0f, white = 16.5f;
+    const cv::Point2f ball(60.3f, 55.7f);
+    cv::Mat frame(130, 120, CV_8UC3, cv::Scalar(40, 140, 30));
+    cv::circle(frame, cv::Point(cvRound(ball.x), cvRound(ball.y + 0.35f * radius)),
+        cvRound(white), cv::Scalar(15, 45, 15), cv::FILLED);
+    for (int y = 0; y < frame.rows; ++y)
+        for (int x = 0; x < frame.cols; ++x)
+        {
+            const float dx = x - ball.x, dy = y - ball.y;
+            if (dx * dx + dy * dy > white * white)
+                continue;
+            const float shade = (std::max)(0.0f, (dy / white - 0.2f) / 0.8f);
+            const auto level = cv::saturate_cast<uchar>(244.0f - 70.0f * shade);
+            frame.at<cv::Vec3b>(y, x) = {level, level, level};
+        }
+
+    // The center an accurate detection gives.
+    DetectedBall accurate{ball, radius, 1.0f, true};
+    cv::Point2f accurateMotion;
+    TrajectoryPrecision::refineCueCenter(frame, accurate, &accurateMotion);
+
+    DetectedBall detected{ball + cv::Point2f(0.06f, 0.37f) * radius, radius, 1.0f, true};
+    auto refined = detected;
+    cv::Point2f motion;
+    TrajectoryPrecision::refineCueCenter(frame, refined, &motion);
+    CHECK(cv::norm(refined.center - accurate.center) < 0.02 * radius);
+    CHECK(cv::norm(motion - accurateMotion) < 0.02 * radius);
+
+    // A detection most of a radius off the ball is not the ball: it is kept.
+    DetectedBall far{ball + cv::Point2f(0.0f, 0.8f) * radius, radius, 1.0f, true};
+    auto kept = far;
+    TrajectoryPrecision::refineCueCenter(frame, kept, &motion);
+    CHECK(kept.center == far.center);
+    CHECK(motion == far.center);
+}
+
 TEST(aim_detector_recovers_the_guide_direction)
 {
     for (const float degrees : {-63.0f, -31.5f, -7.25f, 0.0f, 12.4f, 37.9f, 71.0f, 151.0f, 205.3f})

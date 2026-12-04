@@ -11,6 +11,7 @@
 #include "TableGeometry.h"
 #include "TrajectoryValidator.h"
 
+#include <array>
 #include <filesystem>
 #include <fstream>
 #include <random>
@@ -538,6 +539,44 @@ TEST(motion_tracker_measures_the_rebound_after_the_ball_leaves_the_cushion)
         CHECK_NEAR(TrajectoryValidator::signedDirectionError(outgoing, contact->sample.outgoingVelocity), 0.0, 0.5);
         CHECK_NEAR(TrajectoryValidator::signedDirectionError(incoming, contact->sample.incomingVelocity), 0.0, 0.5);
     }
+}
+
+TEST(motion_tracker_keeps_an_approaching_sample_off_the_outgoing_side)
+{
+    // Shot 8 of 2026-12-03 23:34, a slow ball into the bottom rail. The
+    // sample at 268.891 is still approaching: the one at 268.915 is 0.8
+    // radii deeper. On that frame the full-frame detection gave a radius of
+    // 20.1 instead of 18, which widened the residual allowance, and a split
+    // with 268.891 on the outgoing side measured 29.7 degrees. The video
+    // shows the ball leaving at 24.4 degrees.
+    const auto table = TableGeometry{}.build(referenceRect(), referencePockets(), 20.1f);
+    constexpr std::array<std::array<double, 3>, 23> samples{{
+        {268.613035, 392.014434814, 1746.16760254}, {268.64207, 408.836395264, 1773.2064209},
+        {268.663262, 414.459014893, 1781.82885742}, {268.684034, 419.87008667, 1790.93823242},
+        {268.71263, 436.218505859, 1816.78161621}, {268.741308, 446.862609863, 1833.76574707},
+        {268.764933, 462.491516113, 1858.76721191}, {268.796062, 482.585205078, 1890.7767334},
+        {268.81613, 487.542114258, 1898.89904785}, {268.842851, 502.178741455, 1922.15124512},
+        {268.862615, 506.874542236, 1929.75097656}, {268.890996, 516.406921387, 1944.77490234},
+        {268.915266, 525.730407715, 1959.69750977}, {268.943779, 538.262023926, 1932.02502441},
+        {268.971334, 547.244934082, 1912.60961914}, {268.994694, 553.208007812, 1899.80883789},
+        {269.019351, 558.950439453, 1886.65332031}, {269.045521, 564.658752441, 1874.15136719},
+        {269.07098, 570.278564453, 1861.90270996}, {269.094707, 578.516845703, 1843.82922363},
+        {269.118727, 583.743530273, 1832.10314941}, {269.150975, 589.285949707, 1820.71350098},
+        {269.175011, 594.257324219, 1809.11694336}}};
+    MotionTracker tracker;
+    std::optional<ObservedCushionContact> contact;
+    for (const auto& [t, x, y] : samples)
+    {
+        const auto motion = tracker.observeCue({static_cast<float>(x), static_cast<float>(y)}, t, table);
+        if (motion.contact && !contact)
+            contact = motion.contact;
+    }
+    CHECK(contact.has_value());
+    if (!contact)
+        return;
+    CHECK(contact->sample.cushionNormal == cv::Point2f(0, -1));
+    const auto& out = contact->sample.outgoingVelocity;
+    CHECK_NEAR(std::atan2(std::abs(out.x), -out.y) * 180.0 / CV_PI, 24.4, 0.5);
 }
 
 TEST(live_profile_round_trip_and_validation)

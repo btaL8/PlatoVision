@@ -309,5 +309,6 @@ Not measured: an end-rail first rebound beyond 32.1°, and running spin on an en
 20° out. Both follow the side rails here. The two slowest bottom-rail shots (0.51 heights per
 second) kept a little less of the slope (0.69) than the law (0.73) and are still 1.0-1.3° wide.
 The video of those two shots shows both rebounds at 24.4°, which the law draws (24.4° and 24.5°). The live
-samples right after the rail lag toward it (see "Samples still on the cushion" in
-[LivePhysicsCalibration.md](LivePhysicsCalibration.md)).
+samples right after the rail sat 6-7 px toward it. They came from a detection that took in the
+ball's shadow. Re-measured with those samples corrected, the two rebounds are 24.4° and 24.5°
+(see "Detections that took in the shadow" in [LivePhysicsCalibration.md](LivePhysicsCalibration.md)).

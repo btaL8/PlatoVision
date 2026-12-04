@@ -16,7 +16,10 @@ into the rail and stopping at the next contact. Rows whose track is not straight
 (another ball, a second rail) are dropped. Angles are from the rail normal, in degrees.
 
 2026-12-04, seven recordings, 126 contacts: outgoing 0.37 -> 0.18 degrees with the
-tracker that leaves out samples still on the cushion; incoming 0.13 both ways.
+tracker that leaves out samples still on the cushion; incoming 0.13 both ways. Then
+0.18 -> 0.10 with the samples from shadowed detections refined (the 16 samples replaced
+by what the new refinement gave on the same frames in a replay) and no approaching
+sample on the outgoing side.
 """
 import argparse
 import csv
