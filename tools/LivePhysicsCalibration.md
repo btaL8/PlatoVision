@@ -157,7 +157,8 @@ refinement had not been applied to them. There were 16 such samples in the seven
 video, and 40 of the 10,743 samples in all stored sessions. A replay of the recordings reproduced
 all 16. Each came from the full-frame circle detection. In shot 8 that detection took over for four
 frames after the bounce, while the recent samples still bent and the local track reported no
-motion. The ball casts a shadow below it, and near the bottom rail the circle took the shadow in.
+motion. The ball casts a shadow below it, and the circle took the shadow in. Fifteen of the 16
+were within 7 radii of the bottom rail.
 The detection sat 0.30–0.37 ball radii below the ball, with a radius of 19.0–21.2 px instead of
 about 18. The refinement measures the white pixels within 1.05 detected radii. That aperture cut off
 the top of the ball. The centroid moved 0.33–0.36 detected radii, just past the 0.33 limit, so the
