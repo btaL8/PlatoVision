@@ -4,6 +4,7 @@
 #include "AimDetector.h"
 #include "BallDetector.h"
 #include "PocketDetector.h"
+#include "TableGeometry.h"
 #include "TrajectoryPipeline.h"
 #include "TrajectoryPrecision.h"
 
@@ -307,6 +308,37 @@ TEST(drawn_back_stick_gives_the_aim_when_the_ball_rests_against_a_rail)
                 fixed(nearEnd - across * (0.3f * r))};
             cv::fillConvexPoly(scene.frame, outline, cv::Scalar(52, 96, 160), cv::LINE_AA, 4);
             const auto detected = AimDetector{}.detect(scene.frame, rect, cue, r);
+            CHECK(detected.valid);
+            if (detected.valid)
+                CHECK_NEAR(angleBetween(detected.direction, aim), 0.0, 1.0);
+        }
+    }
+}
+
+// At full charge the owner's stick in MatchLogs قيم-0013 (622.7-625.2 s)
+// starts its wood 15.75 drawn radii (321 px) from the ball. The circle fit
+// reads the ball 17.2-22.3 px on a 20.4 px drawn ball, so a reach counted in
+// fitted radii lost the stick whenever the fit read below about 20 px.
+TEST(full_charge_stick_at_a_rail_does_not_depend_on_the_fitted_radius)
+{
+    const auto rect = referenceRect();
+    const float drawn = TableGeometry::drawnBallRadius(rect);
+    const cv::Point2f cue(static_cast<float>(rect.x) + drawn + 1.0f, 1500.3f);
+    for (const float degrees : {-35.0f, -80.0f})
+    {
+        auto scene = renderScene(cue, 0.0f, {700, 1900}, false);
+        const double a = degrees * CV_PI / 180.0;
+        const cv::Point2f aim(static_cast<float>(std::sin(a)), static_cast<float>(std::cos(a)));
+        const cv::Point2f across(-aim.y, aim.x);
+        const auto fixed = [](cv::Point2f p) { return cv::Point(cvRound(p.x * 16), cvRound(p.y * 16)); };
+        const cv::Point2f nearEnd = cue - aim * (15.75f * drawn), farEnd = cue - aim * (45.0f * drawn);
+        const std::vector<cv::Point> outline{fixed(nearEnd + across * (0.3f * drawn)),
+            fixed(farEnd + across * (0.3f * drawn)), fixed(farEnd - across * (0.3f * drawn)),
+            fixed(nearEnd - across * (0.3f * drawn))};
+        cv::fillConvexPoly(scene.frame, outline, cv::Scalar(52, 96, 160), cv::LINE_AA, 4);
+        for (const float fitted : {0.95f * drawn, drawn, 1.05f * drawn})
+        {
+            const auto detected = AimDetector{}.detect(scene.frame, rect, cue, fitted);
             CHECK(detected.valid);
             if (detected.valid)
                 CHECK_NEAR(angleBetween(detected.direction, aim), 0.0, 1.0);

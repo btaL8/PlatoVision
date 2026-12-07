@@ -1,5 +1,6 @@
 #include "AimDetector.h"
 #include "FastHough.h"
+#include "TableGeometry.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -850,6 +851,9 @@ DetectedAim AimDetector::detect(
     }
     const float edgeDistance = (std::min)({localCenter.x, localCenter.y,
         bgr.cols - localCenter.x, bgr.rows - localCenter.y});
+    // The stick's reach is counted in the radius the balls are drawn at: the
+    // circle fit reads 17.2-22.3 px on a 20.4 px ball, and at full charge the
+    // stick's wood starts 15.75 drawn radii out (MatchLogs قيم-0013).
     return edgeDistance <= 6.0f * ballRadius
-        ? aimFromRailSideShaft(frame, cueBallCenter, ballRadius) : DetectedAim{};
+        ? aimFromRailSideShaft(frame, cueBallCenter, TableGeometry::drawnBallRadius(tableRect)) : DetectedAim{};
 }
