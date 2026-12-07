@@ -6,10 +6,12 @@
 #include "LivePhysicsCalibrator.h"
 #include "MotionTracker.h"
 #include "TableGeometry.h"
+#include "TurnIndicator.h"
 
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -33,6 +35,9 @@ namespace
             std::stringstream stream(line);
             Row row;
             std::getline(stream, row.kind, ',');
+            // The turn row starts with a word (mine, other, unsettled).
+            if (row.kind == "turn")
+                continue;
             for (std::string field; std::getline(stream, field, ',');)
                 row.values.push_back(std::stod(field));
             rows.push_back(std::move(row));
@@ -120,6 +125,7 @@ namespace
                 const auto motion = tracker.observeCue(position, t, table);
                 const DetectedBall cue{position, radius, 1.0f, true};
                 const bool shown = t <= hidden;
+                calibrator.observeTurn(t, TurnOwner::Mine);
                 calibrator.observe(t, frameRect, table, cue, position, {}, shown ? aim : DetectedAim{},
                     shown && charged ? std::optional<float>(0.65f) : std::nullopt, motion);
             }
@@ -195,6 +201,7 @@ TEST(recorder_keeps_samples_after_the_last_contact)
             const auto frameRect = t > contact + 0.40 ? rect + cv::Point(12, 0) : rect;
             const auto motion = tracker.observeCue(position, t, table);
             const DetectedBall cue{position, radius, 1.0f, true};
+            calibrator.observeTurn(t, TurnOwner::Mine);
             calibrator.observe(t, frameRect, table, cue, position, {}, aim, std::nullopt, motion);
         }
     }
@@ -239,4 +246,112 @@ TEST(recorder_keeps_samples_after_the_last_contact)
     CHECK_NEAR(found->timestamp, contact, 0.005);
     CHECK_NEAR(found->sample.outgoingVelocity.x, outgoing.x, 5.0);
     std::filesystem::remove_all(directory);
+}
+
+namespace
+{
+    struct TurnRecord
+    {
+        bool saved = false;
+        std::string shotTurn;    // the shot file's turn row
+        std::string motionTurn;  // motions.csv's turn row for the motion
+        std::string outcome;     // the motion's outcome
+    };
+
+    // One charged shot into the right rail launched at 0.60 s; `turnAt`
+    // gives each frame's player bar reading.
+    TurnRecord recordWithTurn(const std::function<TurnOwner(double)>& turnAt)
+    {
+        const auto directory = std::filesystem::temp_directory_path() / "platovision-recorder-turn-test";
+        std::filesystem::remove_all(directory);
+        const auto rect = testing::referenceRect();
+        const float radius = 0.028f * rect.width;
+        const auto table = TableGeometry{}.build(rect, testing::referencePockets(rect), radius);
+        const cv::Point2f start(540.0f, 1000.0f);
+        const cv::Point2f incoming(900.0f, -150.0f), outgoing(-700.0f, -120.0f);
+        const float wall = table.bounds.x + table.bounds.width;
+        const double launch = 0.60;
+        const double contact = launch + (wall - start.x) / incoming.x;
+        const cv::Point2f impact = start + incoming * static_cast<float>(contact - launch);
+        DetectedAim aim;
+        aim.start = start;
+        aim.direction = incoming * (1.0f / static_cast<float>(cv::norm(incoming)));
+        aim.end = start + aim.direction * 200.0f;
+        aim.confidence = 0.9f;
+        aim.valid = true;
+
+        std::filesystem::path session;
+        {
+            LivePhysicsCalibrator calibrator(directory);
+            session = calibrator.sessionDirectory();
+            MotionTracker tracker;
+            for (int i = 0; i <= 150; ++i)
+            {
+                const double t = i / 60.0;
+                auto position = start;
+                if (t > contact)
+                    position = impact + outgoing * static_cast<float>(t - contact);
+                else if (t > launch)
+                    position = start + incoming * static_cast<float>(t - launch);
+                const auto frameRect = t > contact + 0.40 ? rect + cv::Point(12, 0) : rect;
+                const auto motion = tracker.observeCue(position, t, table);
+                const bool shown = t <= 0.30;
+                calibrator.observeTurn(t, turnAt(t));
+                calibrator.observe(t, frameRect, table, DetectedBall{position, radius, 1.0f, true}, position,
+                    {}, shown ? aim : DetectedAim{}, shown ? std::optional<float>(0.65f) : std::nullopt, motion);
+            }
+        }
+
+        TurnRecord record;
+        const auto shotFile = session / "1.csv";
+        record.saved = std::filesystem::exists(shotFile);
+        if (record.saved)
+        {
+            std::ifstream in(shotFile);
+            for (std::string line; std::getline(in, line);)
+                if (line.rfind("turn,", 0) == 0)
+                    record.shotTurn = line;
+        }
+        std::ifstream motions(session / "motions.csv");
+        for (std::string line; std::getline(motions, line);)
+        {
+            if (line.rfind("turn,1,", 0) == 0)
+                record.motionTurn = line;
+            else if (line.rfind("motion,1,", 0) == 0)
+            {
+                // The outcome is the 14th field; it holds no commas.
+                std::size_t at = 0;
+                for (int field = 0; field < 13 && at != std::string::npos; ++field)
+                    at = line.find(',', at + 1);
+                if (at != std::string::npos)
+                    record.outcome = line.substr(at + 1);
+            }
+        }
+        motions.close();
+        std::filesystem::remove_all(directory);
+        return record;
+    }
+}
+
+TEST(recorder_saves_only_shots_taken_on_the_owners_turn)
+{
+    const auto mine = recordWithTurn([](double) { return TurnOwner::Mine; });
+    CHECK(mine.saved);
+    CHECK(mine.shotTurn.rfind("turn,mine,", 0) == 0);
+    CHECK(mine.motionTurn.rfind("turn,1,mine,", 0) == 0);
+    CHECK(mine.outcome.rfind("saved 1", 0) == 0);
+
+    // A teammate's or an opponent's shot is not saved, and says why.
+    const auto other = recordWithTurn([](double) { return TurnOwner::Other; });
+    CHECK(!other.saved);
+    CHECK(other.motionTurn.rfind("turn,1,other,", 0) == 0);
+    CHECK(other.outcome.find("not your turn") != std::string::npos);
+
+    // The badge hidden for a moment in the second before the stroke leaves
+    // the turn unsettled, and the shot is not learned from.
+    const auto hidden = recordWithTurn([](double t)
+        { return t > 0.40 && t < 0.45 ? TurnOwner::Unknown : TurnOwner::Mine; });
+    CHECK(!hidden.saved);
+    CHECK(hidden.motionTurn.rfind("turn,1,unsettled,", 0) == 0);
+    CHECK(hidden.outcome.find("turn is not settled") != std::string::npos);
 }

@@ -33,6 +33,7 @@ set(PLATOVISION_SOURCES
     PlatoVision/TrajectoryPipeline.cpp
     PlatoVision/TrajectoryPrecision.cpp
     PlatoVision/TrajectoryValidator.cpp
+    PlatoVision/TurnIndicator.cpp
 )
 
 add_library(platovision_core STATIC ${PLATOVISION_SOURCES})
@@ -124,7 +125,8 @@ if(PLATOVISION_BUILD_TESTS)
     enable_testing()
     add_executable(platovision_tests tests/main.cpp tests/PhysicsTests.cpp tests/VisionTests.cpp
         tests/SpinIndicatorTests.cpp tests/LiveRecorderTests.cpp
-        tests/ShotCoverageTests.cpp tests/BallPhysicsTests.cpp tests/MatchLogTests.cpp)
+        tests/ShotCoverageTests.cpp tests/BallPhysicsTests.cpp tests/MatchLogTests.cpp
+        tests/TurnIndicatorTests.cpp)
     target_link_libraries(platovision_tests PRIVATE platovision_core)
     add_test(NAME platovision_tests COMMAND platovision_tests)
 

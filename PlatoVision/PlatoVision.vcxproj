@@ -163,6 +163,7 @@
     <ClCompile Include="FastHough.cpp" />
     <ClCompile Include="PocketDetector.cpp" />
     <ClCompile Include="TableGeometry.cpp" />
+    <ClCompile Include="TurnIndicator.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="AimDetector.h" />
@@ -185,6 +186,7 @@
     <ClInclude Include="PhysicsEngine.h" />
     <ClInclude Include="PocketDetector.h" />
     <ClInclude Include="TableGeometry.h" />
+    <ClInclude Include="TurnIndicator.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

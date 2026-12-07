@@ -149,6 +149,9 @@ namespace
         // contact can be measured again offline and never enter a fit.
         std::vector<MotionSample> tail;
         std::optional<double> tailUntil;
+        // Whose turn the player bar showed in the second before the cue ball
+        // moved. Only the owner's shots are saved.
+        TurnHistory::Verdict turn;
     };
 
     // Contacts recorded per shot. The fitting worker uses the first three.
@@ -207,6 +210,8 @@ namespace
             << ',' << TrajectoryValidator::signedDirectionError(expected, axis) << '\n';
         out << "capture," << launch.aimTime << ',' << (launch.power ? launch.powerTime : -1.0)
             << ',' << launch.lastStationary << ',' << launch.firstMoving << ',' << shot.observedRest << '\n';
+        out << "turn," << turnName(shot.turn.owner) << ',' << shot.turn.mine << ',' << shot.turn.other
+            << ',' << shot.turn.unclear << '\n';
         out << "spin," << shot.spinKey << '\n';
         if (shot.spinReading)
             out << "spin_tip," << shot.spinReading->tip.x << ',' << shot.spinReading->tip.y
@@ -671,6 +676,7 @@ struct LivePhysicsCalibrator::State
             record.predicted = lastPrediction;
             record.predictedAge = t - *lastPredictionTime;
         }
+        record.turn = turns.verdict(t);
     }
 
     // Analysis thread: a shot started during the open motion replaces the
@@ -682,6 +688,7 @@ struct LivePhysicsCalibrator::State
             return;
         const auto& launch = shot->launch;
         record->recorded = true;
+        record->turn = shot->turn;
         record->power = launch.power;
         const double angle = std::atan2(launch.aim.direction.y, launch.aim.direction.x) * 180.0 / CV_PI;
         record->aimDegrees = angle < 0.0 ? angle + 360.0 : angle;
@@ -845,6 +852,8 @@ struct LivePhysicsCalibrator::State
     // The cue rested long enough to aim since it last moved.
     bool restedBeforeMove = false;
     std::atomic<int> nextSpinKey{0};
+    // Player bar readings (analysis thread).
+    TurnHistory turns;
     std::atomic<std::shared_ptr<const LivePhysicsProfile>> activeProfile;
     std::jthread worker;
 };
@@ -977,6 +986,11 @@ void LivePhysicsCalibrator::observeSkippedPower(double timestamp, const cv::Rect
     while (!s.missedCharges.empty() && timestamp - s.missedCharges.front().time > 0.20)
         s.missedCharges.pop_front();
     s.missedCharges.push_back({timestamp, power});
+}
+
+void LivePhysicsCalibrator::observeTurn(double timestamp, TurnOwner owner)
+{
+    state_->turns.observe(timestamp, owner);
 }
 
 void LivePhysicsCalibrator::interrupt()
@@ -1220,6 +1234,22 @@ void LivePhysicsCalibrator::observe(double timestamp, const cv::Rect& rect, cons
             {
                 s.notRecorded(timestamp, "not recorded; the aim was confirmed more than 0.38 s before the motion "
                     "and neither the charge bar nor the spin dial was read (expected when it is not your shot)");
+                s.shot.reset();
+                return;
+            }
+            // Only the owner's shots are learned from. A badge hidden in the
+            // second before the stroke, or a ring that changed in it, leaves
+            // the shot unsettled.
+            const auto turn = s.turns.verdict(launch.firstMoving);
+            s.shot->turn = turn;
+            if (turn.owner != TurnOwner::Mine)
+            {
+                const auto counts = " (player bar in the second before the motion: " + std::to_string(turn.mine) +
+                    " mine; " + std::to_string(turn.other) + " other; " + std::to_string(turn.unclear) +
+                    " without a ring)";
+                s.notRecorded(timestamp, turn.owner == TurnOwner::Other
+                    ? "not recorded; not your turn" + counts
+                    : "not recorded; the turn is not settled" + counts);
                 s.shot.reset();
             }
             return;

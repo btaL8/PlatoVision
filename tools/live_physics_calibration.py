@@ -27,6 +27,7 @@ from sklearn.model_selection import GroupKFold
 # Matches dialFreshSeconds in PlatoVision/SpinIndicator.h.
 DIAL_FRESH_SECONDS = 0.40
 SCHEMA = "plato-live-v1"
+TURNS = ("mine", "other", "unsettled")
 # Shots record up to four cushion contacts. The replay format and the fitted
 # rebound stages cover the first three.
 REPLAYED_CONTACTS = 3
@@ -55,6 +56,9 @@ class Shot:
     capture: np.ndarray | None = None
     spin_key: int | None = None
     spin_tip: np.ndarray | None = None
+    # Whose turn the player bar showed before the shot: "mine", "other",
+    # "unsettled", or None for files saved before the turn check.
+    turn: str | None = None
 
     @property
     def spin_source(self):
@@ -122,7 +126,13 @@ def read_shot(path):
         # spin_age is a diagnostic for shots saved without a dial reading.
         values = {"shot": [], "bounds": [], "pocket": [], "contact": [], "point": [], "tail_point": [],
                   "capture": [], "spin": [], "spin_tip": [], "spin_age": []}
+        turn = None
         for tag, *data in rows:
+            if tag == "turn":
+                if turn is not None or len(data) != 4 or data[0] not in TURNS:
+                    raise ValueError("invalid turn row")
+                turn = data[0]
+                continue
             matrix = np.array(data, dtype=float)
             if not np.all(np.isfinite(matrix)):
                 raise ValueError("nonfinite observation")
@@ -170,7 +180,18 @@ def read_shot(path):
         if (len(age_row) == 3 and 0 <= age_row[0] <= DIAL_FRESH_SECONDS and
                 np.linalg.norm(age_row[1:]) <= 1):
             tip = np.array([age_row[1], age_row[2], capture[3] - age_row[0]])
-    return Shot(path, meta, bounds, pockets, contacts, points, capture, spin_key, tip)
+    return Shot(path, meta, bounds, pockets, contacts, points, capture, spin_key, tip, turn)
+
+
+def owner_shots(shots):
+    """The shots taken on the owner's confirmed turn, and how many of the
+    rest were another player's, unsettled, or saved before the turn check."""
+    used = [s for s in shots if s.turn == "mine"]
+    excluded = {"other": 0, "unsettled": 0, "untagged": 0}
+    for shot in shots:
+        if shot.turn != "mine":
+            excluded[shot.turn or "untagged"] += 1
+    return used, excluded
 
 
 def atomic_write(path, data):
@@ -909,12 +930,15 @@ def run(directory, engine, watch, interval):
                         cache[path] = read_shot(path)
                     except (ValueError, OSError, KeyError):
                         cache[path] = None
-            shots = [cache[path] for path in paths if cache[path] is not None]
+            readable = [cache[path] for path in paths if cache[path] is not None]
+            # Only the owner's confirmed shots are fitted (the turn row).
+            shots, excluded = owner_shots(readable)
             try:
-                report = calibrate(directory, engine, shots, len(paths) - len(shots))
+                report = calibrate(directory, engine, shots, len(paths) - len(readable))
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
                 report = {"status": "validation_error", "error": str(error)[:1200]}
                 previous = None
+            report["not_owner_shots"] = excluded
             if not watch:
                 report["frame_sessions"] = summarize_frame_logs(directory)
             atomic_write(directory / "report.json", json.dumps(report, indent=2, allow_nan=False) + "\n")

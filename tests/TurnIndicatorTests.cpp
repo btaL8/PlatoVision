@@ -1,0 +1,281 @@
+#include "Test.h"
+#include "TestTable.h"
+
+#include "LiveLearning.h"
+#include "MotionTracker.h"
+#include "TableGeometry.h"
+#include "TrajectoryPipeline.h"
+#include "TurnIndicator.h"
+
+#include <opencv2/imgproc.hpp>
+
+#include <chrono>
+#include <cmath>
+
+namespace
+{
+    // The game's blue for the active player's ring and the "دورك" badge
+    // (BGR, read from the 2026-12-07 recordings).
+    const cv::Scalar blue(238, 133, 21);
+
+    // A 1080 x 2460 phone frame with dark player bar and table.
+    cv::Mat phoneFrame()
+    {
+        return cv::Mat(2460, 1080, CV_8UC3, cv::Scalar(40, 32, 28));
+    }
+
+    // The ring around an avatar: 80 x 80 px, about 1,400 px of blue.
+    void ring(cv::Mat& frame, int centerX)
+    {
+        cv::circle(frame, {centerX, 200}, 37, blue, 6, cv::LINE_8);
+    }
+
+    // The owner's ring with the badge below it, one blue part. 1v1: about
+    // 195 x 168 px; 2v2: about 137 x 118 px.
+    void ringWithBadge(cv::Mat& frame, int centerX, int width, int height)
+    {
+        ring(frame, centerX);
+        const int top = 200 + 40 - 6;
+        const int bottom = 200 - 40 + height;
+        cv::rectangle(frame, cv::Rect(centerX - width / 2, top, width, bottom - top), blue, cv::FILLED);
+        // The white word inside the badge.
+        cv::putText(frame, "turn", {centerX - width / 4, (top + bottom) / 2 + 8},
+            cv::FONT_HERSHEY_SIMPLEX, 0.8, cv::Scalar(250, 250, 250), 2);
+    }
+}
+
+TEST(turn_badge_reads_the_owners_turn_in_1v1)
+{
+    auto frame = phoneFrame();
+    ring(frame, 354);
+    ringWithBadge(frame, 725, 195, 168);
+    // A ring alone at the opponent's slot does not outweigh the badge.
+    const auto reading = readTurnBadge(frame);
+    CHECK(reading.owner == TurnOwner::Mine);
+}
+
+TEST(turn_badge_reads_the_owners_turn_in_2v2)
+{
+    auto frame = phoneFrame();
+    ringWithBadge(frame, 890, 137, 118);
+    CHECK(readTurnBadge(frame).owner == TurnOwner::Mine);
+}
+
+TEST(a_ring_without_the_badge_is_another_players_turn)
+{
+    // The teammate's slot in 2v2, an opponent's in 2v2 and in 1v1.
+    for (const int x : {680, 190, 354})
+    {
+        auto frame = phoneFrame();
+        ring(frame, x);
+        CHECK(readTurnBadge(frame).owner == TurnOwner::Other);
+    }
+}
+
+TEST(an_opponents_ring_at_its_widest_in_1v1_is_not_the_badge)
+{
+    // In 1v1 the opponent's ring pulses up to 124 x 122 px and 5,400 px of
+    // blue (MatchLogs 2026-12-07), as large as the 2v2 badge, but it stays
+    // round and narrows to a thin arc at its bottom.
+    auto frame = phoneFrame();
+    cv::circle(frame, {354, 200}, 55, blue, 15, cv::LINE_8);
+    const auto reading = readTurnBadge(frame);
+    CHECK(reading.area >= 4000);
+    CHECK(reading.box.width >= 120);
+    CHECK(reading.owner == TurnOwner::Other);
+}
+
+namespace
+{
+    // A chat message shown over the player bar: a wide blue bubble with
+    // white text, 312 x 93 px in قيم-0023.
+    void chatBubble(cv::Mat& frame, int left)
+    {
+        cv::rectangle(frame, cv::Rect(left, 216, 312, 93), blue, cv::FILLED);
+        cv::putText(frame, "message", {left + 60, 272}, cv::FONT_HERSHEY_SIMPLEX, 1.0,
+            cv::Scalar(250, 250, 250), 2);
+    }
+}
+
+TEST(a_chat_bubble_over_the_player_bar_is_not_the_badge)
+{
+    // An opponent's turn in 2v2 while the owner's message is shown.
+    auto frame = phoneFrame();
+    ring(frame, 190);
+    chatBubble(frame, 644);
+    CHECK(readTurnBadge(frame).owner == TurnOwner::Other);
+}
+
+TEST(the_badge_is_read_beside_a_larger_chat_bubble)
+{
+    // The owner's turn in 2v2 while an opponent's message is shown.
+    auto frame = phoneFrame();
+    ringWithBadge(frame, 890, 137, 118);
+    chatBubble(frame, 120);
+    CHECK(readTurnBadge(frame).owner == TurnOwner::Mine);
+}
+
+TEST(the_turn_reading_places_its_blue_part_in_frame_pixels)
+{
+    // Where the part sits says whose slot it is (the turn audit uses it), so
+    // it is given in the frame's pixels, not the player bar's.
+    for (const int x : {190, 680, 1000})
+    {
+        auto frame = phoneFrame();
+        ring(frame, x);
+        const auto reading = readTurnBadge(frame);
+        CHECK(reading.owner == TurnOwner::Other);
+        CHECK_NEAR(reading.box.x + reading.box.width / 2.0, x, 1.0);
+        CHECK_NEAR(reading.box.y + reading.box.height / 2.0, 200.0, 1.0);
+        CHECK_NEAR(reading.box.width, 81.0, 2.0);
+    }
+    auto frame = phoneFrame();
+    ringWithBadge(frame, 890, 137, 118);
+    const auto reading = readTurnBadge(frame);
+    CHECK(reading.owner == TurnOwner::Mine);
+    CHECK_NEAR(reading.box.x, 890 - 137 / 2, 1.0);
+    CHECK_NEAR(reading.box.y, 160.0, 1.0);
+}
+
+TEST(no_ring_leaves_the_turn_unknown)
+{
+    CHECK(readTurnBadge(phoneFrame()).owner == TurnOwner::Unknown);
+    CHECK(readTurnBadge(cv::Mat()).owner == TurnOwner::Unknown);
+    // A landscape frame is not the game's portrait screen.
+    cv::Mat landscape(1080, 2460, CV_8UC3, cv::Scalar(40, 32, 28));
+    ringWithBadge(landscape, 725, 195, 168);
+    CHECK(readTurnBadge(landscape).owner == TurnOwner::Unknown);
+}
+
+TEST(turn_badge_scales_with_the_frame)
+{
+    auto frame = phoneFrame();
+    ringWithBadge(frame, 890, 137, 118);
+    cv::Mat small;
+    cv::resize(frame, small, {720, 1640}, 0, 0, cv::INTER_AREA);
+    CHECK(readTurnBadge(small).owner == TurnOwner::Mine);
+    auto other = phoneFrame();
+    ring(other, 680);
+    cv::resize(other, small, {720, 1640}, 0, 0, cv::INTER_AREA);
+    CHECK(readTurnBadge(small).owner == TurnOwner::Other);
+}
+
+TEST(the_drawn_guide_does_not_depend_on_the_turn_badge)
+{
+    // While the owner aims, the badge may hide for a moment or another
+    // player's ring may show (a late turn change). The guide drawn on the
+    // table must be the one drawn with no player bar at all.
+    const auto scene = testing::renderScene({520.4f, 1300.7f}, 23.0f, {300, 800});
+    TrajectoryPipeline withBar, plain;
+    int frame = 0;
+    for (const auto owner : {TurnOwner::Mine, TurnOwner::Unknown, TurnOwner::Mine, TurnOwner::Other,
+             TurnOwner::Mine})
+    {
+        auto bar = scene.frame.clone(), none = scene.frame.clone();
+        if (owner == TurnOwner::Mine)
+            ringWithBadge(bar, 890, 137, 118);
+        else if (owner == TurnOwner::Other)
+            ring(bar, 680);
+        const std::chrono::microseconds media(1'000'000 + 16'667 * frame++);
+        const auto read = withBar.process(bar, TrajectoryPipeline::Clock::now(), media);
+        const auto unread = plain.process(none, TrajectoryPipeline::Clock::now(), media);
+        CHECK(read.turn == owner);
+        CHECK(unread.turn == TurnOwner::Unknown);
+        CHECK(read.predictionValid);
+        CHECK(unread.predictionValid);
+        // Everything below the player bar, the table and the drawn guide.
+        const cv::Range below(400, bar.rows);
+        CHECK(cv::norm(bar.rowRange(below), none.rowRange(below), cv::NORM_INF) == 0.0);
+    }
+}
+
+TEST(turn_history_settles_only_one_owner_for_the_whole_second)
+{
+    const auto fill = [](TurnHistory& history, double from, double to, TurnOwner owner)
+    {
+        for (double t = from; t <= to + 1e-9; t += 1.0 / 60.0)
+            history.observe(t, owner);
+    };
+
+    TurnHistory mine;
+    fill(mine, 0.0, 1.0, TurnOwner::Mine);
+    const auto verdict = mine.verdict(1.0);
+    CHECK(verdict.owner == TurnOwner::Mine);
+    CHECK(verdict.mine >= 59 && verdict.other == 0 && verdict.unclear == 0);
+
+    TurnHistory other;
+    fill(other, 0.0, 1.0, TurnOwner::Other);
+    CHECK(other.verdict(1.0).owner == TurnOwner::Other);
+
+    // One reading of another owner, or one without a ring, leaves it open.
+    TurnHistory mixed;
+    fill(mixed, 0.0, 1.0, TurnOwner::Mine);
+    mixed.observe(1.01, TurnOwner::Other);
+    CHECK(mixed.verdict(1.01).owner == TurnOwner::Unknown);
+    TurnHistory hidden;
+    fill(hidden, 0.0, 1.0, TurnOwner::Mine);
+    hidden.observe(1.01, TurnOwner::Unknown);
+    CHECK(hidden.verdict(1.01).owner == TurnOwner::Unknown);
+
+    // Too few readings settle nothing.
+    TurnHistory few;
+    few.observe(0.9, TurnOwner::Mine);
+    few.observe(1.0, TurnOwner::Mine);
+    CHECK(few.verdict(1.0).owner == TurnOwner::Unknown);
+
+    // Only the last second counts, and nothing after the asked time.
+    TurnHistory later;
+    fill(later, 0.0, 0.5, TurnOwner::Other);
+    fill(later, 1.6, 2.6, TurnOwner::Mine);
+    CHECK(later.verdict(2.6).owner == TurnOwner::Mine);
+    CHECK(later.verdict(0.5).owner == TurnOwner::Other);
+
+    // No reading for a while (a menu, a lost stream) is not a turn.
+    TurnHistory gap;
+    fill(gap, 0.0, 1.0, TurnOwner::Mine);
+    CHECK(gap.verdict(3.0).owner == TurnOwner::Unknown);
+}
+
+namespace
+{
+    // A cue ball still until 0.5 s, then into the right rail and back, with
+    // `owner` read from the player bar on every frame. Returns how many rail
+    // contacts the live learner learned from.
+    int contactsLearned(TurnOwner owner)
+    {
+        const auto rect = testing::referenceRect();
+        const float radius = 0.028f * rect.width;
+        const auto table = TableGeometry{}.build(rect, testing::referencePockets(rect), radius);
+        const cv::Point2f start(540.0f, 1000.0f), incoming(900.0f, -150.0f), outgoing(-700.0f, -120.0f);
+        const float wall = table.bounds.x + table.bounds.width;
+        const double launch = 0.5;
+        const double contact = launch + (wall - start.x) / incoming.x;
+        const cv::Point2f impact = start + incoming * static_cast<float>(contact - launch);
+        LiveShotLearner learner;
+        MotionTracker tracker;
+        for (int i = 0; i <= 120; ++i)
+        {
+            const double t = i / 60.0;
+            auto position = start;
+            if (t > contact)
+                position = impact + outgoing * static_cast<float>(t - contact);
+            else if (t > launch)
+                position = start + incoming * static_cast<float>(t - launch);
+            LiveAnalysisStats stats;
+            stats.tableRect = rect;
+            stats.cueRadius = radius;
+            stats.measuredCue = position;
+            stats.motion = tracker.observeCue(position, t, table);
+            stats.turn = owner;
+            learner.observe(stats, std::chrono::microseconds(std::llround(t * 1e6)));
+        }
+        return learner.view().learnedContacts;
+    }
+}
+
+TEST(live_learning_learns_only_from_the_owners_shots)
+{
+    CHECK(contactsLearned(TurnOwner::Mine) == 1);
+    CHECK(contactsLearned(TurnOwner::Other) == 0);
+    CHECK(contactsLearned(TurnOwner::Unknown) == 0);
+}

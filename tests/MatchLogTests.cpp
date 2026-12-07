@@ -181,6 +181,7 @@ namespace
                     continue;
                 const auto position = t > 0.3 ? start + velocity * static_cast<float>(t - 0.3) : start;
                 const auto motion = tracker.observeCue(position, t, table);
+                calibrator.observeTurn(t, TurnOwner::Mine);
                 calibrator.observe(t, rect, table, DetectedBall{position, radius, 1.0f, true}, position,
                     {}, DetectedAim{}, std::nullopt, motion);
             }
@@ -229,6 +230,7 @@ namespace
                 const auto frameRect = t > shiftAt.value_or(contact + 0.40) ? rect + cv::Point(12, 0) : rect;
                 const auto motion = tracker.observeCue(position, t, table);
                 const bool shown = t <= 0.30;
+                calibrator.observeTurn(t, TurnOwner::Mine);
                 calibrator.observe(t, frameRect, table, DetectedBall{position, radius, 1.0f, true}, position, {},
                     shown ? aim : DetectedAim{}, shown ? std::optional<float>(0.65f) : std::nullopt, motion);
                 if (each)
@@ -359,6 +361,7 @@ TEST(motion_leaves_out_an_aim_older_than_the_arm_window)
             const auto position = t > 1.0 ? start + velocity * static_cast<float>(t - 1.0) : start;
             const auto motion = tracker.observeCue(position, t, table);
             const bool shown = t <= 0.10;
+            calibrator.observeTurn(t, TurnOwner::Mine);
             calibrator.observe(t, rect, table, DetectedBall{position, radius, 1.0f, true}, position,
                 {}, shown ? aim : DetectedAim{}, std::nullopt, motion);
             if (shown)

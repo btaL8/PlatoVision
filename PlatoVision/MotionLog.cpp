@@ -91,6 +91,9 @@ void writeMotion(std::ostream& out, const MotionRecord& m)
     for (const auto& w : m.walls)
         out << "wall," << m.id << ',' << w.order << ',' << w.wall << ',' << w.time << ','
             << std::setprecision(2) << w.point.x << ',' << w.point.y << std::setprecision(4) << '\n';
+    if (m.turn)
+        out << "turn," << m.id << ',' << turnName(m.turn->owner) << ',' << m.turn->mine << ','
+            << m.turn->other << ',' << m.turn->unclear << '\n';
     out << std::defaultfloat;
 }
 

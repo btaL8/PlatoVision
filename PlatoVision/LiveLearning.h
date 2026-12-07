@@ -94,6 +94,8 @@ struct LiveLearningView
     float spin = 0.0f;
     double speed = 0.0, travelled = 0.0;
     bool afterBall = false;
+    // Whose turn the shot was; only the owner's shots are learned from.
+    TurnOwner turn = TurnOwner::Unknown;
     std::optional<ContactRow> lastContact;
     int contactsThisShot = 0;
 

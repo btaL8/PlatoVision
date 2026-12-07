@@ -39,6 +39,9 @@ bool appendMatchMark(const std::filesystem::path& session, const MatchMark& mark
 //                                             wall/ball/pocket/rest; wall index or -1)
 //   point,id,time_s,x,y                       the cue ball's measured path
 //   wall,id,order,wall,time_s,x,y             rail contacts in the order measured
+//   turn,id,turn,mine,other,unclear           whose turn the player bar showed in the
+//                                             second before the motion (mine/other/
+//                                             unsettled) and the readings behind it
 //
 // An empty field was not read. aim_deg is the image direction from +x toward
 // +y (down), 0 to 360. Spin is in ball radii, right and up positive;
@@ -46,6 +49,7 @@ bool appendMatchMark(const std::filesystem::path& session, const MatchMark& mark
 // "saved N", "not saved; <why>" or "not recorded; <why>".
 
 #include "MotionTracker.h"
+#include "TurnIndicator.h"
 
 #include <deque>
 #include <iosfwd>
@@ -86,6 +90,7 @@ struct MotionRecord
     std::vector<PredictedEvent> predicted;
     std::vector<MotionSample> path;
     std::vector<ObservedWall> walls;
+    std::optional<TurnHistory::Verdict> turn;
 };
 
 void writeMotionHeader(std::ostream& out);

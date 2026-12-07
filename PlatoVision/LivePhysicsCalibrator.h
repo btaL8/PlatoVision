@@ -2,6 +2,7 @@
 
 #include "PhysicsEngine.h"
 #include "MotionTracker.h"
+#include "TurnIndicator.h"
 
 #include <array>
 #include <filesystem>
@@ -62,6 +63,10 @@ public:
         const DetectedAim& aim, std::optional<float> power, const TimedCueMotion& motion,
         const cv::Mat& frame = {});
     void observeSkippedPower(double timestamp, const cv::Rect& table, float power);
+    // Analysis thread, every frame, before observe() for the same frame:
+    // whose turn the player bar showed. A shot is saved only when the
+    // second before the cue ball moved showed the owner's turn throughout.
+    void observeTurn(double timestamp, TurnOwner owner);
     int selectSpinIndicator(cv::Rect region, cv::Size selectionFrame, const cv::Mat& preview = {});
     void labelNextShot(int key) noexcept;
     float previewSideSpin(double timestamp) const; // Analysis thread only.

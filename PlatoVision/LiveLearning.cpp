@@ -219,6 +219,8 @@ struct LiveShotLearner::State
     std::optional<Aim> aim;
     std::optional<float> lastPower;
     double lastPowerTime = -1e9;
+    // Player bar readings: only the owner's shots are learned from.
+    TurnHistory turns;
 
     struct Shot
     {
@@ -246,6 +248,8 @@ struct LiveShotLearner::State
         std::optional<double> lastContact;
         ReboundCalibration::ReboundState rebound;
         cv::Point2f firstNormal;
+        // Whose turn the second before the ball moved showed.
+        TurnOwner owner = TurnOwner::Unknown;
     };
     std::optional<Shot> shot;
 
@@ -279,7 +283,7 @@ struct LiveShotLearner::State
             ReboundLearning::spinOf(beforeSpin, law, n, in)};
         double met = rebounds.offset(c);
         const double error = measured - lawOut;
-        if (!s.afterBall && std::abs(error) <= outlierDegrees)
+        if (s.owner == TurnOwner::Mine && !s.afterBall && std::abs(error) <= outlierDegrees)
         {
             met = rebounds.learn(c, error);
             lawSum += std::abs(error);
@@ -308,6 +312,7 @@ void LiveShotLearner::reset()
     s.lawSum = s.learnedSum = 0.0;
     s.view = {};
     s.shot.reset();
+    s.turns.clear();
 }
 
 void LiveShotLearner::observe(const LiveAnalysisStats& stats, std::optional<std::chrono::microseconds> mediaTime)
@@ -316,6 +321,7 @@ void LiveShotLearner::observe(const LiveAnalysisStats& stats, std::optional<std:
     if (!mediaTime)
         return;
     const double now = std::chrono::duration<double>(*mediaTime).count();
+    s.turns.observe(now, stats.turn);
     if (stats.tableRect.empty())
     {
         s.endShot();
@@ -352,6 +358,7 @@ void LiveShotLearner::observe(const LiveAnalysisStats& stats, std::optional<std:
             shot.origin = shot.last = position;
             shot.recent = {position};
             shot.lastTime = now;
+            shot.owner = s.turns.verdict(now).owner;
             if (s.aim && s.aim->table == stats.tableRect && now - s.aim->time <= aimFreshSeconds)
             {
                 shot.power = s.aim->power;
@@ -409,6 +416,7 @@ void LiveShotLearner::observe(const LiveAnalysisStats& stats, std::optional<std:
                     s.view.power = shot.power;
                     s.view.spin = shot.spin;
                     s.view.afterBall = false;
+                    s.view.turn = shot.owner;
                     s.view.contactsThisShot = 0;
                     s.view.lastContact.reset();
                 }

@@ -7,12 +7,15 @@
 
 namespace
 {
-    // A shot file with the rows ShotCoverage reads.
-    void writeShot(const std::filesystem::path& path, float power, const std::string& spinRows, int contacts)
+    // A shot file with the rows ShotCoverage reads, saved on the owner's
+    // turn unless `turnRow` says otherwise.
+    void writeShot(const std::filesystem::path& path, float power, const std::string& spinRows, int contacts,
+        const std::string& turnRow = "turn,mine,60,0,0\n")
     {
         std::ofstream out(path);
         out << "plato-live-v1\n";
         out << "shot,191,638,697,1360,18,0,0,0,0,0,-1," << power << ",1.0,0\n";
+        out << turnRow;
         out << spinRows;
         for (int i = 0; i < contacts; ++i)
             out << "contact,1.5,0,0,0,-100,0,100,10\n";
@@ -84,4 +87,25 @@ TEST(shot_coverage_loads_saved_shots)
     for (const auto& cell : ShotCoverage::plan())
         total += coverage.shots(cell);
     CHECK(total == 3);
+}
+
+TEST(shot_coverage_counts_only_the_owners_confirmed_shots)
+{
+    const auto root = std::filesystem::temp_directory_path() / "platovision_coverage_turn_test";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root / "s1");
+    std::filesystem::create_directories(root / "s2");
+    const std::string dial = "spin,0\nspin_tip,-0.3,0.4,1.0\n";
+    writeShot(root / "s1" / "1.csv", 0.6f, dial, 1);
+    // Another player's shot, an unsettled one, and one saved before the
+    // turn check are not the owner's confirmed shots.
+    writeShot(root / "s1" / "2.csv", 0.6f, dial, 1, "turn,other,0,60,0\n");
+    writeShot(root / "s2" / "1.csv", 0.6f, dial, 1, "turn,unsettled,40,0,3\n");
+    writeShot(root / "s2" / "2.csv", 0.6f, dial, 1, "");
+
+    ShotCoverage coverage;
+    coverage.load(root);
+    std::filesystem::remove_all(root);
+    CHECK((coverage.shots({1, 2, 1}) == 1));
+    CHECK((coverage.sessions({1, 2, 1}) == 1));
 }

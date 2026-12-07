@@ -3,6 +3,7 @@
 #include "PhysicsEngine.h"
 #include "MotionTracker.h"
 #include "SpinIndicator.h"
+#include "TurnIndicator.h"
 
 #include <array>
 #include <chrono>
@@ -53,6 +54,10 @@ struct LiveAnalysisStats
     bool aimReused = false;
     std::optional<float> shotPower;
     float previewSideSpin = 0.0f;
+    // Whose turn the player bar showed on this frame (TurnIndicator.h). It
+    // is read on every frame with a media time and never changes the aim or
+    // the drawn guide.
+    TurnOwner turn = TurnOwner::Unknown;
     TimedCueMotion motion;
     // The detected aim and the drawn prediction, for offline checks.
     DetectedAim aim;

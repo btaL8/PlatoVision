@@ -533,6 +533,16 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
             { return AimDetector{}.detect(frame, input.table, input.center, input.radius, &stopAim); });
     }
 
+    // Whose turn the player bar shows, read before anything is drawn on the
+    // frame and while the aim search runs. Only what is learned from a shot
+    // depends on it; the aim and the drawn guide never do.
+    if (mediaTime)
+    {
+        stats.turn = readTurnBadge(frame).owner;
+        if (calibration_)
+            calibration_->observeTurn(std::chrono::duration<double>(*mediaTime).count(), stats.turn);
+    }
+
     if (!frame.empty() && frame.type() == CV_8UC3)
         stats.tableRect = detectTableRect(frame, lastTableRect_);
     clock.mark(PipelineStage::Table);

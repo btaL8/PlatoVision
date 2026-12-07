@@ -146,13 +146,16 @@ static void drawLivePanel(cv::Mat& half, const LiveLearningView& view)
         + "  Spin " + fixed(view.spin, 2), white});
     if (view.moving || view.shot > 0)
         rows.push_back({"Speed " + plain(view.speed, 2) + " H/s  Travel " + plain(view.travelled, 2)
-            + " H  Rails " + std::to_string(view.contactsThisShot) + (view.afterBall ? "  ball hit" : ""), white});
+            + " H  Rails " + std::to_string(view.contactsThisShot) + (view.afterBall ? "  ball hit" : "")
+            + "  Turn " + turnName(view.turn), white});
     if (view.lastContact)
     {
         const auto& c = *view.lastContact;
         rows.push_back({"Rail " + std::to_string(c.index + 1) + " " + c.rail + "  in " + plain(c.angleIn, 1)
             + "  out " + fixed(c.measured, 1) + "  speed kept " + percent(c.speedKept), white});
-        if (c.afterBall)
+        if (view.turn != TurnOwner::Mine)
+            rows.push_back({std::string("turn ") + turnName(view.turn) + ": not learned", grey});
+        else if (c.afterBall)
             rows.push_back({"after a ball: not learned", grey});
         else
             rows.push_back({"law " + fixed(c.law, 1) + " (" + fixed(c.measured - c.law, 1) + ")  learned "
@@ -611,7 +614,7 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                         timing.open(dir / "frames.csv");
                         timing.imbue(std::locale::classic());
                         timing << "sequence,capture_pts_us,same_pixels,queue_ms,analysis_ms,"
-                            "cue_x_px,cue_y_px,local_cue_track,aim_valid,prediction_valid,analyzed,preview_side_spin,shot_power\n";
+                            "cue_x_px,cue_y_px,local_cue_track,aim_valid,prediction_valid,analyzed,preview_side_spin,shot_power,turn\n";
                     }
 
                     while (!stop.stop_requested())
@@ -667,6 +670,7 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                                     timing << ",,,,,,,,0,,";
                                     if (stamp.power)
                                         timing << *stamp.power;
+                                    timing << ',';
                                     timing << '\n';
                                     continue;
                                 }
@@ -682,6 +686,8 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                                 timing << ',';
                                 if (stats.shotPower)
                                     timing << *stats.shotPower;
+                                // The player bar: mine, other, or none (no ring).
+                                timing << ',' << (stats.turn == TurnOwner::Unknown ? "none" : turnName(stats.turn));
                                 timing << '\n';
                             }
                             stamps.clear();

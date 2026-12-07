@@ -45,14 +45,17 @@ namespace
         if (!std::getline(in, line) || line.rfind("plato-live-v1", 0) != 0)
             return std::nullopt;
         StoredShot shot;
-        bool spinRow = false;
+        bool spinRow = false, mine = false;
         std::optional<cv::Point2f> stale;
         double age = -1.0;
         while (std::getline(in, line))
         {
             const auto kind = line.substr(0, line.find(','));
             const auto v = numbers(line);
-            if (kind == "shot" && v.size() >= 13 && v[11] >= 0.0 && v[11] <= 1.0)
+            // Only shots saved on the owner's confirmed turn are fitted.
+            if (kind == "turn")
+                mine = line.rfind("turn,mine,", 0) == 0;
+            else if (kind == "shot" && v.size() >= 13 && v[11] >= 0.0 && v[11] <= 1.0)
                 shot.power = static_cast<float>(v[11]);
             else if (kind == "contact")
                 ++shot.contacts;
@@ -67,6 +70,8 @@ namespace
                     stale = cv::Point2f(float(v[1]), float(v[2]));
             }
         }
+        if (!mine)
+            return std::nullopt;
         if (!shot.tip && stale && age >= 0.0 && age <= dialFreshSeconds)
             shot.tip = stale;
         if (!shot.tip && !spinRow)
