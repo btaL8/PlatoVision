@@ -80,6 +80,36 @@ TEST(spin_indicator_reads_a_dial_crossed_by_the_cue)
     }
 }
 
+TEST(spin_indicator_reads_a_dial_with_the_cue_tip_inside_it)
+{
+    // The game's small cue can stop with its tip inside the dial, left of
+    // the center (MatchLogs قيم-0008, 986-991 s, right spin 0.61). Its white
+    // ferrule and dark tip lie on the dial and are not wood, so their outline
+    // must not be taken for the dial's rim.
+    const cv::Point2f center(dialRegion.x + 31.5f, dialRegion.y + 31.5f);
+    constexpr float radius = 29.0f;
+    const cv::Point2f tip(0.6f, 0.0f);
+    cv::Mat frame(frameSize, CV_8UC3, cv::Scalar(70, 50, 60));
+    cv::circle(frame, center, cvRound(radius), cv::Scalar(225, 225, 225), cv::FILLED, cv::LINE_AA);
+    cv::circle(frame, center + cv::Point2f(tip.x, -tip.y) * radius, 4, cv::Scalar(30, 30, 210), 2, cv::LINE_AA);
+    // Down and to the right from the tip, past the rim.
+    const cv::Point2f direction(0.87f, 0.5f);
+    const cv::Point2f end = center + cv::Point2f(-0.25f, -0.05f) * radius;
+    const cv::Point2f wood = end + direction * (0.35f * radius), far = end + direction * (3.0f * radius);
+    cv::line(frame, end, far, cv::Scalar(30, 30, 30), 9, cv::LINE_AA);
+    cv::line(frame, wood, far, cv::Scalar(150, 200, 230), 6, cv::LINE_AA);
+    cv::line(frame, end, wood, cv::Scalar(235, 235, 235), 6, cv::LINE_AA);
+    cv::circle(frame, end, 4, cv::Scalar(25, 25, 25), cv::FILLED, cv::LINE_AA);
+
+    const auto reading = readSpinIndicator(frame, fractionOf(dialRegion), 3.0);
+    CHECK(reading.has_value());
+    if (!reading)
+        return;
+    CHECK(reading->partial);
+    CHECK_NEAR(reading->tip.x, tip.x, 0.03);
+    CHECK_NEAR(reading->tip.y, tip.y, 0.03);
+}
+
 TEST(spin_indicator_rejects_ambiguous_or_missing_dials)
 {
     // Two markers cannot be a single tip.

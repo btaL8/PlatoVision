@@ -149,10 +149,24 @@ namespace
         float radius = 0.0f;
         if (fitCircle(rim, center, radius))
         {
-            // Refit without points that do not lie on the circle.
-            std::erase_if(rim, [&](const cv::Point2f& p)
-                { return std::abs(cv::norm(p - center) - radius) > 1.5; });
-            fitCircle(rim, center, radius);
+            // Refit without points that do not lie on the circle. The outline
+            // of a cue tip resting inside the dial (its white ferrule and dark
+            // tip are not wood) pulls the first fit far off, and a single cut
+            // at 1.5 px then drops the true rim with it (قيم-0008, 986-991 s).
+            // So the worst points go first, a few at a time.
+            for (int pass = 0; pass < 10; ++pass)
+            {
+                double worst = 0.0;
+                for (const auto& p : rim)
+                    worst = (std::max)(worst, std::abs(cv::norm(p - center) - radius));
+                if (worst <= 1.5)
+                    break;
+                const double cut = (std::max)(1.5, 0.5 * worst);
+                std::erase_if(rim, [&](const cv::Point2f& p)
+                    { return std::abs(cv::norm(p - center) - radius) > cut; });
+                if (!fitCircle(rim, center, radius))
+                    break;
+            }
         }
         if (rim.size() < 8 ||
             radius < 0.37 * side || radius > 0.56 * side ||
