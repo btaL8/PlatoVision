@@ -127,6 +127,46 @@ TEST(perpendicular_shot_returns_along_the_same_line)
     CHECK_NEAR(unit(result.cuePath[1]).x, 0.0, 1e-5);
 }
 
+// A cue ball resting against a rail and aimed into it rebounds at once; the
+// line must still be drawn, also when detection puts the center a little
+// behind the contact plane.
+TEST(ball_against_a_rail_aimed_into_it_still_has_a_path)
+{
+    const auto table = referenceTable();
+    const float y = table.bounds.y + 0.5f * table.bounds.height + 140.0f;
+    for (const float behind : {0.0f, 2.0f, -3.0f})
+    {
+        const cv::Point2f start(table.bounds.x - behind, y);
+        for (const float degrees : {35.0f, 60.0f, 80.0f})
+        {
+            const double a = degrees * CV_PI / 180.0;
+            const cv::Point2f into(-static_cast<float>(std::cos(a)), static_cast<float>(std::sin(a)));
+            const auto result = PhysicsEngine{}.predict(table, {ball(start, true)}, aimAlong(start, into),
+                std::nullopt, PredictionScope::CueAndObject);
+            CHECK(result.valid);
+            CHECK(result.cuePath.size() >= 2);
+            if (result.cuePath.size() < 2)
+                continue;
+            checkContiguous(result.cuePath);
+            // The line starts at the ball. A ball a little inside the table
+            // first reaches the left rail (a short leg); a ball on or behind
+            // the contact plane takes that rebound at the start.
+            CHECK(cv::norm(result.cuePath[0].start - start) < 0.5f * radius);
+            std::size_t k = 0;
+            if (length(result.cuePath[0]) <= radius)
+            {
+                CHECK(result.cuePath[0].endType == CollisionType::Cushion);
+                CHECK(result.cuePath[0].contactNormal == cv::Point2f(1, 0));
+                k = 1;
+            }
+            // Then the ball leaves the rail into the table.
+            CHECK(k < result.cuePath.size());
+            CHECK(unit(result.cuePath[k]).x > 0.1f);
+            CHECK(length(result.cuePath[k]) > 5.0f * radius);
+        }
+    }
+}
+
 TEST(full_ball_hit_transfers_all_motion_to_object_ball)
 {
     const auto table = referenceTable();

@@ -282,6 +282,38 @@ TEST(cue_stick_steadies_a_short_skewed_guide)
     CHECK(angleBetween(aim.direction, scene.aim) > 0.4);
 }
 
+// The owner's 1v1 match 13 of December 6-7 (MatchLogs قيم-0013, 620-628 s):
+// the cue ball rested against a rail, no guide was drawn, and while the
+// owner charged the shot the wooden stick drew back until its tip was about
+// 14 ball radii from the ball. The rail-side search only looked 12 radii out
+// and wanted the tip within 5, so the line went out until the shot.
+TEST(drawn_back_stick_gives_the_aim_when_the_ball_rests_against_a_rail)
+{
+    const auto rect = referenceRect();
+    for (const float gap : {8.0f, 14.5f})
+    {
+        for (const float degrees : {-35.0f, -60.0f, -80.0f})
+        {
+            const float r = 0.028f * rect.width;
+            const cv::Point2f cue(static_cast<float>(rect.x) + r + 1.0f, 1500.3f);
+            auto scene = renderScene(cue, 0.0f, {700, 1900}, false);
+            const double a = degrees * CV_PI / 180.0;
+            const cv::Point2f aim(static_cast<float>(std::sin(a)), static_cast<float>(std::cos(a)));
+            const cv::Point2f across(-aim.y, aim.x);
+            const auto fixed = [](cv::Point2f p) { return cv::Point(cvRound(p.x * 16), cvRound(p.y * 16)); };
+            const cv::Point2f nearEnd = cue - aim * (gap * r), farEnd = cue - aim * ((gap + 30.0f) * r);
+            const std::vector<cv::Point> outline{fixed(nearEnd + across * (0.3f * r)),
+                fixed(farEnd + across * (0.3f * r)), fixed(farEnd - across * (0.3f * r)),
+                fixed(nearEnd - across * (0.3f * r))};
+            cv::fillConvexPoly(scene.frame, outline, cv::Scalar(52, 96, 160), cv::LINE_AA, 4);
+            const auto detected = AimDetector{}.detect(scene.frame, rect, cue, r);
+            CHECK(detected.valid);
+            if (detected.valid)
+                CHECK_NEAR(angleBetween(detected.direction, aim), 0.0, 1.0);
+        }
+    }
+}
+
 // The stick's tip and its rail crossing were read as balls; a real ball
 // under the stick must stay.
 TEST(stick_artifacts_are_told_from_real_balls)

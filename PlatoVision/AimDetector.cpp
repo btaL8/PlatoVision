@@ -111,7 +111,9 @@ namespace
     {
         // The native guide can be shorter than a ball diameter at a cushion.
         // Look behind the ball, including outside the felt, for a narrow shaft.
-        const int reach = cvCeil(13.0f * radius);
+        // While the shot is charged the stick draws back until its tip is
+        // about 14 radii from the ball, so look up to 28 radii out.
+        const int reach = cvCeil(29.0f * radius);
         const cv::Rect window = cv::Rect(cvRound(center.x) - reach, cvRound(center.y) - reach,
             2 * reach + 1, 2 * reach + 1) & cv::Rect({}, frame.size());
         if (window.empty())
@@ -127,13 +129,13 @@ namespace
         };
 
         std::vector<cv::Point2f> best, run;
-        for (int deg = 0; deg < 360; deg += 2)
+        for (int deg = 0; deg < 360; ++deg)
         {
             const double a = deg * CV_PI / 180.0;
             const cv::Point2f back(static_cast<float>(std::cos(a)), static_cast<float>(std::sin(a)));
             const cv::Point2f across(-back.y, back.x);
             run.clear();
-            for (float d = 1.25f; d <= 12.0f; d += 0.5f)
+            for (float d = 1.25f; d <= 28.0f; d += 0.5f)
             {
                 const auto p = local + back * (d * radius);
                 // Both shoulders must be clear. A wide wooden rail fails this test.
@@ -147,7 +149,7 @@ namespace
                     while (hi < 0.6f && woodAt(p + across * ((hi + 0.1f) * radius))) hi += 0.1f;
                     run.push_back(p + across * ((lo + hi) * 0.5f * radius));
                     if (run.size() >= 9 && run.size() > best.size() &&
-                        cv::norm(run.front() - local) <= 5.0f * radius)
+                        cv::norm(run.front() - local) <= 16.0f * radius)
                         best = run;
                 }
             }

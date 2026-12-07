@@ -72,6 +72,8 @@ if(PLATOVISION_BUILD_TOOLS)
     target_link_libraries(post_contact_rebounds PRIVATE platovision_core)
     add_executable(rebound_error_map tools/tests/rebound_error_map.cpp)
     target_link_libraries(rebound_error_map PRIVATE platovision_core)
+    add_executable(rail_path_check tools/tests/rail_path_check.cpp)
+    target_link_libraries(rail_path_check PRIVATE platovision_core)
     find_package(OpenCV REQUIRED COMPONENTS videoio)
     # Fits the ball physics to recorded paths with Ceres, when it is installed.
     find_package(Ceres CONFIG QUIET)
