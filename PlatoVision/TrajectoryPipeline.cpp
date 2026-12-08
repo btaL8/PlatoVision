@@ -558,6 +558,7 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
         motionTracker_.reset();
         motionTable_ = {};
         movingCue_.reset();
+        restingCue_.reset();
         if (calibration_)
             calibration_->interrupt();
         // The detector can cache temporarily occluded mouths within a scene.
@@ -610,6 +611,7 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
             if (motion.moving && motion.velocity)
             {
                 previewDial_ = {};
+                restingCue_.reset();
                 motionTracker_ = std::move(tracker);
                 movingCue_ = cue;
                 lastTrackTime_ = *mediaTime;
@@ -638,8 +640,66 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     auto balls = ballDetector_.detect(frame, stats.tableRect);
     stats.ballCount = balls.size();
     clock.mark(PipelineStage::Balls);
-    const auto cue = std::find_if(balls.begin(), balls.end(),
+    auto cue = std::find_if(balls.begin(), balls.end(),
         [](const DetectedBall& ball) { return ball.isCueBall; });
+    const float drawnRadius = TableGeometry::drawnBallRadius(stats.tableRect);
+    DetectedBall refinedFound{};
+    cv::Point2f foundMotion{};
+    float foundWhite = 0.0f;
+    if (cue != balls.end() && cue->radius > 0.0f)
+    {
+        refinedFound = *cue;
+        TrajectoryPrecision::refineCueCenter(frame, refinedFound, mediaTime ? &foundMotion : nullptr);
+        foundWhite = BallDetector::whiteShare(frame, refinedFound.center, drawnRadius);
+    }
+
+    // Aimed into a near cushion, the game draws its ghost ball over the cue
+    // ball: a white ring with dark edges that covers part of it and shades
+    // the rest. The ball was then not found, or a striped ball as white as
+    // the covered cue ball (0.76 against 0.73-0.77) was taken for it, and the
+    // guide vanished for the last 3.4 and 5.8 s before the stroke (MatchLogs
+    // قيم-0013 #53, قيم-0014 #47). A ball does not move while it is aimed, so
+    // it stays where it was last seen clear and at rest while that spot is
+    // still white (0.59 with the stick's tip on it at the stroke) and no clear
+    // cue ball is found. Whiteness is read around the refined center: a
+    // circle fit that took in the shadow below a clear ball sits 3-4 px low
+    // and reads 0.80-0.89 there (قيم-0013 718.4-719.9 s). The guide is drawn
+    // from the held ball; motion is measured as before from the ball found
+    // at its spot, even under the ring: at the stroke the tip moves it a few
+    // pixels before it leaves, and that sample starts the motion on the next
+    // frame (قيم-0013 at 42.07 and 117.16 s).
+    constexpr float clearCue = 0.9f, stillWhite = 0.5f;
+    std::optional<RestingCue> resting;
+    // No other ball fits within 1.5 radii of the cue ball.
+    bool foundAtSpot = false;
+    if (restingCue_)
+    {
+        const auto& held = *restingCue_;
+        const cv::Point tableShift = stats.tableRect.tl() - held.table.tl();
+        if (cv::norm(tableShift) > drawnRadius || std::abs(stats.tableRect.width - held.table.width) > drawnRadius ||
+            std::abs(stats.tableRect.height - held.table.height) > drawnRadius)
+            restingCue_.reset();
+        else
+        {
+            foundAtSpot = cue != balls.end() && cv::norm(cue->center - held.found.center) <= 1.5f * drawnRadius;
+            if ((cue == balls.end() || foundWhite < clearCue) &&
+                BallDetector::whiteShare(frame, held.refined.center, drawnRadius) >= stillWhite)
+                resting = held;
+        }
+    }
+    stats.cueHeld = resting.has_value();
+    if (resting)
+    {
+        // Whatever was taken for the cue ball is an object ball, and nothing
+        // found within 1.5 radii of the cue ball is a ball: the ghost ball's
+        // ring.
+        for (auto& ball : balls)
+            ball.isCueBall = false;
+        std::erase_if(balls, [&](const DetectedBall& ball)
+            { return cv::norm(ball.center - resting->found.center) < 1.5f * drawnRadius; });
+        balls.push_back(resting->found);
+        cue = std::prev(balls.end());
+    }
     if (cue == balls.end() || cue->radius <= 0.0f)
     {
         previous_.reset();
@@ -647,9 +707,14 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     }
 
     stats.cueFound = true;
+    const auto found = *cue;
     const auto detectedCenter = cue->center;
-    cv::Point2f motionCenter;
-    TrajectoryPrecision::refineCueCenter(frame, *cue, mediaTime ? &motionCenter : nullptr);
+    *cue = resting ? resting->refined : refinedFound;
+    const cv::Point2f motionCenter = resting ? resting->motionCenter : foundMotion;
+    // What the motion tracker and the shot files see: the ball found at its
+    // spot, as before; a held ball seen nowhere gives no motion sample.
+    const bool sampled = !resting || foundAtSpot;
+    const cv::Point2f sampleCenter = sampled ? foundMotion : motionCenter;
     // Filtering guide rings below can move or erase vector entries. Preserve
     // the exact cue-ball sample used to build this frame's table and motion.
     const auto refinedCue = *cue;
@@ -670,7 +735,7 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     {
         if (calibration_ && mediaTime)
             calibration_->observe(std::chrono::duration<double>(*mediaTime).count(),
-                stats.tableRect, table, measuredCue, motionCenter, balls, aim, power, stats.motion, frame);
+                stats.tableRect, table, measuredCue, sampleCenter, balls, aim, power, stats.motion, frame);
     };
 
     if (mediaTime)
@@ -684,11 +749,13 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
             motionTracker_.reset();
         motionTable_ = stats.tableRect;
         const double seconds = std::chrono::duration<double>(*mediaTime).count();
-        stats.measuredCue = motionCenter;
+        stats.measuredCue = sampleCenter;
         stats.cueRadius = measuredCue.radius;
-        stats.motion = motionTracker_.observeCue(motionCenter, seconds, table);
+        if (sampled)
+            stats.motion = motionTracker_.observeCue(sampleCenter, seconds, table);
         if (stats.motion.moving)
         {
+            restingCue_.reset();
             previewDial_ = {};
             if (stats.motion.velocity)
             {
@@ -702,6 +769,8 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
         }
         clock.mark(PipelineStage::Motion);
     }
+    if (!resting && foundWhite >= clearCue)
+        restingCue_ = RestingCue{stats.tableRect, found, refinedCue, mediaTime ? motionCenter : refinedCue.center};
 
     const AimInput aimInput{stats.tableRect, detectedCenter, refinedCue.radius};
     lastAimInput_ = aimInput;

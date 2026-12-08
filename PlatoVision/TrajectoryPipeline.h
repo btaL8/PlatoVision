@@ -38,6 +38,9 @@ struct LiveAnalysisStats
     std::size_t ballCount = 0;
     std::size_t pocketCount = 0;
     bool cueFound = false;
+    // The cue ball was not seen clear on this frame and stays where it was
+    // last seen clear and at rest (the game's ghost ball covers it).
+    bool cueHeld = false;
     bool aimValid = false;
     float aimConfidence = 0.0f;
     // The aim was held by the cue stick or a long guide; otherwise the
@@ -155,6 +158,16 @@ private:
     std::optional<AimInput> lastAimInput_;
     bool parallelAim_ = true;
     std::optional<DetectedBall> movingCue_;
+    // The cue ball as last seen clear and at rest: as found, as refined, and
+    // its motion center. Kept while the game's ghost ball covers it.
+    struct RestingCue
+    {
+        cv::Rect table;
+        DetectedBall found;
+        DetectedBall refined;
+        cv::Point2f motionCenter;
+    };
+    std::optional<RestingCue> restingCue_;
     std::chrono::microseconds lastTrackTime_{}, lastFullTime_{};
     std::optional<Sample> previous_;
     SpinIndicatorHistory previewDial_;

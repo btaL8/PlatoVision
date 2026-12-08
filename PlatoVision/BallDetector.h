@@ -24,6 +24,11 @@ public:
     std::optional<DetectedBall> trackCue(const cv::Mat& frame, const cv::Rect& felt,
         const DetectedBall& last, float maxTravel) const;
 
+    // The white share of a ball's inner disk (three quarters of `radius`),
+    // the measure the cue ball is chosen by: 0.96-0.99 on a clear cue ball
+    // in the recorded games, 0 where the disk leaves the frame.
+    static float whiteShare(const cv::Mat& frame, cv::Point2f center, float radius);
+
 private:
     cv::Mat lastGray_;
     std::vector<cv::Vec3f> circles_;

@@ -264,6 +264,33 @@ std::vector<DetectedBall> BallDetector::detect(
     return balls;
 }
 
+float BallDetector::whiteShare(const cv::Mat& frame, cv::Point2f center, float radius)
+{
+    if (frame.empty() || frame.type() != CV_8UC3 || !(radius > 0.0f) ||
+        !std::isfinite(center.x) || !std::isfinite(center.y))
+        return 0.0f;
+    const int r = std::max(1, cvRound(radius * 0.75));
+    const cv::Rect box(cvRound(center.x) - r, cvRound(center.y) - r, 2 * r + 1, 2 * r + 1);
+    if ((box & cv::Rect({}, frame.size())) != box)
+        return 0.0f;
+    cv::Mat hsv;
+    cv::cvtColor(frame(box), hsv, cv::COLOR_BGR2HSV);
+    int total = 0, white = 0;
+    for (int dy = -r; dy <= r; ++dy)
+    {
+        const auto* row = hsv.ptr<cv::Vec3b>(dy + r);
+        for (int dx = -r; dx <= r; ++dx)
+        {
+            if (dx * dx + dy * dy > r * r)
+                continue;
+            ++total;
+            if (row[dx + r][1] <= 45 && row[dx + r][2] >= 190)
+                ++white;
+        }
+    }
+    return static_cast<float>(white) / total;
+}
+
 std::optional<DetectedBall> BallDetector::trackCue(const cv::Mat& frame, const cv::Rect& felt,
     const DetectedBall& last, float maxTravel) const
 {

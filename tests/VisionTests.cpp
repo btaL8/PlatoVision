@@ -393,3 +393,181 @@ TEST(stick_artifacts_are_told_from_real_balls)
         CHECK(!AimDetector::isStickArtifact(scene.frame, stick, cue, ball, r, {}));
     }
 }
+
+namespace
+{
+    // A striped ball seen with its band edge-on: about three quarters of the
+    // inner disk white (0.76 in MatchLogs قيم-0014 at 734-740 s), as white as
+    // a cue ball half hidden under the game's ghost ball.
+    void stripedBall(cv::Mat& frame, cv::Point2f center, float r)
+    {
+        for (int y = cvFloor(center.y - r); y <= cvCeil(center.y + r); ++y)
+            for (int x = cvFloor(center.x - r); x <= cvCeil(center.x + r); ++x)
+            {
+                const float dx = x - center.x, dy = y - center.y;
+                if (dx * dx + dy * dy <= r * r)
+                    frame.at<cv::Vec3b>(y, x) = std::abs(dy) < 0.15f * r
+                        ? cv::Vec3b(20, 190, 230) : cv::Vec3b(245, 245, 245);
+            }
+    }
+
+    // The game's ghost ball where the cue ball would meet the cushion: a
+    // white ring with dark edges over the cue ball, and the ball under it
+    // shaded (MatchLogs قيم-0013 720.9-724.3 s and قيم-0014 734.6-740.4 s).
+    void ghostBall(cv::Mat& frame, cv::Point2f center, float r)
+    {
+        const auto fixed = [](cv::Point2f p) { return cv::Point(cvRound(p.x * 16), cvRound(p.y * 16)); };
+        for (int y = cvFloor(center.y - r); y <= cvCeil(center.y + r); ++y)
+            for (int x = cvFloor(center.x - r); x <= cvCeil(center.x + r); ++x)
+            {
+                const float dx = x - center.x, dy = y - center.y;
+                auto& pixel = frame.at<cv::Vec3b>(y, x);
+                if (dx * dx + dy * dy <= 0.66f * 0.66f * r * r && pixel[0] > 200)
+                    pixel = cv::Vec3b(200, 205, 205);
+            }
+        cv::circle(frame, fixed(center), cvRound(0.94f * r * 16), cv::Scalar(30, 30, 30),
+            std::max(1, cvRound(0.12f * r)), cv::LINE_AA, 4);
+        cv::circle(frame, fixed(center), cvRound(0.80f * r * 16), cv::Scalar(240, 240, 240),
+            std::max(1, cvRound(0.20f * r)), cv::LINE_AA, 4);
+        cv::circle(frame, fixed(center), cvRound(0.66f * r * 16), cv::Scalar(30, 30, 30),
+            std::max(1, cvRound(0.08f * r)), cv::LINE_AA, 4);
+    }
+
+    // The cue ball 1.45 radii from the bottom cushion, the stick drawn back
+    // behind it and aimed into the cushion, and a striped ball up the table.
+    struct RailTouch
+    {
+        cv::Mat frame;
+        cv::Point2f cue;
+        cv::Point2f aim;
+    };
+
+    // `moved` shifts the ball along the aim (px); `tip` is how far behind the
+    // ball's center the stick's tip is, in radii (inside the ball at the
+    // stroke).
+    RailTouch railTouch(float degrees, bool ghost, bool stripe = true, float moved = 0.0f, float tip = 3.0f)
+    {
+        const auto rect = referenceRect();
+        const float drawn = 0.028f * rect.width;
+        const double a = degrees * CV_PI / 180.0;
+        const cv::Point2f aim(static_cast<float>(std::sin(a)), static_cast<float>(std::cos(a)));
+        const cv::Point2f rest(520.4f, static_cast<float>(rect.y + rect.height) - 1.45f * drawn);
+        const cv::Point2f cue = rest + aim * moved;
+        auto scene = renderScene(cue, 0.0f, {700, 1100}, false);
+        if (stripe)
+            stripedBall(scene.frame, {320.3f, 1250.6f}, drawn);
+        const cv::Point2f across(-aim.y, aim.x);
+        const auto fixed = [](cv::Point2f p) { return cv::Point(cvRound(p.x * 16), cvRound(p.y * 16)); };
+        const cv::Point2f nearEnd = rest - aim * (tip * drawn), farEnd = rest - aim * (33.0f * drawn);
+        const std::vector<cv::Point> outline{fixed(nearEnd + across * (0.3f * drawn)),
+            fixed(farEnd + across * (0.3f * drawn)), fixed(farEnd - across * (0.3f * drawn)),
+            fixed(nearEnd - across * (0.3f * drawn))};
+        cv::fillConvexPoly(scene.frame, outline, cv::Scalar(52, 96, 160), cv::LINE_AA, 4);
+        if (ghost)
+        {
+            // Along the aim to where the ball's edge meets the cushion.
+            const float travel = (static_cast<float>(rect.y + rect.height) - drawn - cue.y) / aim.y;
+            ghostBall(scene.frame, cue + aim * travel, drawn);
+        }
+        return {scene.frame, cue, aim};
+    }
+}
+
+// Aiming into a near cushion, the game draws its ghost ball over the cue ball.
+// The cue ball was then not found (قيم-0013 #53) or a striped ball was taken
+// for it (قيم-0014 #47), and the guide vanished for 3.4 and 5.8 s before the
+// stroke. The ball does not move while it is aimed, so it stays where it was
+// last seen clean while that spot stays white.
+TEST(the_cue_ball_under_the_games_ghost_ball_at_a_cushion_stays_where_it_rests)
+{
+    // With a striped ball on the table (قيم-0014) and without one (قيم-0013).
+    for (const bool stripe : {true, false})
+    {
+        TrajectoryPipeline pipeline;
+        int frameIndex = 0;
+        const auto media = [&] { return std::chrono::microseconds(1'000'000 + 16'667 * frameIndex++); };
+        auto clean = railTouch(25.0f, false, stripe);
+        const auto first = pipeline.process(clean.frame, TrajectoryPipeline::Clock::now(), media());
+        CHECK(first.cueFound);
+        CHECK(!first.cueHeld);
+        CHECK(first.predictionValid);
+        CHECK(first.measuredCue.has_value());
+        if (!first.measuredCue || first.prediction.cuePath.empty())
+            return;
+        CHECK_NEAR(first.measuredCue->x, clean.cue.x, 1.0);
+        CHECK_NEAR(first.measuredCue->y, clean.cue.y, 1.0);
+
+        int held = 0;
+        for (const float degrees : {25.0f, 25.0f, 18.0f, -20.0f, -20.0f, 30.0f})
+        {
+            auto shot = railTouch(degrees, true, stripe);
+            const auto stats = pipeline.process(shot.frame, TrajectoryPipeline::Clock::now(), media());
+            CHECK(stats.cueFound);
+            CHECK(stats.cueHeld);
+            held += stats.cueHeld;
+            // The guide starts where the ball was last seen clear.
+            CHECK(!stats.prediction.cuePath.empty());
+            if (!stats.prediction.cuePath.empty())
+            {
+                CHECK_NEAR(stats.prediction.cuePath.front().start.x, first.prediction.cuePath.front().start.x, 0.01);
+                CHECK_NEAR(stats.prediction.cuePath.front().start.y, first.prediction.cuePath.front().start.y, 0.01);
+            }
+            CHECK(!stats.motion.moving);
+            CHECK(stats.aimValid);
+            if (stats.aimValid)
+                CHECK_NEAR(angleBetween(stats.aim.direction, shot.aim), 0.0, 2.0);
+            CHECK(stats.predictionValid);
+        }
+        CHECK(held > 0);
+    }
+}
+
+// At the stroke the stick's tip touches the ball and it moves a few pixels,
+// the ghost ball gone (قيم-0013 at 42.07 and 117.16 s). Found at its spot,
+// the ball is measured as before: the motion starts on the next frame, and
+// no guide is drawn from a ball that has left.
+TEST(a_struck_ball_found_at_its_spot_starts_the_motion_on_time)
+{
+    TrajectoryPipeline pipeline;
+    int frameIndex = 0;
+    const auto media = [&] { return std::chrono::microseconds(1'000'000 + 25'000 * frameIndex++); };
+    auto clean = railTouch(25.0f, false, false);
+    CHECK(pipeline.process(clean.frame, TrajectoryPipeline::Clock::now(), media()).cueFound);
+    // Aimed for 0.75 s under the ghost ball.
+    for (int i = 0; i < 30; ++i)
+    {
+        auto aimed = railTouch(25.0f, true, false);
+        const auto stats = pipeline.process(aimed.frame, TrajectoryPipeline::Clock::now(), media());
+        CHECK(stats.predictionValid);
+    }
+    // The tip 0.2 radii behind the center: 0.83 of the ball's disk white.
+    auto struck = railTouch(25.0f, false, false, 2.5f, 0.2f);
+    const auto touched = pipeline.process(struck.frame, TrajectoryPipeline::Clock::now(), media());
+    CHECK(touched.cueFound);
+    auto gone = railTouch(25.0f, false, false, 8.0f, 0.2f);
+    const auto leaving = pipeline.process(gone.frame, TrajectoryPipeline::Clock::now(), media());
+    CHECK(leaving.cueFound);
+    CHECK(leaving.motion.moving);
+    CHECK(!leaving.predictionValid);
+}
+
+// The held spot must still hold a white ball: a cue ball that left it (a
+// pocketed ball, a ball in hand) is not drawn from there.
+TEST(a_cue_ball_gone_from_its_spot_is_not_held_there)
+{
+    TrajectoryPipeline pipeline;
+    int frameIndex = 0;
+    const auto media = [&] { return std::chrono::microseconds(1'000'000 + 16'667 * frameIndex++); };
+    auto clean = railTouch(25.0f, false);
+    const auto first = pipeline.process(clean.frame, TrajectoryPipeline::Clock::now(), media());
+    CHECK(first.cueFound);
+
+    // The same table with felt where the cue ball was.
+    auto gone = railTouch(25.0f, false);
+    const float drawn = 0.028f * referenceRect().width;
+    cv::circle(gone.frame, gone.cue, cvRound(1.2f * drawn), cv::Scalar(40, 140, 30), cv::FILLED);
+    const auto stats = pipeline.process(gone.frame, TrajectoryPipeline::Clock::now(), media());
+    CHECK(!stats.cueHeld);
+    if (stats.measuredCue)
+        CHECK(cv::norm(*stats.measuredCue - clean.cue) > 5.0f * drawn);
+}
