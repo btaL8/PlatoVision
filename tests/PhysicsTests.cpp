@@ -421,12 +421,15 @@ TEST(first_rebound_keeps_a_sliding_slope_on_every_rail)
         }
 }
 
-TEST(second_rebound_from_a_side_rail_onto_the_top_rail_keeps_the_measured_slope)
+TEST(second_rebound_at_right_angles_to_the_first_rail_keeps_the_measured_slope)
 {
     // قيم-0027: 21 owner strokes, no spin, right rail then top rail at
-    // 30.0-55.4 degrees, charge 0.62-0.98. The top rail kept the first-rail
-    // share of the slope from 38 degrees on and 0.803 below it; it was drawn
-    // as a mirror.
+    // 30.0-55.4 degrees, charge 0.62-0.98: the top rail kept the first-rail
+    // share of the slope from 38 degrees on and 0.803 below it. قيم-0028: 14
+    // owner strokes, no spin, second contacts at 48-71.6 degrees on the top
+    // rail after the right, the right after the top or the bottom, and the
+    // bottom after the right kept the first-rail share too (within 0.2
+    // degrees). All were drawn as a mirror.
     const auto kept = [](cv::Point2f first, cv::Point2f second, float degrees)
     {
         ReboundCalibration::ReboundState state;
@@ -441,16 +444,30 @@ TEST(second_rebound_from_a_side_rail_onto_the_top_rail_keeps_the_measured_slope)
     const auto measured = [](double degrees)
     { return (std::max)(1.055 - 0.205 / std::tan(degrees * CV_PI / 180.0), 0.803); };
     const cv::Point2f top(0, 1), bottom(0, -1), left(1, 0), right(-1, 0);
-    for (const float degrees : { 30.0f, 34.0f, 38.0f, 45.0f, 55.0f })
+    const std::pair<cv::Point2f, cv::Point2f> corners[] = {
+        { right, top }, { left, top }, { top, right }, { top, left },
+        { bottom, right }, { bottom, left }, { right, bottom }, { left, bottom } };
+    for (const auto& [first, second] : corners)
     {
-        CHECK_NEAR(kept(right, top, degrees), measured(degrees), 1e-3);
-        CHECK_NEAR(kept(left, top, degrees), measured(degrees), 1e-3);
+        for (const float degrees : { 30.0f, 60.0f, 65.0f, 71.6f })
+            CHECK_NEAR(kept(first, second, degrees), measured(degrees), 1e-3);
+        // Outside the measured angles the rail stays a mirror.
+        CHECK_NEAR(kept(first, second, 25.0f), 1.0, 1e-3);
+        CHECK_NEAR(kept(first, second, 76.0f), 1.0, 1e-3);
     }
-    // Outside the measured angles the top rail stays a mirror.
-    CHECK_NEAR(kept(right, top, 25.0f), 1.0, 1e-3);
-    CHECK_NEAR(kept(right, top, 60.0f), 1.0, 1e-3);
-    // The side-to-bottom law is unchanged.
+    for (const auto& [first, second] : corners)
+    {
+        if (second == bottom)
+            continue;
+        for (const float degrees : { 34.0f, 38.0f, 45.0f, 50.0f, 55.0f })
+            CHECK_NEAR(kept(first, second, degrees), measured(degrees), 1e-3);
+    }
+    // The side-to-bottom fit holds inside its own angles.
     CHECK_NEAR(kept(right, bottom, 45.0f), 0.85478, 1e-3);
+    CHECK_NEAR(kept(left, bottom, 50.0f), 0.85478 + 0.00603 * 5.0, 1e-3);
+    // A second contact on the rail opposite the first keeps its own laws.
+    CHECK_NEAR(kept(right, left, 45.0f), 1.0, 1e-3);
+    CHECK_NEAR(kept(top, bottom, 45.0f), 1.0, 1e-3);
 }
 
 TEST(first_running_spin_peaks_where_the_cushion_starts_to_slide)

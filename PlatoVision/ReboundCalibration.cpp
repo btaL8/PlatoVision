@@ -37,6 +37,26 @@ namespace
         return FIRST_SLIDE_LIMIT - FIRST_SLIDE_LOSS * normalComponent / tangential;
     }
 
+    // Second rebound on a rail at right angles to the first (a side rail then
+    // an end rail, or an end rail then a side rail), center spin. In قيم-0027
+    // (right then top, 30.0-55.4 degrees) and قيم-0028 (right then top, top or
+    // bottom then right, right then bottom, 48.0-71.6 degrees) the second rail
+    // kept the first-rail share of the slope from 38 degrees on, at both
+    // charges, and right then top kept 0.803 below 38. Taper to a mirror just
+    // outside the measured angles. The left rail and the angles below 38 on
+    // any rail but the top are not measured yet.
+    constexpr float SECOND_STICK_SCALE = 0.803f;
+    constexpr float SECOND_CORNER_MIN_DEGREES = 27.98f;
+    constexpr float SECOND_CORNER_MAX_DEGREES = 73.62f;
+
+    float secondCornerSlopeScale(float tangential, float normalComponent)
+    {
+        const float angle = std::atan2(tangential, normalComponent) * RADIANS_TO_DEGREES;
+        const float weight = calibrationWeight(angle, SECOND_CORNER_MIN_DEGREES, SECOND_CORNER_MAX_DEGREES);
+        const float fitted = (std::max)(firstSlideSlopeScale(tangential, normalComponent), SECOND_STICK_SCALE);
+        return 1.0f + weight * (fitted - 1.0f);
+    }
+
     cv::Point2f normalize(const cv::Point2f& v)
     {
         float length = static_cast<float>(cv::norm(v));
@@ -154,40 +174,24 @@ namespace ReboundCalibration
                 if (weight > 0.0f)
                     dir = normalize({ dir.x * (1.0f + weight * (secondBounceSlopeScale - 1.0f)), dir.y });
             }
-            else if (reboundIndex == 1 && normal.y == -1.0f &&
+            else if (reboundIndex == 1 &&
                 std::abs(firstNormal->x) == 1.0f && firstNormal->y == 0.0f)
             {
-                // Side-to-bottom sequences share this response. Fit by recording
-                // group and taper only just outside the measured angle interval.
-                const float angle = std::atan2(std::abs(dir.x), std::abs(dir.y))
-                    * RADIANS_TO_DEGREES;
-                const float weight = calibrationWeight(angle, 33.35f, 55.98f);
-                if (weight > 0.0f)
+                // A side rail then an end rail (secondCornerSlopeScale).
+                float scale = secondCornerSlopeScale(std::abs(dir.x), std::abs(dir.y));
+                if (normal.y == -1.0f)
                 {
+                    // Side-to-bottom sequences share this response. Fit by
+                    // recording group and taper only just outside the measured
+                    // angle interval.
+                    const float angle = std::atan2(std::abs(dir.x), std::abs(dir.y))
+                        * RADIANS_TO_DEGREES;
+                    const float weight = calibrationWeight(angle, 33.35f, 55.98f);
                     const float fittedScale = 0.85478f + 0.00603f * (angle - 45.0f);
-                    const float scale = 1.0f + weight * (fittedScale - 1.0f);
-                    dir = normalize({ dir.x * scale, dir.y });
+                    scale += weight * (fittedScale - scale);
                 }
-            }
-            else if (reboundIndex == 1 && normal.y == 1.0f &&
-                std::abs(firstNormal->x) == 1.0f && firstNormal->y == 0.0f)
-            {
-                // Side-to-top sequences were drawn as a mirror. In قيم-0027 (21
-                // owner strokes, no spin, right then top rail at 30.0-55.4
-                // degrees, charge 0.62-0.98) the top rail kept the first-rail
-                // share of the slope from 38 degrees on and 0.803 below it,
-                // at both charges. Taper just outside the measured angles.
-                const float angle = std::atan2(std::abs(dir.x), std::abs(dir.y))
-                    * RADIANS_TO_DEGREES;
-                const float weight = calibrationWeight(angle, 27.98f, 57.4f);
-                if (weight > 0.0f)
-                {
-                    constexpr float secondStickScale = 0.803f;
-                    const float fittedScale = (std::max)(
-                        firstSlideSlopeScale(std::abs(dir.x), std::abs(dir.y)), secondStickScale);
-                    const float scale = 1.0f + weight * (fittedScale - 1.0f);
+                if (scale != 1.0f)
                     dir = normalize({ dir.x * scale, dir.y });
-                }
             }
         }
 
@@ -333,6 +337,16 @@ namespace ReboundCalibration
                     const float slopeScale = 1.0f + weight * (fittedSlopeScale - 1.0f);
                     dir = normalize({ dir.x, dir.y * slopeScale });
                 }
+            }
+
+            if (reboundIndex == 1 && firstNormal != nullptr &&
+                firstNormal->x == 0.0f && std::abs(firstNormal->y) == 1.0f &&
+                normal.y == 0.0f && std::abs(normal.x) == 1.0f)
+            {
+                // An end rail then a side rail (secondCornerSlopeScale).
+                const float scale = secondCornerSlopeScale(std::abs(dir.y), std::abs(dir.x));
+                if (scale != 1.0f)
+                    dir = normalize({ dir.x, dir.y * scale });
             }
 
             if (reboundIndex == 2 && firstNormal != nullptr && normal == *firstNormal &&
