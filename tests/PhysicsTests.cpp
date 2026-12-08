@@ -971,8 +971,18 @@ TEST(a_rail_leaves_the_distance_of_the_speed_it_keeps)
     const cv::Rect2f bounds = referenceTable().powerReferenceBounds;
     CHECK_NEAR(ReboundCalibration::travelAfterCushion(1000.0f, 0.8818f, bounds),
         ReboundCalibration::travelAfterImpact(1000.0f, 0.8818f * 1.0326f, bounds), 0.01);
-    // A share the factor would take past 1 keeps the whole distance.
-    CHECK_NEAR(ReboundCalibration::travelAfterCushion(1000.0f, 0.99f, bounds), 1000.0f, 0.01);
+    // Spin the rail turns into speed (a share past 1 on the running side of a
+    // shallow contact) sends the ball on faster than it arrived, not at most
+    // as fast: the speed out is the speed in times the share and the factor.
+    for (const float share : { 0.99f, 1.03f })
+    {
+        const float left = ReboundCalibration::travelAfterCushion(1000.0f, share, bounds);
+        CHECK(left > 1000.0f);
+        CHECK_NEAR(ReboundCalibration::arrivalSpeed(left, bounds),
+            ReboundCalibration::arrivalSpeed(1000.0f, bounds) * share * 1.0326f, 0.5);
+    }
+    // A ball impact still gives no ball more than the speed that arrived.
+    CHECK_NEAR(ReboundCalibration::travelAfterImpact(1000.0f, 1.2f, bounds), 1000.0f, 0.01);
 }
 
 TEST(the_line_spends_the_speed_each_rail_takes)

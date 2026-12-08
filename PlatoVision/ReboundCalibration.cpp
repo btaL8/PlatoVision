@@ -740,6 +740,18 @@ namespace ReboundCalibration
             }
             return 0.5 * (lo + hi);
         }
+
+        // The distance left to roll at `speedShare` of the speed that had
+        // `remaining` to go, the share as given.
+        float travelAtSpeedShare(float remaining, float speedShare, const cv::Rect2f& powerReferenceBounds)
+        {
+            if (!(remaining > 0.0f) || !(speedShare > 0.0f) || !std::isfinite(remaining) || !std::isfinite(speedShare))
+                return 0.0f;
+            if (!std::isfinite(powerReferenceBounds.height) || powerReferenceBounds.height <= 0.0f)
+                return remaining * speedShare;
+            return static_cast<float>(rollDistance(
+                speedFor(remaining, powerReferenceBounds) * speedShare, powerReferenceBounds));
+        }
     }
 
     float travelAfterImpact(float remaining, float speedShare, const cv::Rect2f& powerReferenceBounds)
@@ -747,8 +759,6 @@ namespace ReboundCalibration
         if (!(remaining > 0.0f) || !(speedShare > 0.0f) || !std::isfinite(remaining))
             return 0.0f;
         speedShare = std::min(speedShare, 1.0f);
-        if (!std::isfinite(powerReferenceBounds.height) || powerReferenceBounds.height <= 0.0f)
-            return remaining * speedShare;
         // Slowing on the cloth = c + k v (table heights and seconds), from
         // 158 cue-ball legs between rails before any ball contact in four
         // recordings (tools/tests/cue_travel.py: 0.041 + 0.717 v). Almost all
@@ -763,8 +773,7 @@ namespace ReboundCalibration
         // kinetic energy (sin^2: drawn about 4x short) and 0.39 with this
         // one, 0.39 / 0.59 / 0.40 in the three recordings that have such
         // shots; nothing here was fitted to them.
-        return static_cast<float>(rollDistance(
-            speedFor(remaining, powerReferenceBounds) * speedShare, powerReferenceBounds));
+        return travelAtSpeedShare(remaining, speedShare, powerReferenceBounds);
     }
 
     float travelAfterCushion(float remaining, float speedShare, const cv::Rect2f& powerReferenceBounds)
@@ -777,8 +786,17 @@ namespace ReboundCalibration
         // |error| median 19 px and p90 53 px. Each match held out in turn:
         // 19 and 70 px. The angle fit leaves the speed's scale free; this
         // sets it from where the balls stopped.
+        //
+        // The share is not capped at 1: on the running side of a shallow
+        // contact the rail turns side spin into speed (cueRebound's share
+        // over 1), and the ball leaves faster than it came. 11 full-charge
+        // strokes with full side spin that rolled to rest off 3-5 rails in
+        // قيم-0005..0016 (not used for anything above) stopped a median
+        // 221 px past the capped line along their paths, 73 px uncapped; the
+        // 26 strokes above with such a contact 46 and 2 px; the 58 without
+        // spin unchanged in median.
         constexpr float cushionSpeedFactor = 1.0326f;
-        return travelAfterImpact(remaining, speedShare * cushionSpeedFactor, powerReferenceBounds);
+        return travelAtSpeedShare(remaining, speedShare * cushionSpeedFactor, powerReferenceBounds);
     }
 
     float arrivalSpeed(float remaining, const cv::Rect2f& powerReferenceBounds)
