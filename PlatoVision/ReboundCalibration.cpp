@@ -169,6 +169,26 @@ namespace ReboundCalibration
                     dir = normalize({ dir.x * scale, dir.y });
                 }
             }
+            else if (reboundIndex == 1 && normal.y == 1.0f &&
+                std::abs(firstNormal->x) == 1.0f && firstNormal->y == 0.0f)
+            {
+                // Side-to-top sequences were drawn as a mirror. In قيم-0027 (21
+                // owner strokes, no spin, right then top rail at 30.0-55.4
+                // degrees, charge 0.62-0.98) the top rail kept the first-rail
+                // share of the slope from 38 degrees on and 0.803 below it,
+                // at both charges. Taper just outside the measured angles.
+                const float angle = std::atan2(std::abs(dir.x), std::abs(dir.y))
+                    * RADIANS_TO_DEGREES;
+                const float weight = calibrationWeight(angle, 27.98f, 57.4f);
+                if (weight > 0.0f)
+                {
+                    constexpr float secondStickScale = 0.803f;
+                    const float fittedScale = (std::max)(
+                        firstSlideSlopeScale(std::abs(dir.x), std::abs(dir.y)), secondStickScale);
+                    const float scale = 1.0f + weight * (fittedScale - 1.0f);
+                    dir = normalize({ dir.x * scale, dir.y });
+                }
+            }
         }
 
         if (!horizontalCushion)

@@ -421,6 +421,38 @@ TEST(first_rebound_keeps_a_sliding_slope_on_every_rail)
         }
 }
 
+TEST(second_rebound_from_a_side_rail_onto_the_top_rail_keeps_the_measured_slope)
+{
+    // قيم-0027: 21 owner strokes, no spin, right rail then top rail at
+    // 30.0-55.4 degrees, charge 0.62-0.98. The top rail kept the first-rail
+    // share of the slope from 38 degrees on and 0.803 below it; it was drawn
+    // as a mirror.
+    const auto kept = [](cv::Point2f first, cv::Point2f second, float degrees)
+    {
+        ReboundCalibration::ReboundState state;
+        // Any first rebound; only the rail it was on matters here.
+        ReboundCalibration::adjustDirection(cv::Point2f(-first.x, 1.0f), first, 0, &first, 0.98f, state);
+        const cv::Point2f tangent(second.y, -second.x);
+        const float a = float(degrees * CV_PI / 180.0);
+        const cv::Point2f mirror = second * std::cos(a) + tangent * std::sin(a);
+        const auto out = ReboundCalibration::adjustDirection(mirror, second, 1, &first, 0.98f, state);
+        return (out.dot(tangent) / out.dot(second)) / std::tan(a);
+    };
+    const auto measured = [](double degrees)
+    { return (std::max)(1.055 - 0.205 / std::tan(degrees * CV_PI / 180.0), 0.803); };
+    const cv::Point2f top(0, 1), bottom(0, -1), left(1, 0), right(-1, 0);
+    for (const float degrees : { 30.0f, 34.0f, 38.0f, 45.0f, 55.0f })
+    {
+        CHECK_NEAR(kept(right, top, degrees), measured(degrees), 1e-3);
+        CHECK_NEAR(kept(left, top, degrees), measured(degrees), 1e-3);
+    }
+    // Outside the measured angles the top rail stays a mirror.
+    CHECK_NEAR(kept(right, top, 25.0f), 1.0, 1e-3);
+    CHECK_NEAR(kept(right, top, 60.0f), 1.0, 1e-3);
+    // The side-to-bottom law is unchanged.
+    CHECK_NEAR(kept(right, bottom, 45.0f), 0.85478, 1e-3);
+}
+
 TEST(first_running_spin_peaks_where_the_cushion_starts_to_slide)
 {
     // Gain per dial radius at a first left-rail contact by the spin-free
