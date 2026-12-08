@@ -28,11 +28,19 @@ def write_shot(session, number, launch, contacts=0):
     (session / f"{number}.csv").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def motion(mid, start, end, outcome, power="0.6500", spin=("0.2000", "-0.1000"), source="dial", walls=()):
+def turn(mid, owner="mine"):
+    """The turn row MotionLog writes: whose turn the "دورك" badge settled."""
+    return f"turn,{mid},{owner},60,0,0"
+
+
+def motion(mid, start, end, outcome, power="0.6500", spin=("0.2000", "-0.1000"), source="dial", walls=(),
+           owner="mine"):
     row = (f"motion,{mid},{start:.4f},{end:.4f},16.00,350.5400,0.3100,{power},{spin[0]},{spin[1]},"
            f"{source},,0.3000,{outcome}")
     lines = [row, f"predicted,{mid},cue,1,wall,1,700.00,960.00", f"point,{mid},{start:.4f},540.00,1000.00"]
     lines += [f"wall,{mid},{i + 1},{w},{start + 0.2 * (i + 1):.4f},700.00,960.00" for i, w in enumerate(walls)]
+    if owner:
+        lines.append(turn(mid, owner))
     return lines
 
 
@@ -321,7 +329,7 @@ class AnalyseTests(unittest.TestCase):
         self.assertEqual(match_logs.analyse(self.tree.out)["changed"], [1])
 
     def test_wrong_wall_is_explicit_failure(self):
-        block = motion(1, 4.9, 6.0, "saved 1")[:1] + [
+        block = motion(1, 4.9, 6.0, "saved 1")[:1] + [turn(1)] + [
             "predicted,1,cue,0,start,-1,540.00,1000.00",
             "predicted,1,cue,1,wall,1,700.00,960.00",
             "predicted,1,cue,2,wall,2,600.00,700.00",
@@ -335,10 +343,32 @@ class AnalyseTests(unittest.TestCase):
         self.assertEqual(contacts[0]["status"], "مقارن")
         self.assertEqual(contacts[1]["status"], "فشل صريح")
 
+    def test_only_the_owners_confirmed_shots_are_analysed(self):
+        # The "دورك" badge settled motion 1 as the owner's. Motion 2 was
+        # another player's, 3 unsettled (the badge unclear in the second
+        # before it) and 4 logged before the turn was read: none is compared.
+        blocks = [motion(1, 2.0, 3.0, "saved 1", walls=(1,)),
+                  motion(2, 10.0, 11.0, "saved 2", walls=(1,), owner="other"),
+                  motion(3, 20.0, 21.0, "saved 3", walls=(1,), owner="unsettled"),
+                  motion(4, 30.0, 31.0, "saved 4", walls=(1,), owner=None)]
+        self.one_match(blocks, shots=((1, 2.1), (2, 10.1), (3, 20.1), (4, 30.1)))
+        result = match_logs.analyse_match(match_logs.discover(self.tree.out)[1])
+        self.assertEqual([c["motion"] for c in result["contacts"]], [1])
+        self.assertEqual(result["turns"], {"mine": 1, "other": 1, "unsettled": 1, "untagged": 1})
+        self.assertEqual(sum(sum(orders.values()) for orders in result["coverage"].values()), 1)
+        text = match_logs.report_text([result], "title")
+        self.assertIn("ضرباتك المؤكدة بشارة «دورك»: 1 من 4 حركة", text)
+        self.assertIn("لاعب آخر 1، غير محسومة 1، بلا قراءة للدور 1", text)
+        summary = (self.tree.out / "قيم-0001" / "ملخص-القيم.txt").read_text(encoding="utf-8-sig")
+        self.assertIn("الدور: ضربتك (شارة «دورك» مؤكدة)", summary)
+        self.assertIn("الدور: لاعب آخر — مستبعدة من التحليل", summary)
+        self.assertIn("الدور: غير محسوم — مستبعدة من التحليل", summary)
+        self.assertIn("الدور: لا توجد قراءة للدور — مستبعدة من التحليل", summary)
+
     def test_failures_name_the_match_and_its_motion_number(self):
         # Session motions 5 and 6 are this match's first and second.
         first = motion(5, 2.0, 3.0, "not recorded; no aim was confirmed at rest before the motion")
-        second = motion(6, 4.9, 6.0, "saved 1")[:1] + [
+        second = motion(6, 4.9, 6.0, "saved 1")[:1] + [turn(6)] + [
             "predicted,6,cue,0,start,-1,540.00,1000.00",
             "predicted,6,cue,1,wall,1,700.00,960.00",
             "point,6,4.9000,540.00,1000.00",
@@ -349,7 +379,7 @@ class AnalyseTests(unittest.TestCase):
         self.assertIn("فشل صريح: قيم-0001، الحركة 2 الارتداد 1", text)
 
     def test_object_first_direction(self):
-        block = motion(1, 4.9, 6.0, "saved 1")[:1] + [
+        block = motion(1, 4.9, 6.0, "saved 1")[:1] + [turn(1)] + [
             "predicted,1,cue,0,start,-1,100.00,100.00",
             "predicted,1,cue,1,ball,-1,300.00,100.00",
             "predicted,1,object,0,start,-1,340.00,100.00",
@@ -374,7 +404,7 @@ class AnalyseTests(unittest.TestCase):
 
     def object_scene(self, start, end, launch, step):
         """A predicted hit on the ball at (340, 100); track_export moves it `step` px per frame."""
-        block = motion(1, start, end, "saved 1")[:1] + [
+        block = motion(1, start, end, "saved 1")[:1] + [turn(1)] + [
             "predicted,1,cue,0,start,-1,100.00,100.00",
             "predicted,1,cue,1,ball,-1,300.00,100.00",
             "predicted,1,object,0,start,-1,340.00,100.00",

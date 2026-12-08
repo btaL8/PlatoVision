@@ -152,6 +152,10 @@ class Motion:
     predicted: list = field(default_factory=list)
     walls: list = field(default_factory=list)
     points: list = field(default_factory=list)
+    # Whose turn the "دورك" badge settled in the second before the motion:
+    # "mine", "other", "unsettled", or None in a log written before the turn
+    # was read.
+    turn: str | None = None
 
     @property
     def saved(self):
@@ -524,6 +528,7 @@ def build_match(n, out, data, recordings, live, replay, rng, coverage_text):
         shot_lines += [
             f"الحركة {i} — {clock(m.start - rng.start_s)} من بداية القيم (t={m.start:.2f} ث) — {status}"
             + (f": {reason}" if reason else ""),
+            f"  الدور: {TURN_TEXT[turn_key(m if m.turn or values is m else values)]}",
             "  النتيجة: " + ("محفوظة في " + " و".join(saved_text) if saved_text else gloss(m.outcome)),
             f"  التصويب: {aim} | القوة: {value(values.power)} | السبين: {spin}",
             f"  الجدران المرصودة: {walls_text([w[1] for w in values.walls][:3])}",
@@ -704,6 +709,13 @@ def main(argv=None):
 
 
 INDEX = "فهرس-التحليل.csv"
+# The analysis version in the index: v2 compares only the owner's shots.
+ANALYSIS_FORMAT = "matchlogs-analysis-v2"
+# A motion is analysed only when the "دورك" badge settled it as the owner's.
+TURN_KEYS = ("mine", "other", "unsettled", "untagged")
+TURN_TEXT = {"mine": "ضربتك (شارة «دورك» مؤكدة)", "other": "لاعب آخر — مستبعدة من التحليل",
+             "unsettled": "غير محسوم — مستبعدة من التحليل",
+             "untagged": "لا توجد قراءة للدور — مستبعدة من التحليل"}
 ANALYSIS = "تحليل"
 COMPARED, WRONG, AFTER = "مقارن", "فشل صريح", "تعذّرت المقارنة بعد الحدث السابق"
 NOT_MEASURED = "غير مقاس"
@@ -780,6 +792,8 @@ def parse_motions(text):
             motions[int(f[0])].walls.append((int(f[1]), int(f[2]), float(f[3]), float(f[4]), float(f[5])))
         elif kind == "point":
             points.setdefault(int(f[0]), []).append((float(f[1]), float(f[2]), float(f[3])))
+        elif kind == "turn" and int(f[0]) in motions:
+            motions[int(f[0])].turn = f[1]
     for mid, motion in motions.items():
         motion.points = points.get(mid, [])
     return list(motions.values())
@@ -911,6 +925,10 @@ def compare_object(m, tracks):
             "reason": f"الكرة المستهدفة تحركت {moved:.1f} نصف قطر فقط (يلزم 6 لقياس اتجاهها)"}
 
 
+def turn_key(m):
+    return m.turn if m.turn in TURN_KEYS else "untagged"
+
+
 def analyse_match(entry):
     """Numbers of one match; the same for its folder and its ZIP."""
     files, info = entry["files"], entry["info"]
@@ -922,7 +940,11 @@ def analyse_match(entry):
     tracks = read_tracks(tracks_text.decode("utf-8")) if tracks_text else None
     contacts, objects = [], []
     coverage_map = {s: {str(k): 0 for k in (1, 2, 3)} for s in SEGMENTS}
+    turns = {key: 0 for key in TURN_KEYS}
     for m in motions:
+        turns[turn_key(m)] += 1
+    # Only the owner's shots, as the "دورك" badge settled them, are compared.
+    for m in (m for m in motions if m.turn == "mine"):
         contacts += compare_cue(m, m.radius or radius)
         result = compare_object(m, tracks)
         if result:
@@ -938,7 +960,7 @@ def analyse_match(entry):
         row["match_name"] = info["name"]
     return {"match": info["match"], "name": info["name"], "format": info.get("format"), "hash": entry["hash"],
             "status": info["status"], "reason": info.get("reason", ""), "motions": info.get("motions"),
-            "statuses": info.get("statuses"), "contacts": contacts, "objects": objects,
+            "statuses": info.get("statuses"), "turns": turns, "contacts": contacts, "objects": objects,
             "coverage": coverage_map, "middle_known": middle is not None}
 
 
@@ -957,6 +979,10 @@ def report_text(results, title):
     statuses = {s: sum((r.get("statuses") or {}).get(s, 0) for r in results) for s in STATUSES}
     lines.append("الحالات: " + "، ".join(f"{s} {statuses[s]}" for s in STATUSES)
                  + f" (المجموع {sum(statuses.values())} حركة)")
+    turns = {key: sum((r.get("turns") or {}).get(key, 0) for r in results) for key in TURN_KEYS}
+    lines.append(f"ضرباتك المؤكدة بشارة «دورك»: {turns['mine']} من {sum(turns.values())} حركة، وهي وحدها المقارنة"
+                 f" أدناه. استُبعدت: لاعب آخر {turns['other']}، غير محسومة {turns['unsettled']}، "
+                 f"بلا قراءة للدور {turns['untagged']}.")
     contacts = [c for r in results for c in r["contacts"]]
     lines.append("")
     lines.append("الخط المتوقع مقابل المرصود للبيضاء (الخطأ المطلق لزاوية الخروج):")
@@ -1016,7 +1042,7 @@ def analyse(out):
         if entry.get("mismatch"):
             result["mismatch"].append(n)
         previous = index.get(n)
-        if previous and previous["hash"] == entry["hash"] and previous["format"] == FORMAT:
+        if previous and previous["hash"] == entry["hash"] and previous["format"] == ANALYSIS_FORMAT:
             result["skipped"].append(n)
             continue
         analysis = analyse_match(entry)
@@ -1024,7 +1050,7 @@ def analyse(out):
         (folder / f"{name}.json").write_text(json.dumps(analysis, ensure_ascii=False, indent=1), encoding="utf-8")
         (folder / f"{name}.txt").write_text(report_text([analysis], f"{name} — {analysis['status']}"),
                                             encoding="utf-8-sig")
-        index[n] = {"format": FORMAT, "hash": entry["hash"], "status": analysis["status"],
+        index[n] = {"format": ANALYSIS_FORMAT, "hash": entry["hash"], "status": analysis["status"],
                     "analysed_at": datetime.now().isoformat(timespec="seconds")}
         result["changed" if previous else "new"].append(n)
     lines = ["match,format,hash,status,analysed_at"]
