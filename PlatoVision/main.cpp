@@ -951,9 +951,10 @@ static void printUsage()
         "  PlatoVision --validate-trajectories predicted.csv observed.csv"
         " [max_endpoint_error_px max_direction_error_deg]\n"
         "  PlatoVision --analyze-cue-replays replay.csv [--live-profile path]\n"
-        "  PlatoVision --replay <recording.mp4> <directory> [--show]\n"
+        "  PlatoVision --replay <recording.mp4> <directory> [--show] [--no-learning]\n"
         "                                      analyze every frame of a recorded game into <directory>/sessions\n"
-        "                                      and learn its rebounds as live play does\n"
+        "                                      and learn its rebounds as live play does; --no-learning draws\n"
+        "                                      with the rebound laws alone\n"
         "  PlatoVision --coverage <directory>  recorded rebounds by tip position and charge, and the next needed\n";
 }
 
@@ -1004,8 +1005,19 @@ int main(int argc, char* argv[])
 
     if (command == "--replay")
     {
-        if (argc == 4 || argc == 5)
-            return replayRecording(argv[2], argv[3], argc == 5);
+        bool show = false, learn = true, options = argc >= 4;
+        for (int i = 4; i < argc; ++i)
+        {
+            const std::string_view option = argv[i];
+            if (option == "--show")
+                show = true;
+            else if (option == "--no-learning")
+                learn = false;
+            else
+                options = false;
+        }
+        if (options)
+            return replayRecording(argv[2], argv[3], show, learn);
         printUsage();
         return 2;
     }

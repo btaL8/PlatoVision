@@ -98,7 +98,7 @@ long long decodeRecording(const std::filesystem::path& video, const RecordedFram
 }
 
 int replayRecording(const std::filesystem::path& video,
-    const std::filesystem::path& outputDirectory, bool show)
+    const std::filesystem::path& outputDirectory, bool show, bool learn)
 {
     long long frames = 0, withTable = 0;
     std::chrono::microseconds last{};
@@ -107,9 +107,11 @@ int replayRecording(const std::filesystem::path& video,
         TrajectoryPipeline pipeline(&calibrator);
         // Learn from the recording the way live play does, shot by shot.
         LiveShotLearner learner;
-        pipeline.setReboundLearning(&learner.rebounds());
+        if (learn)
+            pipeline.setReboundLearning(&learner.rebounds());
         std::cout << "Replaying " << video.string() << " into "
-                  << calibrator.sessionDirectory().string() << '\n';
+                  << calibrator.sessionDirectory().string()
+                  << (learn ? "" : " (learning off: the lines use the rebound laws alone)") << '\n';
         frames = decodeRecording(video, [&](cv::Mat& frame, std::chrono::microseconds media)
         {
             last = media;

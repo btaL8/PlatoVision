@@ -19,6 +19,8 @@ long long decodeRecording(const std::filesystem::path& video, const RecordedFram
 // when the live preview had to skip some. Shot files go to
 // <outputDirectory>/sessions/<new id>. The rebounds are learned shot by shot
 // as in live play (LiveLearning.h), and the learning is reported at the end.
+// With learn false the drawn lines use the rebound laws alone; the learner
+// still judges every contact, so the report shows what it would have learned.
 // Returns 0 when frames were replayed.
 int replayRecording(const std::filesystem::path& video,
-    const std::filesystem::path& outputDirectory, bool show = false);
+    const std::filesystem::path& outputDirectory, bool show = false, bool learn = true);
