@@ -167,6 +167,54 @@ TEST(ball_against_a_rail_aimed_into_it_still_has_a_path)
     }
 }
 
+TEST(line_from_a_ball_against_a_rail_holds_still_as_its_center_jitters)
+{
+    // A ball resting on the left rail is read 4-6 px inside the rail line
+    // (قيم-0001 to قيم-0036); its center wanders by a pixel or two from frame
+    // to frame. From 2 px past the line to 8 px inside it, each quarter-pixel
+    // step moves the next two corners of the drawn path by under 3 px,
+    // aimed into the rail or away from it. (Aimed along the rail, or within a
+    // few degrees of it, the contact point itself moves step / tan(angle):
+    // the ball does the same.)
+    const auto table = referenceTable();
+    const float y = table.bounds.y + 0.5f * table.bounds.height + 140.0f;
+    for (const float degrees : {10.0f, 35.0f, 60.0f, 75.0f, 120.0f, 160.0f})
+    {
+        const double a = degrees * CV_PI / 180.0;
+        const cv::Point2f aim(-static_cast<float>(std::cos(a)), static_cast<float>(std::sin(a)));
+        std::vector<TrajectorySegment> previous;
+        for (float inside = -2.0f; inside <= 8.0f; inside += 0.25f)
+        {
+            const cv::Point2f start(table.bounds.x + inside, y);
+            const auto result = PhysicsEngine{}.predict(table, {ball(start, true)}, aimAlong(start, aim),
+                0.8f, PredictionScope::CueAndObject, nullptr, 0.0f);
+            CHECK(result.valid);
+            CHECK(!result.cuePath.empty());
+            if (result.cuePath.empty())
+                continue;
+            checkContiguous(result.cuePath);
+            CHECK(cv::norm(result.cuePath[0].start - start) < 0.5f * radius);
+            // The legs after the ball leaves the left rail (or from the start, aimed away).
+            std::vector<TrajectorySegment> legs(result.cuePath.begin(), result.cuePath.end());
+            // On or past the line the rebound is taken at the start: no leg into the rail.
+            if (legs[0].endType == CollisionType::Cushion && legs[0].contactNormal == cv::Point2f(1, 0))
+            {
+                CHECK(degrees < 90.0f);
+                CHECK(length(legs[0]) < 2.0f * radius);
+                legs.erase(legs.begin());
+            }
+            CHECK(!legs.empty() && unit(legs[0]).x > 0.1f);
+            if (legs.empty())
+                continue;
+            legs.resize((std::min)(legs.size(), std::size_t{2}));
+            for (std::size_t i = 0; i < legs.size() && i < previous.size(); ++i)
+                if (legs[i].endType == previous[i].endType)
+                    CHECK(cv::norm(legs[i].end - previous[i].end) < 3.0);
+            previous = legs;
+        }
+    }
+}
+
 TEST(full_ball_hit_transfers_all_motion_to_object_ball)
 {
     const auto table = referenceTable();
