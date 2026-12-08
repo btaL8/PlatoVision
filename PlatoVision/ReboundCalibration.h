@@ -17,6 +17,9 @@ namespace ReboundCalibration
         float firstCalibratedNormalY = 0.0f;
         bool firstHitLeftCushion = false;
         cv::Point2f previousNormal{};
+        // Right-angle turns in a row up to the last straight rail (a side
+        // rail then an end rail or the reverse); -1 after anything else.
+        int cornerRun = -1;
     };
 
     ContactBounds contactBounds(const cv::Rect& tableRect);

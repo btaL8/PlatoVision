@@ -63,6 +63,42 @@ namespace
         return 1.0f + weight * (fitted - 1.0f);
     }
 
+    // Third and later rebounds, center spin (قيم-0027 and قيم-0028, 35 owner
+    // strokes, charge 0.62-0.98, measured from the tracked path). After the
+    // opposite rail, or one right-angle turn after it, the rail kept the
+    // first-rail share (12 contacts at 29.6-47.7 degrees, within 0.13).
+    // After two right-angle turns in a row it kept more of the slope, as if
+    // the cushions had added running side: 0.8682 + 0.0973 / tan(angle), never
+    // less than the first-rail share (29 contacts at 18.5-63.9 degrees). Taper
+    // to a mirror just outside the measured angles; after three turns in a row
+    // (four strokes, not consistent) it stays a mirror.
+    constexpr float LATER_FIRST_MIN_DEGREES = 27.6f;
+    constexpr float LATER_FIRST_MAX_DEGREES = 49.7f;
+    constexpr float LATER_TWO_TURN_MIN_DEGREES = 16.5f;
+    constexpr float LATER_TWO_TURN_MAX_DEGREES = 65.9f;
+    constexpr float LATER_TWO_TURN_BASE = 0.8682f;
+    constexpr float LATER_TWO_TURN_GAIN = 0.0973f;
+
+    float laterSlopeScale(float tangential, float normalComponent, int cornerRun)
+    {
+        const float angle = std::atan2(tangential, normalComponent) * RADIANS_TO_DEGREES;
+        const float firstShare = firstSlideSlopeScale(tangential, normalComponent);
+        if (cornerRun == 0 || cornerRun == 1)
+            return 1.0f + calibrationWeight(angle, LATER_FIRST_MIN_DEGREES, LATER_FIRST_MAX_DEGREES)
+                * (firstShare - 1.0f);
+        if (cornerRun == 2 && tangential > EPS)
+        {
+            const float fitted = (std::max)(firstShare,
+                LATER_TWO_TURN_BASE + LATER_TWO_TURN_GAIN * normalComponent / tangential);
+            return 1.0f + calibrationWeight(angle, LATER_TWO_TURN_MIN_DEGREES, LATER_TWO_TURN_MAX_DEGREES)
+                * (fitted - 1.0f);
+        }
+        return 1.0f;
+    }
+
+    bool sideRail(const cv::Point2f& normal) { return normal.y == 0.0f && std::abs(normal.x) == 1.0f; }
+    bool endRail(const cv::Point2f& normal) { return normal.x == 0.0f && std::abs(normal.y) == 1.0f; }
+
     cv::Point2f normalize(const cv::Point2f& v)
     {
         float length = static_cast<float>(cv::norm(v));
@@ -385,6 +421,28 @@ namespace ReboundCalibration
                     dir = normalize({ dir.x, dir.y * (1.0f + weight * (slope - 1.0f)) });
                 }
             }
+        }
+
+        const bool straightRail = sideRail(normal) || endRail(normal);
+        if (!straightRail)
+            state.cornerRun = -1;
+        else if (reboundIndex == 0)
+            state.cornerRun = 0;
+        else if (state.previousNormal == normal * -1.0f)
+            state.cornerRun = 0;
+        else if (state.cornerRun >= 0 && (sideRail(normal) != sideRail(state.previousNormal)))
+            ++state.cornerRun;
+        else
+            state.cornerRun = -1;
+
+        if (reboundIndex >= 2 && !sideSpinUsed && straightRail)
+        {
+            const bool side = sideRail(normal);
+            const float tangential = std::abs(side ? dir.y : dir.x);
+            const float normalComponent = std::abs(side ? dir.x : dir.y);
+            const float scale = laterSlopeScale(tangential, normalComponent, state.cornerRun);
+            if (scale != 1.0f)
+                dir = normalize(side ? cv::Point2f{ dir.x, dir.y * scale } : cv::Point2f{ dir.x * scale, dir.y });
         }
         state.previousNormal = normal;
         return dir;

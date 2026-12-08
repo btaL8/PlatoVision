@@ -507,6 +507,59 @@ TEST(second_rebound_with_side_spin_keeps_the_laws_it_had_before_the_corner_law)
     CHECK_NEAR(kept(right, bottom, 65.0f, -0.02f), measured(65.0), 1e-3);
 }
 
+TEST(third_and_fourth_rebounds_follow_the_run_of_right_angle_rails_without_spin)
+{
+    // قيم-0027 and قيم-0028, 35 owner strokes without spin, rails 3 and 4
+    // measured from the tracked path (both charges, 0.62-0.98). After the
+    // opposite rail, or after one right-angle turn, the rail kept the
+    // first-rail share of the slope (12 contacts at 29.6-47.7 degrees, within
+    // 0.13 degrees). After two right-angle turns in a row (right, top, left;
+    // right, bottom, left; bottom, right, top) it kept more: 0.8682 + 0.0973 /
+    // tan(angle), never less than the first-rail share (29 contacts at
+    // 18.5-63.9 degrees; fitted on either recording it beat the mirror on the
+    // other). All were drawn as a mirror.
+    const auto kept = [](std::vector<cv::Point2f> rails, float degrees, float spin)
+    {
+        ReboundCalibration::ReboundState state;
+        const cv::Point2f first = rails.front();
+        for (std::size_t k = 0; k < rails.size(); ++k)
+        {
+            const cv::Point2f rail = rails[k];
+            const cv::Point2f tangent(rail.y, -rail.x);
+            const float a = float((k + 1 == rails.size() ? degrees : 45.0f) * CV_PI / 180.0);
+            const cv::Point2f mirror = rail * std::cos(a) + tangent * std::sin(a);
+            const auto out = ReboundCalibration::adjustDirection(mirror, rail, int(k), &first, 0.98f, state, spin);
+            if (k + 1 == rails.size())
+                return (out.dot(tangent) / out.dot(rail)) / std::tan(a);
+        }
+        return 0.0f;
+    };
+    const auto firstShare = [](double degrees)
+    { return degrees <= 28.66 ? 0.68 : 1.055 - 0.205 / std::tan(degrees * CV_PI / 180.0); };
+    const auto twoTurns = [&](double degrees)
+    { return (std::max)(firstShare(degrees), 0.8682 + 0.0973 / std::tan(degrees * CV_PI / 180.0)); };
+    const cv::Point2f top(0, 1), bottom(0, -1), left(1, 0), right(-1, 0);
+
+    // Two right-angle turns in a row, both ways round and on either rail kind.
+    CHECK_NEAR(kept({ right, top, left }, 45.0f, 0.0f), twoTurns(45.0), 1e-3);
+    CHECK_NEAR(kept({ right, top, left }, 60.0f, 0.0f), twoTurns(60.0), 1e-3);
+    CHECK_NEAR(kept({ right, bottom, left }, 30.0f, 0.0f), twoTurns(30.0), 1e-3);
+    CHECK_NEAR(kept({ bottom, right, top }, 20.0f, 0.0f), twoTurns(20.0), 1e-3);
+    CHECK_NEAR(kept({ left, top, right }, 42.0f, 0.0f), twoTurns(42.0), 1e-3);
+    // After the opposite rail, or one turn after it, the first-rail share.
+    CHECK_NEAR(kept({ top, right, left }, 45.0f, 0.0f), firstShare(45.0), 1e-3);
+    CHECK_NEAR(kept({ right, top, left, right }, 40.0f, 0.0f), firstShare(40.0), 1e-3);
+    CHECK_NEAR(kept({ right, bottom, left, right }, 31.0f, 0.0f), firstShare(31.0), 1e-3);
+    CHECK_NEAR(kept({ top, right, left, bottom }, 46.0f, 0.0f), firstShare(46.0), 1e-3);
+    // Outside the measured angles, after three turns, or with side spin:
+    // still a mirror.
+    CHECK_NEAR(kept({ top, right, left }, 60.0f, 0.0f), 1.0, 1e-3);
+    CHECK_NEAR(kept({ right, top, left }, 70.0f, 0.0f), 1.0, 1e-3);
+    CHECK_NEAR(kept({ right, top, left, bottom }, 30.0f, 0.0f), 1.0, 1e-3);
+    CHECK_NEAR(kept({ right, top, left }, 45.0f, 0.6f), 1.0, 1e-3);
+    CHECK_NEAR(kept({ right, top, left, right }, 40.0f, -0.58f), 1.0, 1e-3);
+}
+
 TEST(first_running_spin_peaks_where_the_cushion_starts_to_slide)
 {
     // Gain per dial radius at a first left-rail contact by the spin-free
