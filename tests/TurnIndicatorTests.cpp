@@ -61,6 +61,27 @@ TEST(turn_badge_reads_the_owners_turn_in_2v2)
     CHECK(readTurnBadge(frame).owner == TurnOwner::Mine);
 }
 
+TEST(a_badge_away_from_the_owners_corner_is_unclear)
+{
+    // The "دورك" word shows only above the owner's picture at the top right
+    // (1,113 owner and other shots in 21 matches, 1v1 and 2v2). A part of its
+    // shape over the left avatars is not the owner's turn, nor clearly
+    // another player's: the reading is unclear.
+    for (const int x : {190, 354, 470})
+    {
+        auto frame = phoneFrame();
+        ringWithBadge(frame, x, 137, 118);
+        CHECK(readTurnBadge(frame).owner == TurnOwner::Unknown);
+    }
+    // At the owner's slot in 2v2 and in 1v1.
+    for (const int x : {890, 725})
+    {
+        auto frame = phoneFrame();
+        ringWithBadge(frame, x, 137, 118);
+        CHECK(readTurnBadge(frame).owner == TurnOwner::Mine);
+    }
+}
+
 TEST(a_ring_without_the_badge_is_another_players_turn)
 {
     // The teammate's slot in 2v2, an opponent's in 2v2 and in 1v1.

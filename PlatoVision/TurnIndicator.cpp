@@ -138,6 +138,12 @@ TurnReading readTurnBadge(const cv::Mat& frame)
     reading.area = stats.at<int>(chosen, cv::CC_STAT_AREA);
     reading.box = {left + stats.at<int>(chosen, cv::CC_STAT_LEFT), top + first + stats.at<int>(chosen, cv::CC_STAT_TOP),
         stats.at<int>(chosen, cv::CC_STAT_WIDTH), stats.at<int>(chosen, cv::CC_STAT_HEIGHT)};
+    // The word shows only above the owner's picture, at the top right: in 21
+    // matches every reading of the 512 owner shots had its part right of
+    // the middle (2v2 at 785 px and more, 1v1 at 540 px and more). A part of
+    // its shape anywhere else is not read as anyone's turn.
+    if (badge != 0 && 2 * reading.box.x + reading.box.width < frame.cols)
+        reading.owner = TurnOwner::Unknown;
     return reading;
 }
 
