@@ -245,7 +245,7 @@ namespace
                 observed.normal * (2.0f * observed.incoming.dot(observed.normal));
             auto isolated = ReboundCalibration::adjustDirection(
                 reflected, observed.normal, static_cast<int>(i), &replay.contacts.front().normal,
-                replay.power, state);
+                replay.power, state, replay.sideSpin);
             if (profile)
                 if (auto adjusted = profile->rebound(reflected, observed.normal, static_cast<int>(i + 1),
                     i == 0 ? cv::Point2f{} : replay.contacts[i - 1].normal, replay.power))

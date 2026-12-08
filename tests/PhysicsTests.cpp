@@ -470,6 +470,43 @@ TEST(second_rebound_at_right_angles_to_the_first_rail_keeps_the_measured_slope)
     CHECK_NEAR(kept(top, bottom, 45.0f), 1.0, 1e-3);
 }
 
+TEST(second_rebound_with_side_spin_keeps_the_laws_it_had_before_the_corner_law)
+{
+    // The corner law was measured on center-spin strokes only. On 52 owner
+    // full side-spin strokes from قيم-0001..0026 it moved the second rail's
+    // mean exit error from 1.24 to 1.30 degrees (left spin at full charge:
+    // mean -0.28 to +0.93). With side spin the second rail keeps what it had
+    // before: the top rail after a side rail up to 57.4 degrees, the bottom
+    // rail's own fit after a side rail, and a mirror elsewhere.
+    const auto kept = [](cv::Point2f first, cv::Point2f second, float degrees, float spin)
+    {
+        ReboundCalibration::ReboundState state;
+        ReboundCalibration::adjustDirection(cv::Point2f(-first.x, 1.0f), first, 0, &first, 0.98f, state, spin);
+        const cv::Point2f tangent(second.y, -second.x);
+        const float a = float(degrees * CV_PI / 180.0);
+        const cv::Point2f mirror = second * std::cos(a) + tangent * std::sin(a);
+        const auto out = ReboundCalibration::adjustDirection(mirror, second, 1, &first, 0.98f, state, spin);
+        return (out.dot(tangent) / out.dot(second)) / std::tan(a);
+    };
+    const auto measured = [](double degrees)
+    { return (std::max)(1.055 - 0.205 / std::tan(degrees * CV_PI / 180.0), 0.803); };
+    const cv::Point2f top(0, 1), bottom(0, -1), left(1, 0), right(-1, 0);
+    for (const float spin : { 0.6f, -0.58f })
+    {
+        CHECK_NEAR(kept(right, top, 45.0f, spin), measured(45.0), 1e-3);
+        CHECK_NEAR(kept(left, top, 30.0f, spin), measured(30.0), 1e-3);
+        CHECK_NEAR(kept(right, top, 65.0f, spin), 1.0, 1e-3);
+        CHECK_NEAR(kept(right, bottom, 45.0f, spin), 0.85478, 1e-3);
+        CHECK_NEAR(kept(left, bottom, 65.0f, spin), 1.0, 1e-3);
+        CHECK_NEAR(kept(right, bottom, 30.0f, spin), 1.0, 1e-3);
+        CHECK_NEAR(kept(top, right, 50.0f, spin), 1.0, 1e-3);
+        CHECK_NEAR(kept(bottom, left, 65.0f, spin), 1.0, 1e-3);
+    }
+    // A dial read within its center noise is center spin.
+    CHECK_NEAR(kept(top, right, 50.0f, 0.02f), measured(50.0), 1e-3);
+    CHECK_NEAR(kept(right, bottom, 65.0f, -0.02f), measured(65.0), 1e-3);
+}
+
 TEST(first_running_spin_peaks_where_the_cushion_starts_to_slide)
 {
     // Gain per dial radius at a first left-rail contact by the spin-free

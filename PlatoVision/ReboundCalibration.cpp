@@ -48,11 +48,17 @@ namespace
     constexpr float SECOND_STICK_SCALE = 0.803f;
     constexpr float SECOND_CORNER_MIN_DEGREES = 27.98f;
     constexpr float SECOND_CORNER_MAX_DEGREES = 73.62f;
+    // Side spin keeps the side-to-top law this one grew from (قيم-0027, up
+    // to 55.4 degrees): see adjustDirection.
+    constexpr float SECOND_TOP_SPIN_MAX_DEGREES = 57.4f;
+    // A dial reading within this of the center is center spin (as in applySideSpin).
+    constexpr float SIDE_SPIN_CENTER_NOISE = 0.025f;
 
-    float secondCornerSlopeScale(float tangential, float normalComponent)
+    float secondCornerSlopeScale(float tangential, float normalComponent,
+        float maxDegrees = SECOND_CORNER_MAX_DEGREES)
     {
         const float angle = std::atan2(tangential, normalComponent) * RADIANS_TO_DEGREES;
-        const float weight = calibrationWeight(angle, SECOND_CORNER_MIN_DEGREES, SECOND_CORNER_MAX_DEGREES);
+        const float weight = calibrationWeight(angle, SECOND_CORNER_MIN_DEGREES, maxDegrees);
         const float fitted = (std::max)(firstSlideSlopeScale(tangential, normalComponent), SECOND_STICK_SCALE);
         return 1.0f + weight * (fitted - 1.0f);
     }
@@ -144,8 +150,16 @@ namespace ReboundCalibration
         int reboundIndex,
         const cv::Point2f* firstNormal,
         std::optional<float> shotPower,
-        ReboundState& state)
+        ReboundState& state,
+        float sideSpin)
     {
+        // The second-rail corner law was measured on center-spin strokes. On
+        // 52 owner full side-spin strokes (قيم-0001..0026, replayed with
+        // learning off) it drew the second rail worse than the laws before it
+        // (mean exit error 1.24 -> 1.30 degrees; left spin at full charge
+        // -0.28 -> +0.93), so with side spin those laws stay.
+        const bool sideSpinUsed = std::abs(sideSpin) > SIDE_SPIN_CENTER_NOISE;
+
         // Calibrate direct rebounds between the horizontal cushions.
         constexpr float firstBounceSlopeScale = FIRST_STICK_SCALE;
         constexpr float secondBounceSlopeScale = 0.38f;
@@ -177,8 +191,13 @@ namespace ReboundCalibration
             else if (reboundIndex == 1 &&
                 std::abs(firstNormal->x) == 1.0f && firstNormal->y == 0.0f)
             {
-                // A side rail then an end rail (secondCornerSlopeScale).
-                float scale = secondCornerSlopeScale(std::abs(dir.x), std::abs(dir.y));
+                // A side rail then an end rail (secondCornerSlopeScale). With
+                // side spin only the top rail has it, up to 57.4 degrees.
+                float scale = 1.0f;
+                if (!sideSpinUsed)
+                    scale = secondCornerSlopeScale(std::abs(dir.x), std::abs(dir.y));
+                else if (normal.y == 1.0f)
+                    scale = secondCornerSlopeScale(std::abs(dir.x), std::abs(dir.y), SECOND_TOP_SPIN_MAX_DEGREES);
                 if (normal.y == -1.0f)
                 {
                     // Side-to-bottom sequences share this response. Fit by
@@ -339,11 +358,11 @@ namespace ReboundCalibration
                 }
             }
 
-            if (reboundIndex == 1 && firstNormal != nullptr &&
+            if (reboundIndex == 1 && !sideSpinUsed && firstNormal != nullptr &&
                 firstNormal->x == 0.0f && std::abs(firstNormal->y) == 1.0f &&
                 normal.y == 0.0f && std::abs(normal.x) == 1.0f)
             {
-                // An end rail then a side rail (secondCornerSlopeScale).
+                // An end rail then a side rail (secondCornerSlopeScale), center spin.
                 const float scale = secondCornerSlopeScale(std::abs(dir.y), std::abs(dir.x));
                 if (scale != 1.0f)
                     dir = normalize({ dir.x, dir.y * scale });

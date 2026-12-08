@@ -27,7 +27,8 @@ namespace ReboundCalibration
         int reboundIndex,
         const cv::Point2f* firstNormal,
         std::optional<float> shotPower,
-        ReboundState& state);
+        ReboundState& state,
+        float sideSpin = 0.0f);
 
     cv::Point2f applySideSpin(cv::Point2f outgoing, cv::Point2f normal, float sideSpin, int priorContacts);
 
