@@ -85,6 +85,11 @@ namespace ReboundCalibration
     // The table height the slowing is measured in, from the power reference span.
     float tableHeight(const cv::Rect2f& powerReferenceBounds);
 
+    // How far past the rail line the cue ball's center turns, in pixels, when
+    // it comes into the rail at `normalSpeed` pixels per second (the speed
+    // along the rail's normal); negative is before the line.
+    float contactDepth(float normalSpeed, const cv::Rect2f& powerReferenceBounds);
+
     std::optional<float> remainingVerticalTravel(
         const cv::Point2f& start,
         const cv::Point2f& direction,

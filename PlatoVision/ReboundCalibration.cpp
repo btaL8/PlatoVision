@@ -812,6 +812,26 @@ namespace ReboundCalibration
         return static_cast<float>(heightOf(powerReferenceBounds));
     }
 
+    float contactDepth(float normalSpeed, const cv::Rect2f& powerReferenceBounds)
+    {
+        // 310 owner contacts on rails 1-3 (قيم-0026 to قيم-0036, every
+        // charge): where the tracked line into each contact met the one out
+        // of it, against the speed into the rail along its normal. The center
+        // turned 3.63 px deeper per 1000 px/s (wall offsets fitted alongside;
+        // residual sd 3.74 -> 3.27 px), about 2 px before the line below
+        // 400 px/s and 2.6 px past it above 1400. The rail lines are those
+        // contacts' medians, at 930 px/s. Pixels and speeds are on the
+        // 1360-px reference table and scale with it.
+        if (!std::isfinite(normalSpeed))
+            return 0.0f;
+        const double height = heightOf(powerReferenceBounds);
+        if (!std::isfinite(height) || height <= 0.0)
+            return 0.0f;
+        constexpr double depthPerSpeed = 3.63 / 1000.0;   // px per px/s
+        constexpr double speedOnTheLine = 930.0;           // px/s
+        return static_cast<float>(depthPerSpeed * (normalSpeed - speedOnTheLine * height / 1360.0));
+    }
+
     std::optional<float> remainingVerticalTravel(
         const cv::Point2f& start,
         const cv::Point2f& direction,

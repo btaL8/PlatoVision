@@ -1008,6 +1008,52 @@ TEST(the_line_spends_the_speed_each_rail_takes)
     CHECK_NEAR(cv::norm(last.end - last.start), remaining, 0.5);
 }
 
+TEST(a_faster_ball_turns_deeper_in_the_rail)
+{
+    // 310 owner contacts (قيم-0026 to قيم-0036, every charge): the ball's
+    // center turned 3.63 px deeper for each 1000 px/s it came into the rail
+    // with, on the line at their median 930 px/s.
+    const cv::Rect2f bounds = referenceTable().powerReferenceBounds;
+    const float scale = ReboundCalibration::tableHeight(bounds) / 1360.0f;
+    CHECK_NEAR(ReboundCalibration::contactDepth(930.0f * scale, bounds), 0.0, 0.01);
+    CHECK_NEAR(ReboundCalibration::contactDepth(1930.0f * scale, bounds), 3.63 * scale, 0.01);
+    CHECK_NEAR(ReboundCalibration::contactDepth(430.0f * scale, bounds), -1.815 * scale, 0.01);
+}
+
+TEST(the_line_turns_where_a_ball_of_its_speed_turns)
+{
+    const auto table = referenceTable();
+    const cv::Rect2f& bounds = table.powerReferenceBounds;
+    const float line = table.bounds.x + table.bounds.width;
+    const auto firstContact = [&](cv::Point2f start, cv::Point2f aim, float power)
+    {
+        const auto result = PhysicsEngine{}.predict(table, { ball(start, true) }, aimAlong(start, aim), power,
+            PredictionScope::CueAndObject, nullptr, 0.0f);
+        CHECK(result.cuePath.size() >= 2);
+        CHECK(result.cuePath.front().endType == CollisionType::Cushion);
+        return result.cuePath.front().end;
+    };
+    const auto depthAt = [&](float pathToLine, float into, float power)
+    {
+        const float remaining = *ReboundCalibration::shotTravelDistance(bounds, power) - pathToLine;
+        return ReboundCalibration::contactDepth(ReboundCalibration::arrivalSpeed(remaining, bounds) * into, bounds);
+    };
+    // A hard stroke straight into the right rail (clear of the side pocket) turns past the line.
+    const auto start = tableCenter(table) + cv::Point2f(0.0f, 250.0f);
+    const float hard = depthAt(line - start.x, 1.0f, 0.9f);
+    CHECK(hard > 1.0f);
+    CHECK_NEAR(firstContact(start, { 1.0f, 0.0f }, 0.9f).x, line + hard, 0.05);
+    // A soft glancing one turns before it, back along its own path.
+    const auto near = tableCenter(table) + cv::Point2f(200.0f, 0.0f);
+    const float into = std::cos(70.0f * static_cast<float>(CV_PI) / 180.0f);
+    const cv::Point2f glancing(into, -std::sin(70.0f * static_cast<float>(CV_PI) / 180.0f));
+    const float soft = depthAt((line - near.x) / into, into, 0.5f);
+    CHECK(soft < -1.0f);
+    const auto contact = firstContact(near, glancing, 0.5f);
+    CHECK_NEAR(contact.x, line + soft, 0.05);
+    CHECK_NEAR(contact.y, near.y + glancing.y * (line + soft - near.x) / into, 0.05);
+}
+
 TEST(rail_lines_sit_where_the_cue_ball_turned)
 {
     // The meeting points of the tracked lines into and out of 282 owner

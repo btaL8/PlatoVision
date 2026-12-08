@@ -424,6 +424,24 @@ PhysicsResult PhysicsEngine::predict(
 
                 if (!hit.valid)
                     return {};
+                // The cue ball's rails before a ball: the faster it comes into
+                // a rail, the deeper its center turns past the line (the line
+                // is where a ball at the median speed turned).
+                if (hit.type == CollisionType::Cushion && ignoreA == cueIndex && firstHit != nullptr && remainingTravel)
+                {
+                    const float into = -(dir.x * hit.normal.x + dir.y * hit.normal.y);
+                    if (into > 0.05f)
+                    {
+                        const float depth = ReboundCalibration::contactDepth(
+                            ReboundCalibration::arrivalSpeed(*remainingTravel, powerReferenceBounds) * into,
+                            powerReferenceBounds);
+                        // Never back past where this leg started.
+                        const float along = std::max(depth / into,
+                            EPS - static_cast<float>(cv::norm(hit.position - segmentStart)));
+                        hit.position += dir * along;
+                        *remainingTravel = std::max(0.0f, *remainingTravel - along);
+                    }
+                }
                 // Draw the outgoing leg of the last rebound even without a power
                 // reading. End at the next physical event without reflecting again.
                 if (cushionContacts == MAX_CUSHION_CONTACTS && hit.type == CollisionType::Cushion)
