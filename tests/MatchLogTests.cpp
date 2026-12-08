@@ -333,6 +333,39 @@ TEST(motion_carries_the_prediction_of_the_armed_aim)
     std::filesystem::remove_all(session.parent_path().parent_path());
 }
 
+TEST(motion_carries_every_rail_of_the_drawn_cue_path)
+{
+    // The guide draws four rebounds and the leg after the fourth
+    // (PhysicsEngine MAX_CUSHION_CONTACTS). The log keeps all of them, so
+    // the third rail's exit and the fourth rail can be compared.
+    PhysicsResult drawn;
+    drawn.valid = true;
+    const cv::Point2f a(540.0f, 1000.0f), b(700.0f, 900.0f), c(600.0f, 300.0f), d(200.0f, 500.0f),
+        e(400.0f, 1500.0f), rest(600.0f, 1300.0f);
+    drawn.cuePath.push_back({a, b, CollisionType::Cushion, {-1.0f, 0.0f}});
+    drawn.cuePath.push_back({b, c, CollisionType::Cushion, {0.0f, 1.0f}});
+    drawn.cuePath.push_back({c, d, CollisionType::Cushion, {1.0f, 0.0f}});
+    drawn.cuePath.push_back({d, e, CollisionType::Cushion, {0.0f, -1.0f}});
+    drawn.cuePath.push_back({e, rest, CollisionType::Rest, {}});
+    const auto session = aimedStroke("platovision-motion-four-rails-test", 0.40, std::nullopt,
+        [&](LivePhysicsCalibrator& calibrator, double t, bool shown)
+        {
+            if (shown)
+                calibrator.notePrediction(t, drawn);
+        });
+    const auto rows = readMotions(session);
+    using Row = std::vector<std::string>;
+    const std::vector<Row> expected{
+        {"predicted", "1", "cue", "0", "start", "-1", "540.00", "1000.00"},
+        {"predicted", "1", "cue", "1", "wall", "1", "700.00", "900.00"},
+        {"predicted", "1", "cue", "2", "wall", "2", "600.00", "300.00"},
+        {"predicted", "1", "cue", "3", "wall", "0", "200.00", "500.00"},
+        {"predicted", "1", "cue", "4", "wall", "3", "400.00", "1500.00"},
+        {"predicted", "1", "cue", "5", "rest", "-1", "600.00", "1300.00"}};
+    CHECK(rows.predicted == expected);
+    std::filesystem::remove_all(session.parent_path().parent_path());
+}
+
 TEST(motion_leaves_out_an_aim_older_than_the_arm_window)
 {
     // A guide line at rest until 0.10 s, then the cue moves at 1.00 s:

@@ -895,23 +895,24 @@ namespace
     }
 
     // The path's start as order 0, then one event per segment end. The cue
-    // path stops at its third rail or at the first ball or pocket; the
-    // object path keeps its first three events.
+    // path is kept as drawn: up to four rails and the leg after the fourth
+    // (PhysicsEngine), ending at the first ball or pocket. It used to stop
+    // at the third rail, so the third rail's exit and the fourth rail could
+    // not be compared with the measured path. The object path keeps its
+    // first three events.
     void appendPredicted(std::vector<PredictedEvent>& events, const char* path,
         const std::vector<TrajectorySegment>& segments, bool cue)
     {
         if (segments.empty())
             return;
         events.push_back({path, 0, "start", -1, segments.front().start});
-        int order = 0, walls = 0;
+        int order = 0;
         for (const auto& segment : segments)
         {
             const bool wall = segment.endType == CollisionType::Cushion;
             events.push_back({path, ++order, eventKind(segment.endType),
                 wall ? wallIndex(segment.contactNormal) : -1, segment.end});
-            walls += wall;
-            if (cue ? walls >= 3 || segment.endType == CollisionType::Ball ||
-                    segment.endType == CollisionType::Pocket
+            if (cue ? segment.endType == CollisionType::Ball || segment.endType == CollisionType::Pocket
                 : order >= 3)
                 break;
         }
