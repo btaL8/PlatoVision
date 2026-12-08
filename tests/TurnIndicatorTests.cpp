@@ -3,6 +3,7 @@
 
 #include "LiveLearning.h"
 #include "MotionTracker.h"
+#include "ReboundCalibration.h"
 #include "TableGeometry.h"
 #include "TrajectoryPipeline.h"
 #include "TurnIndicator.h"
@@ -292,6 +293,72 @@ namespace
         }
         return learner.view().learnedContacts;
     }
+}
+
+namespace
+{
+    // The owner's cue ball off the right rail and then the top rail, each
+    // rebound as the law draws it. The tracker reports the top contact, and
+    // the right one only when `firstSeen`. Returns how many rail contacts the
+    // live learner learned from.
+    int contactsLearnedOffTwoRails(bool firstSeen)
+    {
+        const auto rect = testing::referenceRect();
+        const float radius = 0.028f * rect.width;
+        const auto lines = ReboundCalibration::contactBounds(rect).measured;
+        const cv::Point2f start(540.0f, 1200.0f);
+        const cv::Point2f v1(900.0f, -600.0f), v2(-900.0f, -450.0f), v3(-900.0f, 470.0f);
+        const double launch = 0.5;
+        const double t1 = launch + (lines.x + lines.width - start.x) / v1.x;
+        const cv::Point2f p1 = start + v1 * static_cast<float>(t1 - launch);
+        const double t2 = t1 + (lines.y - p1.y) / v2.y;
+        const cv::Point2f p2 = p1 + v2 * static_cast<float>(t2 - t1);
+        const double t3 = t2 + 0.3;
+        LiveShotLearner learner;
+        bool firstReported = false, secondReported = false;
+        for (int i = 0; i <= 150; ++i)
+        {
+            const double t = i / 60.0;
+            LiveAnalysisStats stats;
+            stats.tableRect = rect;
+            stats.cueRadius = radius;
+            stats.turn = TurnOwner::Mine;
+            cv::Point2f position = start, velocity;
+            if (t > t3)
+                position = p2 + v3 * static_cast<float>(t3 - t2);
+            else if (t > t2)
+                position = p2 + v3 * static_cast<float>(t - t2), velocity = v3;
+            else if (t > t1)
+                position = p1 + v2 * static_cast<float>(t - t1), velocity = v2;
+            else if (t > launch)
+                position = start + v1 * static_cast<float>(t - launch), velocity = v1;
+            stats.measuredCue = position;
+            stats.motion.moving = velocity != cv::Point2f();
+            if (stats.motion.moving)
+                stats.motion.velocity = velocity;
+            if (t > t1 && firstSeen && !firstReported)
+            {
+                stats.motion.contact = ObservedCushionContact{t1, BounceSample{v1, v2, cv::Point2f(-1.0f, 0.0f), p1}};
+                firstReported = true;
+            }
+            else if (t > t2 && !secondReported)
+            {
+                stats.motion.contact = ObservedCushionContact{t2, BounceSample{v2, v3, cv::Point2f(0.0f, 1.0f), p2}};
+                secondReported = true;
+            }
+            learner.observe(stats, std::chrono::microseconds(std::llround(t * 1e6)));
+        }
+        return learner.view().learnedContacts;
+    }
+}
+
+TEST(live_learning_skips_a_shot_whose_first_rail_the_tracker_missed)
+{
+    // A missed first rail makes the second the "first" and every later one
+    // a number too low, so their laws are not the rebounds they measure
+    // (قيم-0027: 9 of 22 owner strokes at full charge).
+    CHECK(contactsLearnedOffTwoRails(true) == 2);
+    CHECK(contactsLearnedOffTwoRails(false) == 0);
 }
 
 TEST(live_learning_learns_only_from_the_owners_shots)

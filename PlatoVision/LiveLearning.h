@@ -87,6 +87,9 @@ struct LiveLearningView
         std::string rail;
         double angleIn = 0.0, measured = 0.0, law = 0.0, learned = 0.0, speedKept = 0.0;
         bool afterBall = false;
+        // The tracker missed the shot's first rail, so this contact's number
+        // is unknown and it was not learned from.
+        bool firstRailMissed = false;
     };
     long long shot = 0;
     bool moving = false;

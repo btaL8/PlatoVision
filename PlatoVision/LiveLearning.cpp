@@ -50,6 +50,9 @@ namespace
     // heading for, is that rail's rebound arriving before the tracker fits it.
     constexpr double railMirrorDegrees = 25.0;
     constexpr double railMirrorReach = 0.25;
+    // The first reported contact is the first rail when the ball arrived
+    // within this angle of the line from its start.
+    constexpr double firstRailDegrees = 5.0;
 
     cv::Point2f unit(cv::Point2f v)
     {
@@ -244,6 +247,9 @@ struct LiveShotLearner::State
         // A turn seen once, confirmed as a ball if the next frame holds it.
         std::optional<cv::Point2f> turn;
         bool afterBall = false;
+        // Whether the first contact the tracker reported was the ball's first
+        // rail; when it was not, no contact of the shot has its true number.
+        bool firstRailSeen = true;
         int contacts = 0;
         std::optional<double> lastContact;
         ReboundCalibration::ReboundState rebound;
@@ -266,9 +272,15 @@ struct LiveShotLearner::State
         s.lastContact = observed.timestamp;
         const int k = s.contacts++;
         const cv::Point2f n = sample.cushionNormal;
-        if (k == 0)
-            s.firstNormal = n;
         const auto in = unit(sample.incomingVelocity), out = unit(sample.outgoingVelocity);
+        if (k == 0)
+        {
+            s.firstNormal = n;
+            // A ball that came straight from where it started arrives along
+            // the line from there. One that did not met a rail (or a ball)
+            // the tracker missed, often at full charge.
+            s.firstRailSeen = turnDegrees(unit(sample.impactPosition - s.origin), in) <= firstRailDegrees;
+        }
         const cv::Point2f mirror = in - n * (2.0f * in.dot(n));
         const auto beforeSpin = ReboundCalibration::adjustDirection(mirror, n, k, &s.firstNormal, s.power, s.rebound);
         const auto law = ReboundCalibration::applySideSpin(beforeSpin, n, s.spin, k);
@@ -283,7 +295,7 @@ struct LiveShotLearner::State
             ReboundLearning::spinOf(beforeSpin, law, n, in)};
         double met = rebounds.offset(c);
         const double error = measured - lawOut;
-        if (s.owner == TurnOwner::Mine && !s.afterBall && std::abs(error) <= outlierDegrees)
+        if (s.owner == TurnOwner::Mine && !s.afterBall && s.firstRailSeen && std::abs(error) <= outlierDegrees)
         {
             met = rebounds.learn(c, error);
             lawSum += std::abs(error);
@@ -294,7 +306,7 @@ struct LiveShotLearner::State
             view.activeCells = rebounds.activeCells();
         }
         view.lastContact = LiveLearningView::ContactRow{k, railName(n), c.angleIn, measured, lawOut, lawOut + met,
-            speedIn > 1e-6 ? cv::norm(sample.outgoingVelocity) / h / speedIn : 0.0, s.afterBall};
+            speedIn > 1e-6 ? cv::norm(sample.outgoingVelocity) / h / speedIn : 0.0, s.afterBall, !s.firstRailSeen};
         view.contactsThisShot = s.contacts;
     }
 };

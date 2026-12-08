@@ -157,6 +157,8 @@ static void drawLivePanel(cv::Mat& half, const LiveLearningView& view)
             rows.push_back({std::string("turn ") + turnName(view.turn) + ": not learned", grey});
         else if (c.afterBall)
             rows.push_back({"after a ball: not learned", grey});
+        else if (c.firstRailMissed)
+            rows.push_back({"first rail not seen: not learned", grey});
         else
             rows.push_back({"law " + fixed(c.law, 1) + " (" + fixed(c.measured - c.law, 1) + ")  learned "
                 + fixed(c.learned, 1) + " (" + fixed(c.measured - c.learned, 1) + ")",
