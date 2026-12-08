@@ -32,6 +32,10 @@ try {
     }
     & $archive
 
+    # A worker from a launcher window that was closed early still holds the
+    # folder's lock, and this run's worker would stop with PermissionError.
+    & (Join-Path $PSScriptRoot "Stop-CalibrationWorkers.ps1") -Directory $directory -Script $scriptPath
+
     $arguments = '"{0}" "{1}" --engine "{2}" --watch' -f $scriptPath, $directory, $enginePath
     $worker = Start-Process -FilePath $pythonPath -ArgumentList $arguments -WorkingDirectory $root `
         -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $directory "worker.log") `
