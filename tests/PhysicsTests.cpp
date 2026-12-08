@@ -609,13 +609,15 @@ TEST(fourth_rebound_after_three_right_angle_turns_keeps_more_slope_at_full_charg
     CHECK_NEAR(laterShare({ right, right * -1.0f, top, left, bottom }, 30.0f, 0.98f), 1.0, 1e-3);
 }
 
-TEST(third_rebound_after_top_then_left_keeps_the_first_rail_share_to_fifty_degrees)
+TEST(third_rebound_after_top_then_left_keeps_the_first_rail_share_to_fifty_one_degrees)
 {
-    // قيم-0034, sheet drawing 5: top, left, then the right rail at 48.8-50.2
-    // degrees (charge 0.86-0.98) kept the first-rail share within 0.07
-    // degrees. Only this order reaches past 47.7 degrees.
+    // Sheet drawing 5: top, left, then the right rail at 48.8-50.2 degrees
+    // (قيم-0034, charge 0.86-0.98) and 50.5-51.2 (قيم-0035, drawn up to 51.3)
+    // kept the first-rail share within 0.07 degrees. Only this order
+    // reaches past 47.7 degrees.
     const cv::Point2f top(0, 1), bottom(0, -1), left(1, 0), right(-1, 0);
     const auto firstShare = [](double degrees) { return 1.055 - 0.205 / std::tan(degrees * CV_PI / 180.0); };
+    CHECK_NEAR(laterShare({ top, left, right }, 51.3f, 0.98f), firstShare(51.3), 1e-3);
     CHECK_NEAR(laterShare({ top, left, right }, 50.2f, 0.98f), firstShare(50.2), 1e-3);
     CHECK_NEAR(laterShare({ top, left, right }, 48.8f, 0.86f), firstShare(48.8), 1e-3);
     CHECK_NEAR(laterShare({ top, left, right }, 54.0f, 0.98f), 1.0, 1e-3);

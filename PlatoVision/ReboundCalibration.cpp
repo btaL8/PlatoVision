@@ -78,9 +78,10 @@ namespace
     constexpr float LATER_TWO_TURN_MAX_DEGREES = 65.9f;
     constexpr float LATER_TWO_TURN_BASE = 0.8682f;
     constexpr float LATER_TWO_TURN_GAIN = 0.0973f;
-    // Top, left, then right (قيم-0034, sheet drawing 5) kept the first-rail
-    // share at 48.8-50.2 degrees.
-    constexpr float LATER_TOP_LEFT_RIGHT_MAX_DEGREES = 52.2f;
+    // Top, left, then right (sheet drawing 5) kept the first-rail share at
+    // 48.8-50.2 degrees (قيم-0034) and 50.5-51.2 (قيم-0035, drawn at 51.3,
+    // where the fade from 50.2 had left the line 1.9 degrees narrow).
+    constexpr float LATER_TOP_LEFT_RIGHT_MAX_DEGREES = 53.3f;
     // The fourth rail after three right-angle turns in a row, full charge:
     // 1.183-1.184 of the slope, wider than a mirror, on seven strokes at
     // 25.0-35.1 degrees (قيم-0027 three, قيم-0034 four, both ways round).
