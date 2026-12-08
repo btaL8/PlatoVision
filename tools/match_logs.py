@@ -709,8 +709,9 @@ def main(argv=None):
 
 
 INDEX = "فهرس-التحليل.csv"
-# The analysis version in the index: v2 compares only the owner's shots.
-ANALYSIS_FORMAT = "matchlogs-analysis-v2"
+# The analysis version in the index: v2 compares only the owner's shots; v3
+# measures each rail from the cue ball's own path, up to the fourth.
+ANALYSIS_FORMAT = "matchlogs-analysis-v3"
 # A motion is analysed only when the "دورك" badge settled it as the owner's.
 TURN_KEYS = ("mine", "other", "unsettled", "untagged")
 TURN_TEXT = {"mine": "ضربتك (شارة «دورك» مؤكدة)", "other": "لاعب آخر — مستبعدة من التحليل",
@@ -718,6 +719,9 @@ TURN_TEXT = {"mine": "ضربتك (شارة «دورك» مؤكدة)", "other": "
              "untagged": "لا توجد قراءة للدور — مستبعدة من التحليل"}
 ANALYSIS = "تحليل"
 COMPARED, WRONG, AFTER = "مقارن", "فشل صريح", "تعذّرت المقارنة بعد الحدث السابق"
+AFTER_BALL = "لم يُقس: اصطدمت البيضاء بكرة قبله"
+# The guide draws four rebounds (PhysicsEngine MAX_CUSHION_CONTACTS).
+MAX_RAILS = 4
 NOT_MEASURED = "غير مقاس"
 SEGMENTS = ("يسار-أعلى", "يسار-أسفل", "يمين-أعلى", "يمين-أسفل", "أعلى", "أسفل")
 # Distance in ball radii over which an object ball's first direction is read.
@@ -814,7 +818,9 @@ def table_rects(files):
 def power_band(power):
     if power is None:
         return UNKNOWN
-    return "ضعيفة <0.40" if power < 0.40 else "متوسطة 0.40-0.70" if power <= 0.70 else "قوية >0.70"
+    # The charge bar reads 0.98 at full pull.
+    return ("ضعيفة <0.40" if power < 0.40 else "متوسطة 0.40-0.70" if power <= 0.70
+            else "قوية 0.70-0.95" if power < 0.95 else "كاملة ≥0.95")
 
 
 def spin_band(spin):
@@ -831,42 +837,195 @@ def segment(wall, y, middle):
     return SEGMENTS[(0 if wall == 0 else 2) + (0 if y < middle else 1)]
 
 
-def compare_cue(m, middle_radius):
-    """Predicted against observed rails of one motion, up to the third."""
+def cushion_lines(motions):
+    """The ball-centre line of each wall (0 left x, 1 right x, 2 top y, 3 bottom y): the median of the
+    contacts drawn on it in these motions. A wall nothing was drawn to is missing."""
+    seen = {}
+    for m in motions:
+        for path, order, kind, wall, x, y in m.predicted:
+            if kind == "wall" and wall in WALL_NAMES:
+                seen.setdefault(wall, []).append(x if wall in (0, 1) else y)
+    return {w: sorted(v)[len(v) // 2] for w, v in seen.items()}
+
+
+def _fit_line(points):
+    """Centre and unit direction (first to last point) of the total-least-squares line."""
+    n = len(points)
+    cx = sum(p[0] for p in points) / n
+    cy = sum(p[1] for p in points) / n
+    xx = sum((p[0] - cx) ** 2 for p in points)
+    yy = sum((p[1] - cy) ** 2 for p in points)
+    xy = sum((p[0] - cx) * (p[1] - cy) for p in points)
+    a = 0.5 * math.atan2(2 * xy, xx - yy)
+    d = (math.cos(a), math.sin(a))
+    if (points[-1][0] - points[0][0]) * d[0] + (points[-1][1] - points[0][1]) * d[1] < 0:
+        d = (-d[0], -d[1])
+    return (cx, cy), d
+
+
+def _segment_distance(p, a, b):
+    vx, vy = b[0] - a[0], b[1] - a[1]
+    length = vx * vx + vy * vy
+    t = 0.0 if length == 0 else max(0.0, min(1.0, ((p[0] - a[0]) * vx + (p[1] - a[1]) * vy) / length))
+    return math.hypot(p[0] - a[0] - t * vx, p[1] - a[1] - t * vy)
+
+
+def _corners(points, tolerance):
+    """Douglas-Peucker: indices of the samples where a polyline turns by more than `tolerance`."""
+    keep, stack = {0, len(points) - 1}, [(0, len(points) - 1)]
+    while stack:
+        i, j = stack.pop()
+        best, index = -1.0, None
+        for k in range(i + 1, j):
+            d = _segment_distance(points[k], points[i], points[j])
+            if d > best:
+                best, index = d, k
+        if index is not None and best > tolerance:
+            keep.add(index)
+            stack += [(i, index), (index, j)]
+    return sorted(keep)
+
+
+def _near_wall(point, lines, distance):
+    best = None
+    for wall, value in lines.items():
+        d = abs((point[0] if wall in (0, 1) else point[1]) - value)
+        if d <= distance and (best is None or d < best[1]):
+            best = (wall, d)
+    return best[0] if best else None
+
+
+INWARD = {0: (1.0, 0.0), 1: (-1.0, 0.0), 2: (0.0, 1.0), 3: (0.0, -1.0)}
+
+
+def cue_path_events(m, lines):
+    """The cue ball's measured path as straight legs from its resting place, and the event that ends each
+    leg: ("wall", wall, point) where the ball came into a rail and left it, else ("ball", None, point).
+
+    Balls roll straight between events in the game, so the path is cut where it turns by more than half a
+    radius. A leg of two samples, or shorter than three radii, is the corner itself (one frame across the
+    contact, or samples sliding on the cushion) and joins the leg before it. Each leg is fitted without
+    the samples at its corners, which have already turned, nor those on a cushion. A contact is where the
+    two legs meet; on a bounce flatter than 10 degrees or steeper than 150 the meeting point is unstable
+    and the incoming leg's crossing of the cushion line is used.
+    """
+    radius = m.radius or 20.0
+    start = next((p for p in m.predicted if p[0] == "cue" and p[1] == 0), None)
+    points = [(x, y) for _, x, y in sorted(m.points)]
+    if start is not None:
+        points = [(start[4], start[5])] + points
+    path = []
+    for p in points:
+        if not path or math.hypot(p[0] - path[-1][0], p[1] - path[-1][1]) > 0.04 * radius:
+            path.append(p)
+    if len(path) < 2:
+        return [], []
+    cuts = _corners(path, 0.5 * radius)
+    legs = [path[cuts[i]:cuts[i + 1] + 1] for i in range(len(cuts) - 1)]
+    merged = True
+    while merged and len(legs) > 2:
+        merged = False
+        for i in range(1, len(legs) - 1):
+            leg = legs[i]
+            if len(leg) == 2 or math.hypot(leg[-1][0] - leg[0][0], leg[-1][1] - leg[0][1]) < 3 * radius:
+                legs[i - 1] = legs[i - 1] + leg[1:-1]
+                del legs[i]
+                merged = True
+                break
+    fits = []
+    for i, leg in enumerate(legs):
+        inner = leg[(1 if i > 0 else 0):(len(leg) - 1 if i < len(legs) - 1 else len(leg))]
+        core = [p for p in inner if _near_wall(p, lines, 0.5 * radius) is None]
+        if len(core) < 2:
+            core = inner if len(inner) >= 2 else leg
+        centre, direction = _fit_line(core)
+        fits.append({"points": leg, "centre": centre, "dir": direction, "samples": len(core),
+                     "length": math.hypot(leg[-1][0] - leg[0][0], leg[-1][1] - leg[0][1])})
+    events = []
+    for before, after in zip(fits, fits[1:]):
+        corner = before["points"][-1]
+        turn = abs(signed_angle_difference(math.degrees(math.atan2(before["dir"][1], before["dir"][0])),
+                                           math.degrees(math.atan2(after["dir"][1], after["dir"][0]))))
+        point = None
+        if 10.0 <= turn <= 150.0:
+            (x1, y1), (u1, v1) = before["centre"], before["dir"]
+            (x2, y2), (u2, v2) = after["centre"], after["dir"]
+            det = u1 * v2 - v1 * u2
+            if abs(det) > 1e-9:
+                t = ((x2 - x1) * v2 - (y2 - y1) * u2) / det
+                point = (x1 + t * u1, y1 + t * v1)
+        near = _near_wall(corner, lines, 2.5 * radius)
+        if point is None and near is not None:
+            axis = 0 if near in (0, 1) else 1
+            if abs(before["dir"][axis]) > 1e-6:
+                t = (lines[near] - before["centre"][axis]) / before["dir"][axis]
+                point = (before["centre"][0] + t * before["dir"][0], before["centre"][1] + t * before["dir"][1])
+        point = point or corner
+        wall = _near_wall(point, lines, radius)
+        if wall is not None:
+            nx, ny = INWARD[wall]
+            if before["dir"][0] * nx + before["dir"][1] * ny < 0 < after["dir"][0] * nx + after["dir"][1] * ny:
+                events.append(("wall", wall, point))
+                continue
+        events.append(("ball", None, point))
+    return fits, events
+
+
+def launch_error(m, lines):
+    """The cue ball's first measured leg against the drawn first leg, in degrees (observed - drawn)."""
+    chain = sorted((p for p in m.predicted if p[0] == "cue"), key=lambda p: p[1])
+    if len(chain) < 2 or chain[0][2] != "start":
+        return None
+    fits, _ = cue_path_events(m, lines)
+    if not fits or fits[0]["length"] < 2 * (m.radius or 20.0):
+        return None
+    drawn = direction_deg((chain[0][4], chain[0][5]), (chain[1][4], chain[1][5]))
+    return signed_angle_difference(drawn, math.degrees(math.atan2(fits[0]["dir"][1], fits[0]["dir"][0])) % 360.0)
+
+
+def compare_cue(m, middle_radius, lines):
+    """The drawn rails of one motion, up to the fourth, against the cue ball's measured path.
+
+    Each rail is matched to the measured contact of the same order. The exit is the measured leg after the
+    contact against the drawn leg to the next drawn event, so a ball the cue meets later does not bend it.
+    Rails after a ball contact the drawn path did not have are not compared.
+    """
     rows = []
-    events = sorted((p for p in m.predicted if p[0] == "cue"), key=lambda p: p[1])
-    chain = [p for p in events if p[1] >= 1]
-    walls = sorted(m.walls)
-    broken = False
-    for k, p in enumerate(chain[:3], 1):
+    chain = [p for p in sorted((p for p in m.predicted if p[0] == "cue"), key=lambda p: p[1]) if p[1] >= 1]
+    fits, events = cue_path_events(m, lines)
+    radius = m.radius or middle_radius or 20.0
+    stop = None
+    for k, p in enumerate(chain[:MAX_RAILS], 1):
+        observed = events[k - 1] if k - 1 < len(events) else None
         if p[2] != "wall":
-            if p[2] == "rest" and not broken and len(walls) >= k:
-                rows.append({"motion": m.id, "order": k, "wall": None, "observed_wall": walls[k - 1][1],
+            if p[2] == "rest" and stop is None and observed and observed[0] == "wall":
+                rows.append({"motion": m.id, "order": k, "wall": None, "observed_wall": observed[1],
                              "status": WRONG, "reason": "ارتداد زائد"})
             break
         row = {"motion": m.id, "order": k, "wall": p[3], "observed_wall": None}
-        if broken:
-            row.update(status=AFTER, reason="")
-        elif len(walls) < k:
+        if stop:
+            row.update(status=stop, reason="")
+        elif observed is None:
             row.update(status=WRONG, reason="ارتداد مفقود")
-            broken = True
-        elif walls[k - 1][1] != p[3]:
-            row.update(status=WRONG, reason="الجدار مختلف", observed_wall=walls[k - 1][1])
-            broken = True
+            stop = AFTER
+        elif observed[0] != "wall":
+            row.update(status=AFTER_BALL, reason="")
+            stop = AFTER_BALL
+        elif observed[1] != p[3]:
+            row.update(status=WRONG, reason="الجدار مختلف", observed_wall=observed[1])
+            stop = AFTER
         else:
-            w = walls[k - 1]
-            row.update(status=COMPARED, reason="", observed_wall=w[1])
-            nxt = chain[k] if k < len(chain) else None
-            predicted_out = direction_deg((p[4], p[5]), (nxt[4], nxt[5])) if nxt else None
-            later = [(x, y) for t, x, y in m.points if t > w[2]]
-            after = (walls[k][3], walls[k][4]) if k < len(walls) else (later[-1] if later else None)
-            observed_out = direction_deg((w[3], w[4]), after) if after else None
-            if predicted_out is not None and observed_out is not None:
-                error = signed_angle_difference(predicted_out, observed_out)
-                row.update(error_deg=round(error, 3), abs_error_deg=round(abs(error), 3))
-            distance = math.hypot(p[4] - w[3], p[5] - w[4])
+            row.update(status=COMPARED, reason="", observed_wall=observed[1])
+            distance = math.hypot(p[4] - observed[2][0], p[5] - observed[2][1])
             row.update(point_px=round(distance, 2),
                        point_radii=round(distance / middle_radius, 3) if middle_radius else None)
+            nxt = chain[k] if k < len(chain) else None
+            leg = fits[k] if k < len(fits) else None
+            if nxt and leg and leg["length"] >= 2 * radius and leg["samples"] >= 2:
+                drawn = direction_deg((p[4], p[5]), (nxt[4], nxt[5]))
+                measured = math.degrees(math.atan2(leg["dir"][1], leg["dir"][0])) % 360.0
+                error = signed_angle_difference(drawn, measured)
+                row.update(error_deg=round(error, 3), abs_error_deg=round(abs(error), 3))
         row.update(power_band=power_band(m.power), spin_band=spin_band(m.spin_x))
         rows.append(row)
     return rows
@@ -938,39 +1097,49 @@ def analyse_match(entry):
     radius = sorted(r[4] for r in rects)[len(rects) // 2] if rects else None
     tracks_text = files.get(f"{TRACKS}/tracks.csv")
     tracks = read_tracks(tracks_text.decode("utf-8")) if tracks_text else None
-    contacts, objects = [], []
-    coverage_map = {s: {str(k): 0 for k in (1, 2, 3)} for s in SEGMENTS}
+    lines = cushion_lines(motions)
+    contacts, objects, launches = [], [], []
+    coverage_map = {s: {str(k): 0 for k in range(1, MAX_RAILS + 1)} for s in SEGMENTS}
     turns = {key: 0 for key in TURN_KEYS}
     for m in motions:
         turns[turn_key(m)] += 1
     # Only the owner's shots, as the "دورك" badge settled them, are compared.
     for m in (m for m in motions if m.turn == "mine"):
-        contacts += compare_cue(m, m.radius or radius)
+        contacts += compare_cue(m, m.radius or radius, lines)
+        launch = launch_error(m, lines)
+        if launch is not None:
+            launches.append({"motion": m.id, "error_deg": round(launch, 3), "abs_error_deg": round(abs(launch), 3),
+                             "power_band": power_band(m.power), "spin_band": spin_band(m.spin_x)})
         result = compare_object(m, tracks)
         if result:
             objects.append(result)
-        for order, wall, _, _, y in sorted(m.walls)[:3]:
-            name = segment(wall, y, middle)
+        # The rails the ball measurably came off, until it met a ball.
+        _, events = cue_path_events(m, lines)
+        for order, (kind, wall, point) in enumerate(events[:MAX_RAILS], 1):
+            if kind != "wall":
+                break
+            name = segment(wall, point[1], middle)
             if name:
                 coverage_map[name][str(order)] += 1
     # Motions are numbered within the match, as in its summary.
     number = {m.id: i for i, m in enumerate(motions, 1)}
-    for row in contacts + objects:
+    for row in contacts + objects + launches:
         row["motion"] = number.get(row["motion"], row["motion"])
         row["match_name"] = info["name"]
     return {"match": info["match"], "name": info["name"], "format": info.get("format"), "hash": entry["hash"],
             "status": info["status"], "reason": info.get("reason", ""), "motions": info.get("motions"),
             "statuses": info.get("statuses"), "turns": turns, "contacts": contacts, "objects": objects,
-            "coverage": coverage_map, "middle_known": middle is not None}
+            "launches": launches, "coverage": coverage_map, "middle_known": middle is not None}
 
 
-def stats_text(values):
+def stats_text(values, unit="°"):
     if not values:
         return NOT_MEASURED
     ordered = sorted(values)
-    text = f"العدد {len(values)}، المتوسط {sum(values) / len(values):.2f}°، الوسيط {ordered[len(ordered) // 2]:.2f}°"
+    text = (f"العدد {len(values)}، المتوسط {sum(values) / len(values):.2f}{unit}، "
+            f"الوسيط {ordered[len(ordered) // 2]:.2f}{unit}")
     if len(values) >= 20:
-        text += f"، المئين 95 {ordered[min(len(ordered) - 1, int(0.95 * len(ordered)))]:.2f}°"
+        text += f"، المئين 95 {ordered[min(len(ordered) - 1, int(0.95 * len(ordered)))]:.2f}{unit}"
     return text
 
 
@@ -985,16 +1154,25 @@ def report_text(results, title):
                  f"بلا قراءة للدور {turns['untagged']}.")
     contacts = [c for r in results for c in r["contacts"]]
     lines.append("")
-    lines.append("الخط المتوقع مقابل المرصود للبيضاء (الخطأ المطلق لزاوية الخروج):")
-    for order in (1, 2, 3):
-        values = [c["abs_error_deg"] for c in contacts if c["order"] == order and "abs_error_deg" in c]
-        failures = sum(c["status"] == WRONG for c in contacts if c["order"] == order)
-        lines.append(f"  الارتداد {order}: {stats_text(values)} | فشل صريح {failures}")
+    lines.append("الخط المرسوم مقابل مسار البيضاء المقاس، حتى أول كرة تصدمها البيضاء:")
+    launches = [x["abs_error_deg"] for r in results for x in r.get("launches", [])]
+    lines.append(f"  اتجاه الانطلاق (الخطأ المطلق): {stats_text(launches)}")
+    for order in range(1, MAX_RAILS + 1):
+        rows = [c for c in contacts if c["order"] == order]
+        angles = [c["abs_error_deg"] for c in rows if "abs_error_deg" in c]
+        points = [c["point_px"] for c in rows if "point_px" in c]
+        failures = sum(c["status"] == WRONG for c in rows)
+        after_ball = sum(c["status"] == AFTER_BALL for c in rows)
+        lines.append(f"  الارتداد {order}: نقطة اللمس {stats_text(points, ' بكسل')} | زاوية الخروج "
+                     f"{stats_text(angles)} | فشل صريح {failures} | بعد اصطدام بكرة {after_ball}")
     for label, key in (("حسب القوة", "power_band"), ("حسب السبين الجانبي", "spin_band")):
-        lines.append(f"  {label}:")
+        lines.append(f"  {label} (زاوية الخروج):")
         for band in sorted({c[key] for c in contacts if key in c}):
-            values = [c["abs_error_deg"] for c in contacts if c.get(key) == band and "abs_error_deg" in c]
-            lines.append(f"    {band}: {stats_text(values)}")
+            for order in range(1, MAX_RAILS + 1):
+                values = [c["abs_error_deg"] for c in contacts
+                          if c.get(key) == band and c["order"] == order and "abs_error_deg" in c]
+                if values:
+                    lines.append(f"    {band}، الارتداد {order}: {stats_text(values)}")
     for c in contacts:
         if c["status"] == WRONG:
             lines.append(f"  فشل صريح: {c['match_name']}، الحركة {c['motion']} الارتداد {c['order']}: {c['reason']} "
@@ -1012,8 +1190,9 @@ def report_text(results, title):
     lines.append("")
     lines.append("خريطة التغطية (عدد الارتدادات المرصودة لكل جدار وترتيب):")
     for name in SEGMENTS:
-        counts = [sum(r["coverage"][name][str(k)] for r in results) for k in (1, 2, 3)]
-        lines.append(f"  {name}: " + " | ".join(f"{k}: {c if c else NOT_MEASURED}" for k, c in zip((1, 2, 3), counts)))
+        orders = range(1, MAX_RAILS + 1)
+        counts = [sum(r["coverage"][name].get(str(k), 0) for r in results) for k in orders]
+        lines.append(f"  {name}: " + " | ".join(f"{k}: {c if c else NOT_MEASURED}" for k, c in zip(orders, counts)))
     if not all(r.get("middle_known") for r in results):
         lines.append("  الجداران الجانبيان بلا تقسيم أعلى/أسفل حين لا توجد ضربة محفوظة تعطي حدود الطاولة.")
     return "\n".join(lines) + "\n"

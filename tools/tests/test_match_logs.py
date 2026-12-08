@@ -329,14 +329,18 @@ class AnalyseTests(unittest.TestCase):
         self.assertEqual(match_logs.analyse(self.tree.out)["changed"], [1])
 
     def test_wrong_wall_is_explicit_failure(self):
+        # Drawn: right rail, then top. The ball went from the right rail to
+        # the bottom one (y 1300, where another player's guide met it).
         block = motion(1, 4.9, 6.0, "saved 1")[:1] + [turn(1)] + [
             "predicted,1,cue,0,start,-1,540.00,1000.00",
             "predicted,1,cue,1,wall,1,700.00,960.00",
             "predicted,1,cue,2,wall,2,600.00,700.00",
-            "predicted,1,cue,3,rest,-1,500.00,800.00",
-            "point,1,4.9000,540.00,1000.00", "point,1,5.6000,500.00,800.00",
-            "wall,1,1,1,5.1000,700.00,960.00", "wall,1,2,3,5.4000,600.00,1300.00"]
-        self.one_match([block])
+            "predicted,1,cue,3,rest,-1,500.00,800.00"]
+        block += [f"point,1,{t:.4f},{x:.2f},{y:.2f}"
+                  for t, x, y in sampled([(540, 1000), (700, 960), (600, 1300), (560, 1240)])]
+        other = motion(2, 20.0, 21.0, "saved 2", owner="other")[:1] + [
+            "predicted,2,cue,0,start,-1,500.00,1100.00", "predicted,2,cue,1,wall,3,520.00,1300.00"]
+        self.one_match([block, other], shots=((1, 5.0), (2, 20.1)))
         result = match_logs.analyse_match(match_logs.discover(self.tree.out)[1])
         contacts = result["contacts"]
         self.assertEqual([c["order"] for c in contacts], [1, 2])
@@ -347,7 +351,10 @@ class AnalyseTests(unittest.TestCase):
         # The "دورك" badge settled motion 1 as the owner's. Motion 2 was
         # another player's, 3 unsettled (the badge unclear in the second
         # before it) and 4 logged before the turn was read: none is compared.
-        blocks = [motion(1, 2.0, 3.0, "saved 1", walls=(1,)),
+        # Every motion's ball came off the right rail (x 700).
+        rolled = [f"point,1,{t:.4f},{x:.2f},{y:.2f}" for t, x, y in
+                  sampled([(540, 1000), (700, 960), (560, 900)], start=2.0)]
+        blocks = [motion(1, 2.0, 3.0, "saved 1", walls=(1,)) + rolled,
                   motion(2, 10.0, 11.0, "saved 2", walls=(1,), owner="other"),
                   motion(3, 20.0, 21.0, "saved 3", walls=(1,), owner="unsettled"),
                   motion(4, 30.0, 31.0, "saved 4", walls=(1,), owner=None)]
@@ -432,6 +439,139 @@ class AnalyseTests(unittest.TestCase):
         objects = self.object_scene(6.2, 6.6, 5.4, 15.0)
         self.assertEqual(len(objects), 1)
         self.assertNotEqual(objects[0]["status"], match_logs.COMPARED)
+
+
+def sampled(corners, step=15.0, start=4.9, dt=0.02):
+    """Samples every `step` px along a polyline, as the tracker logs a rolling ball."""
+    points, t = [], start
+    for (x0, y0), (x1, y1) in zip(corners, corners[1:]):
+        length = math.hypot(x1 - x0, y1 - y0)
+        n = max(1, int(length // step))
+        for k in range(n):
+            points.append((t, x0 + (x1 - x0) * k / n, y0 + (y1 - y0) * k / n))
+            t += dt
+    points.append((t, *corners[-1]))
+    return points
+
+
+def path_motion(mid, predicted, corners, walls=(), power="0.6500", spin=("0.0100", "0.0000")):
+    """A motion whose cue ball rolls through `corners`; predicted rows are (kind, wall, x, y) from the start."""
+    points = sampled(corners)
+    lines = [f"motion,{mid},{points[0][0]:.4f},{points[-1][0]:.4f},20.00,350.5400,0.3100,{power},{spin[0]},"
+             f"{spin[1]},dial,,0.3000,saved 1", turn(mid)]
+    lines += [f"predicted,{mid},cue,{k},{kind},{wall},{x:.2f},{y:.2f}"
+              for k, (kind, wall, x, y) in enumerate(predicted)]
+    lines += [f"point,{mid},{t:.4f},{x:.2f},{y:.2f}" for t, x, y in points]
+    lines += [f"wall,{mid},{k + 1},{w},{points[0][0] + 0.1 * (k + 1):.4f},{x:.2f},{y:.2f}"
+              for k, (w, x, y) in enumerate(walls)]
+    return lines
+
+
+# Ball-centre lines of the rails in these scenes: left x 100, right x 900,
+# top y 200, bottom y 1800.
+RAILS = [("wall", 0, 100.0, 900.0), ("wall", 1, 900.0, 900.0), ("wall", 2, 500.0, 200.0),
+         ("wall", 3, 500.0, 1800.0)]
+
+
+def analysed(blocks):
+    motions = match_logs.parse_motions("\n".join(["plato-motions-v1"] + [row for b in blocks for row in b]))
+    lines = match_logs.cushion_lines(motions + match_logs.parse_motions(
+        "\n".join(["plato-motions-v1", "motion,99,0,1,20,0,0,,,,,,,x"]
+                  + [f"predicted,99,cue,{k + 1},{kind},{w},{x},{y}" for k, (kind, w, x, y) in enumerate(RAILS)])))
+    return {m.id: match_logs.compare_cue(m, 20.0, lines) for m in motions}
+
+
+class CuePathTests(unittest.TestCase):
+    def test_exit_is_measured_before_a_ball_contact(self):
+        # Rail at (100, 800), then the cue reaches a ball at (500, 600) and
+        # turns off toward (560, 700). The exit is the leg before the ball:
+        # from the rail to where the cue stopped is 14 degrees off it.
+        block = path_motion(1, [("start", -1, 300, 1000), ("wall", 0, 100, 800), ("ball", -1, 500, 600)],
+                            [(300, 1000), (100, 800), (500, 600), (560, 700)], walls=[(0, 100, 800)])
+        rows = analysed([block])[1]
+        self.assertEqual(rows[0]["status"], match_logs.COMPARED)
+        self.assertLess(rows[0]["abs_error_deg"], 0.5)
+        self.assertLess(rows[0]["point_px"], 2.0)
+
+    def test_rail_the_tracker_missed_is_still_compared(self):
+        # The live tracker logged no contact (frames skipped near the rail);
+        # the measured path still turns at the rail.
+        block = path_motion(1, [("start", -1, 300, 1000), ("wall", 0, 100, 800), ("ball", -1, 500, 600)],
+                            [(300, 1000), (100, 800), (500, 600), (560, 700)])
+        rows = analysed([block])[1]
+        self.assertEqual(rows[0]["status"], match_logs.COMPARED)
+        self.assertEqual(rows[0]["observed_wall"], 0)
+
+    def test_four_rails_are_compared(self):
+        corners = [(500, 1000), (900, 700), (600, 200), (100, 700), (400, 1800), (600, 1400)]
+        predicted = [("start", -1, 500, 1000), ("wall", 1, 900, 700), ("wall", 2, 600, 200),
+                     ("wall", 0, 100, 700), ("wall", 3, 400, 1800), ("rest", -1, 600, 1400)]
+        rows = analysed([path_motion(1, predicted, corners)])[1]
+        self.assertEqual([r["order"] for r in rows], [1, 2, 3, 4])
+        self.assertEqual([r["status"] for r in rows], [match_logs.COMPARED] * 4)
+        self.assertTrue(all(r["abs_error_deg"] < 0.5 and r["point_px"] < 2.0 for r in rows))
+
+    def test_second_rail_exit_error_is_measured(self):
+        # The drawn path leaves the top rail toward (100, 700); the ball went
+        # to (100, 760): the second exit is off by the angle between them.
+        predicted = [("start", -1, 500, 1000), ("wall", 1, 900, 700), ("wall", 2, 600, 200),
+                     ("wall", 0, 100, 700), ("rest", -1, 300, 900)]
+        corners = [(500, 1000), (900, 700), (600, 200), (100, 760), (300, 960)]
+        rows = analysed([path_motion(1, predicted, corners)])[1]
+        expected = match_logs.signed_angle_difference(match_logs.direction_deg((600, 200), (100, 700)),
+                                                      match_logs.direction_deg((600, 200), (100, 760)))
+        self.assertAlmostEqual(rows[1]["error_deg"], expected, delta=0.3)
+        self.assertAlmostEqual(rows[2]["point_px"], 60.0, delta=2.0)
+
+    def test_rails_after_a_ball_contact_are_not_compared(self):
+        # The drawn path has two rails; the cue met a ball at (600, 450)
+        # between them and went elsewhere.
+        predicted = [("start", -1, 500, 1000), ("wall", 1, 900, 700), ("wall", 2, 600, 200),
+                     ("rest", -1, 300, 500)]
+        corners = [(500, 1000), (900, 700), (700, 366.7), (400, 500)]
+        rows = analysed([path_motion(1, predicted, corners)])[1]
+        self.assertEqual(rows[0]["status"], match_logs.COMPARED)
+        self.assertEqual(rows[1]["status"], match_logs.AFTER_BALL)
+
+    def test_a_different_wall_is_an_explicit_failure(self):
+        predicted = [("start", -1, 500, 1000), ("wall", 1, 900, 700), ("wall", 2, 600, 200)]
+        corners = [(500, 1000), (900, 700), (300, 1800), (200, 1500)]
+        rows = analysed([path_motion(1, predicted, corners)])[1]
+        self.assertEqual(rows[0]["status"], match_logs.COMPARED)
+        self.assertEqual(rows[1]["status"], match_logs.WRONG)
+        self.assertEqual(rows[1]["observed_wall"], 3)
+
+    def test_ball_that_stops_short_of_the_rail_is_an_explicit_failure(self):
+        predicted = [("start", -1, 500, 1000), ("wall", 1, 900, 700), ("wall", 2, 600, 200)]
+        corners = [(500, 1000), (900, 700), (750, 450)]
+        rows = analysed([path_motion(1, predicted, corners)])[1]
+        self.assertEqual(rows[1]["status"], match_logs.WRONG)
+        self.assertEqual(rows[1]["reason"], "ارتداد مفقود")
+
+    def test_a_fast_ball_seen_once_on_each_side_of_the_rail(self):
+        # Full power: about 100 px between frames, the last sample before the
+        # rail 30 px short of it and the first after it 75 px away.
+        predicted = [("start", -1, 500, 1000), ("wall", 1, 900, 600), ("wall", 2, 500, 200)]
+        corners = [(500, 1000), (900, 600), (500, 200), (300, 400)]
+        block = path_motion(1, predicted, corners)
+        points = [(4.90, 500, 1000), (4.92, 600, 900), (4.94, 700, 800), (4.96, 800, 700), (4.98, 870, 630),
+                  (5.00, 850, 550), (5.02, 750, 450), (5.04, 650, 350), (5.06, 550, 250), (5.08, 480, 220),
+                  (5.10, 400, 300), (5.12, 300, 400)]
+        block = [r for r in block if not r.startswith("point,")] + [
+            f"point,1,{t:.4f},{x:.2f},{y:.2f}" for t, x, y in points]
+        rows = analysed([block])[1]
+        self.assertEqual(rows[0]["status"], match_logs.COMPARED)
+        self.assertLess(rows[0]["point_px"], 3.0)
+        self.assertLess(rows[0]["abs_error_deg"], 0.5)
+
+    def test_launch_direction_against_the_drawn_first_leg(self):
+        block = path_motion(1, [("start", -1, 300, 1000), ("wall", 0, 100, 800), ("ball", -1, 500, 600)],
+                            [(300, 1000), (100, 810), (500, 610)])
+        motions = match_logs.parse_motions("\n".join(["plato-motions-v1"] + block))
+        lines = match_logs.cushion_lines(motions)
+        expected = match_logs.signed_angle_difference(match_logs.direction_deg((300, 1000), (100, 800)),
+                                                      match_logs.direction_deg((300, 1000), (100, 810)))
+        self.assertAlmostEqual(match_logs.launch_error(motions[0], lines), expected, delta=0.2)
 
 
 class GlossTests(unittest.TestCase):
