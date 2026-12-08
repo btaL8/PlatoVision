@@ -281,9 +281,21 @@ struct LiveShotLearner::State
             // the tracker missed, often at full charge.
             s.firstRailSeen = turnDegrees(unit(sample.impactPosition - s.origin), in) <= firstRailDegrees;
         }
-        const cv::Point2f mirror = in - n * (2.0f * in.dot(n));
-        const auto beforeSpin = ReboundCalibration::adjustDirection(mirror, n, k, &s.firstNormal, s.power, s.rebound, s.spin);
-        const auto law = ReboundCalibration::applySideSpin(beforeSpin, n, s.spin, k);
+        // The engine's rebound for this contact: cushion friction before the
+        // cue ball meets a ball, a mirror and the side-spin turn after it.
+        cv::Point2f beforeSpin, law;
+        if (!s.afterBall)
+        {
+            const auto cue = ReboundCalibration::cueRebound(in, n, s.spin, s.rebound);
+            beforeSpin = cue.withoutSpin;
+            law = cue.direction;
+        }
+        else
+        {
+            const cv::Point2f mirror = in - n * (2.0f * in.dot(n));
+            beforeSpin = ReboundCalibration::adjustDirection(mirror, n, k, &s.firstNormal, s.power, s.rebound, s.spin);
+            law = ReboundCalibration::applySideSpin(beforeSpin, n, s.spin, k);
+        }
         const double measured = ReboundLearning::signedOut(out, n, in);
         const double lawOut = ReboundLearning::signedOut(law, n, in);
         const double speedIn = cv::norm(sample.incomingVelocity) / h;

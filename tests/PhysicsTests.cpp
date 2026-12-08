@@ -747,6 +747,167 @@ TEST(later_running_spin_fades_with_the_rebound_angle)
     CHECK_NEAR(straight.dot(tangent) / straight.dot(normal), -mirrored.dot(tangent) / mirrored.dot(normal), 1e-5);
 }
 
+namespace
+{
+    // The cue ball's rebounds of one stroke, from the measured incoming
+    // direction at each rail: the signed angle of each rebound from the
+    // normal, positive toward the rail's tangent (normal.y, -normal.x).
+    struct Rail { cv::Point2f normal; cv::Point2f incoming; };
+
+    std::vector<double> cueRebounds(const std::vector<Rail>& rails, float dial, bool withoutSpin = false)
+    {
+        ReboundCalibration::ReboundState state;
+        std::vector<double> angles;
+        for (const auto& rail : rails)
+        {
+            const auto in = rail.incoming * (1.0f / static_cast<float>(cv::norm(rail.incoming)));
+            const auto rebound = ReboundCalibration::cueRebound(in, rail.normal, dial, state);
+            const auto out = withoutSpin ? rebound.withoutSpin : rebound.direction;
+            const cv::Point2f tangent(rail.normal.y, -rail.normal.x);
+            angles.push_back(std::atan2(out.dot(tangent), out.dot(rail.normal)) * 180.0 / CV_PI);
+        }
+        return angles;
+    }
+
+    cv::Point2f arriving(cv::Point2f normal, double degrees)
+    {
+        // Into the rail at `degrees` from its normal, moving along -tangent.
+        const cv::Point2f tangent(normal.y, -normal.x);
+        const float a = float(degrees * CV_PI / 180.0);
+        return -normal * std::cos(a) - tangent * std::sin(a);
+    }
+}
+
+TEST(cue_rebound_without_spin_keeps_the_measured_first_rail_share)
+{
+    // A center-spin first rebound keeps the share of the slope the tracker
+    // measured: 0.887 at 50.5 and 0.890 at 51.2 degrees (قيم-0035), about
+    // 0.68 while the ball still grips the cushion (20 degrees).
+    const cv::Point2f right(-1, 0);
+    const auto share = [&](double degrees)
+    {
+        // The ball arrives moving along -tangent and leaves the same way.
+        const double out = -cueRebounds({ { right, arriving(right, degrees) } }, 0.0f)[0];
+        return std::tan(out * CV_PI / 180.0) / std::tan(degrees * CV_PI / 180.0);
+    };
+    CHECK_NEAR(share(50.5), 0.887, 0.005);
+    CHECK_NEAR(share(51.2), 0.890, 0.005);
+    CHECK_NEAR(share(20.0), 0.68, 0.02);
+    // Straight into a rail, straight back.
+    CHECK_NEAR(cueRebounds({ { right, arriving(right, 0.0) } }, 0.0f)[0], 0.0, 1e-4);
+}
+
+TEST(check_spin_leaves_a_sliding_rebound_as_without_spin)
+{
+    // Six strokes on the right rail at 43.5-43.7 degrees with check spin
+    // (dial -0.31 to -0.58, قيم-0034, قيم-0035) left 0.03 degrees from where
+    // a center ball goes: the cushion already slides the ball as far as it can.
+    // They arrived moving right and down the screen (قيم-0035 stroke 11).
+    const cv::Point2f right(-1, 0);
+    for (const float dial : { -0.31f, -0.47f, -0.58f })
+    {
+        const std::vector<Rail> rails{ { right, { 0.722861f, 0.690993f } } };
+        CHECK_NEAR(cueRebounds(rails, dial)[0], cueRebounds(rails, 0.0f)[0], 0.1);
+    }
+}
+
+TEST(side_spin_turns_a_straight_rebound_toward_its_side)
+{
+    // Twenty strokes into a rail within 3 degrees of the normal with full
+    // spin came back 8-13 degrees to the spin's side, whichever side the
+    // ball arrived from.
+    const cv::Point2f left(1, 0);
+    const double plus = cueRebounds({ { left, arriving(left, 0.0) } }, 0.6f)[0];
+    const double minus = cueRebounds({ { left, arriving(left, 0.0) } }, -0.6f)[0];
+    CHECK(std::abs(plus) > 8.0 && std::abs(plus) < 13.0);
+    CHECK_NEAR(plus, -minus, 1e-4);
+    // قيم-0030 stroke 15: 0.55 degrees off the left rail's normal, dial 0.60.
+    CHECK_NEAR(cueRebounds({ { left, { -0.999953f, 0.009666f } } }, 0.6011f)[0], 11.07, 0.5);
+}
+
+TEST(cue_rebound_carries_the_spin_from_rail_to_rail)
+{
+    // Whole measured strokes, each rail from the incoming direction the
+    // tracker saw there; the spin the cushions leave goes on to the next rail.
+    // قيم-0035 stroke 11: right, bottom, left rails, check spin -0.58.
+    const auto d6 = cueRebounds({ { { -1, 0 }, { 0.722861f, 0.690993f } },
+        { { 0, -1 }, { -0.779252f, 0.626711f } }, { { 1, 0 }, { -0.742488f, -0.66986f } } }, -0.5796f);
+    CHECK_NEAR(d6[0], 38.81, 0.3);
+    CHECK_NEAR(d6[1], 47.94, 0.3);
+    CHECK_NEAR(d6[2], 36.78, 0.3);
+    // قيم-0036 stroke 4, the same path mirrored (left, bottom, right) with
+    // right spin, where the earlier law drew the first rebound 4 degrees narrow.
+    const auto mirror = cueRebounds({ { { 1, 0 }, { -0.785349f, 0.619053f } },
+        { { 0, -1 }, { 0.846898f, 0.531755f } }, { { -1, 0 }, { 0.828807f, -0.559535f } } }, 0.6007f);
+    CHECK_NEAR(mirror[0], -32.12, 0.3);
+    CHECK_NEAR(mirror[1], -55.98, 0.3);
+    CHECK_NEAR(mirror[2], -27.01, 0.3);
+    // قيم-0036 stroke 44: check spin into the right rail at 26 degrees, then
+    // running spin on the left rail (4-6 degrees off with the earlier laws).
+    const auto narrow = cueRebounds({ { { -1, 0 }, { 0.899962f, 0.435968f } },
+        { { 1, 0 }, { -0.956375f, 0.292142f } }, { { 0, -1 }, { 0.91522f, 0.402954f } },
+        { { -1, 0 }, { 0.910539f, -0.413424f } } }, -0.5803f);
+    CHECK_NEAR(narrow[0], 16.99, 0.3);
+    CHECK_NEAR(narrow[1], -23.76, 0.5);
+    CHECK_NEAR(narrow[2], -65.58, 0.3);
+    CHECK_NEAR(narrow[3], -29.17, 0.6);
+}
+
+TEST(cue_rebound_mirrors_with_the_table)
+{
+    // The same stroke reflected left to right, with the spin reversed, comes
+    // off every rail at the reflected angle.
+    const auto reflect = [](cv::Point2f v) { return cv::Point2f(-v.x, v.y); };
+    const std::vector<Rail> path{ { { -1, 0 }, arriving({ -1, 0 }, 37.0) }, { { 0, 1 }, { -0.6f, -0.8f } },
+        { { 1, 0 }, { -0.7f, 0.714f } } };
+    std::vector<Rail> mirrored;
+    for (const auto& rail : path)
+        mirrored.push_back({ reflect(rail.normal), reflect(rail.incoming) });
+    for (const float dial : { 0.0f, 0.35f, -0.6f })
+    {
+        const auto a = cueRebounds(path, dial), b = cueRebounds(mirrored, -dial);
+        for (std::size_t i = 0; i < a.size(); ++i)
+            CHECK_NEAR(a[i], -b[i], 1e-3);
+    }
+}
+
+TEST(cue_rebound_without_spin_is_the_same_stroke_struck_at_the_center)
+{
+    // The spin-free rebound the live learner compares against is what the
+    // same stroke would do with the dial at the center.
+    const std::vector<Rail> path{ { { -1, 0 }, arriving({ -1, 0 }, 37.0) }, { { 0, 1 }, { -0.6f, -0.8f } },
+        { { 1, 0 }, { -0.7f, 0.714f } } };
+    const auto plain = cueRebounds(path, 0.0f);
+    const auto spun = cueRebounds(path, 0.6f, true);
+    for (std::size_t i = 0; i < plain.size(); ++i)
+        CHECK_NEAR(spun[i], plain[i], 1e-4);
+    // A dial reading under 0.025 is the center.
+    const auto quiet = cueRebounds(path, 0.02f);
+    for (std::size_t i = 0; i < plain.size(); ++i)
+        CHECK_NEAR(quiet[i], plain[i], 1e-4);
+}
+
+TEST(engine_draws_the_cue_ball_off_a_rail_with_the_cue_rebound)
+{
+    const auto table = referenceTable();
+    const auto start = tableCenter(table) + cv::Point2f(0, 250);
+    const cv::Point2f aim = cv::Point2f(1.0f, 0.8f) * (1.0f / std::hypot(1.0f, 0.8f));
+    for (const float dial : { 0.0f, 0.6f, -0.58f })
+    {
+        const auto result = PhysicsEngine{}.predict(table, { ball(start, true) }, aimAlong(start, aim),
+            std::nullopt, PredictionScope::Full, nullptr, dial);
+        CHECK(result.cuePath.size() >= 3);
+        CHECK(result.cuePath[0].endType == CollisionType::Cushion);
+        ReboundCalibration::ReboundState state;
+        const auto first = ReboundCalibration::cueRebound(aim, result.cuePath[0].contactNormal, dial, state);
+        CHECK_NEAR(unit(result.cuePath[1]).x, first.direction.x, 1e-4);
+        CHECK_NEAR(unit(result.cuePath[1]).y, first.direction.y, 1e-4);
+        const auto second = ReboundCalibration::cueRebound(first.direction, result.cuePath[1].contactNormal, dial, state);
+        CHECK_NEAR(unit(result.cuePath[2]).x, second.direction.x, 1e-4);
+        CHECK_NEAR(unit(result.cuePath[2]).y, second.direction.y, 1e-4);
+    }
+}
+
 TEST(invalid_power_is_ignored)
 {
     const cv::Rect2f bounds(0, 0, 600, 1200);

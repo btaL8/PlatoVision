@@ -487,7 +487,21 @@ PhysicsResult PhysicsEngine::predict(
 
                 const cv::Point2f incoming = dir;
                 const auto reflected = reflect(dir, hit.normal);
-                if (scope == PredictionScope::CueAndObject && ignoreA != cueIndex && bounce == 0)
+                // The cue ball's rails before it meets a ball: cushion
+                // friction with the spin carried from rail to rail (measured
+                // only up to the first ball). A live profile rule, where one
+                // is approved, still replaces the spin-free rebound.
+                std::optional<cv::Point2f> profiled;
+                if (profile && firstHit != nullptr)
+                    profiled = profile->rebound(reflected, hit.normal, cushionContacts, previousNormal, shotPower);
+                if (ignoreA == cueIndex && firstHit != nullptr && !profiled)
+                {
+                    const auto cue = ReboundCalibration::cueRebound(incoming, hit.normal, sideSpin, reboundState);
+                    dir = learned
+                        ? learned->apply(cue.withoutSpin, cue.direction, hit.normal, incoming, cushionContacts - 1)
+                        : cue.direction;
+                }
+                else if (scope == PredictionScope::CueAndObject && ignoreA != cueIndex && bounce == 0)
                     dir = ReboundCalibration::adjustFirstObjectDirection(reflected, hit.normal);
                 else
                     dir = ReboundCalibration::adjustDirection(reflected, hit.normal, bounce,
@@ -495,11 +509,9 @@ PhysicsResult PhysicsEngine::predict(
                         shotPower, reboundState, ignoreA == cueIndex ? sideSpin : 0.0f,
                         ignoreA == cueIndex);
 
-                if (profile && firstHit != nullptr)
-                    if (auto adjusted = profile->rebound(reflected, hit.normal,
-                        cushionContacts, previousNormal, shotPower))
-                        dir = *adjusted;
-                if (ignoreA == cueIndex)
+                if (profiled)
+                    dir = *profiled;
+                if (ignoreA == cueIndex && (firstHit == nullptr || profiled))
                 {
                     const cv::Point2f beforeSpin = dir;
                     dir = ReboundCalibration::applySideSpin(dir, hit.normal, sideSpin, cushionContacts - 1);

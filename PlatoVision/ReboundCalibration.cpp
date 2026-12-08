@@ -790,4 +790,64 @@ namespace ReboundCalibration
         }
         return std::nullopt;
     }
+
+    namespace
+    {
+        // The cue ball against a cushion, fitted (least squares, soft L1) to
+        // 683 owner rebounds of 242 strokes on rails 1-5: قيم-0026 to قيم-0036
+        // and the side/top spin clips. Each match held out in turn, the share
+        // of rebounds off by a degree or more fell from 19% (the laws before
+        // it) to 6%, on every rail order; fitted on 0026-0036 alone it took
+        // the 0001-0025 spin clips from 24% to 10%. No center-spin bias by
+        // rail or power (about -0.1 degrees).
+        constexpr float CUE_RESTITUTION = 0.9494f;
+        constexpr float CUE_FRICTION = 0.1915f;
+        // The rubbing that stops the slide changes the spin's surface speed
+        // this many times as much as it changes the ball's own speed along
+        // the rail (a solid ball would give 2.5).
+        constexpr float CUE_SPIN_COUPLING = 1.702f;
+        // Surface speed at a full dial, in units of the ball's speed; the
+        // sign makes a right dial (positive) turn the ball to its right.
+        constexpr float CUE_SPIN_PER_DIAL = -1.3772f;
+        // The dial eases out of its center noise over this much travel, as in
+        // applySideSpin.
+        constexpr float CUE_SPIN_EASE = 0.055f;
+
+        cv::Point2f rubAgainstCushion(cv::Point2f incoming, cv::Point2f normal, float& spin)
+        {
+            const cv::Point2f tangent(normal.y, -normal.x);
+            const float along = incoming.dot(tangent);
+            const float into = -incoming.dot(normal);
+            if (!(into > 0.0f))
+                return incoming;
+            const float slide = along + spin;
+            const float stop = std::abs(slide) / (1.0f + CUE_SPIN_COUPLING);
+            const float rub = -std::copysign((std::min)(stop, CUE_FRICTION * into), slide);
+            const cv::Point2f out = tangent * (along + rub) + normal * (CUE_RESTITUTION * into);
+            const float speed = static_cast<float>(cv::norm(out));
+            spin = (spin + CUE_SPIN_COUPLING * rub) / speed;
+            return out * (1.0f / speed);
+        }
+    }
+
+    CueRebound cueRebound(cv::Point2f incoming, cv::Point2f normal, float sideSpin, ReboundState& state)
+    {
+        if (!state.cueSpin)
+        {
+            const float dial = std::isfinite(sideSpin) ? std::clamp(sideSpin, -1.0f, 1.0f) : 0.0f;
+            const float weight = std::clamp(
+                (std::abs(dial) - SIDE_SPIN_CENTER_NOISE) / CUE_SPIN_EASE, 0.0f, 1.0f);
+            state.cueSpin = CUE_SPIN_PER_DIAL * dial * weight;
+            state.cueSpinWithoutDial = 0.0f;
+        }
+        const float length = static_cast<float>(cv::norm(incoming));
+        if (!(length > 0.0f))
+            return { incoming, incoming };
+        const cv::Point2f in = incoming * (1.0f / length);
+        float spin = *state.cueSpin;
+        const cv::Point2f direction = rubAgainstCushion(in, normal, spin);
+        state.cueSpin = spin;
+        const cv::Point2f withoutSpin = rubAgainstCushion(in, normal, state.cueSpinWithoutDial);
+        return { direction, withoutSpin };
+    }
 }

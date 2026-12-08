@@ -243,14 +243,16 @@ namespace
             const auto& observed = replay.contacts[i];
             const auto reflected = observed.incoming -
                 observed.normal * (2.0f * observed.incoming.dot(observed.normal));
-            auto isolated = ReboundCalibration::adjustDirection(
-                reflected, observed.normal, static_cast<int>(i), &replay.contacts.front().normal,
-                replay.power, state, replay.sideSpin);
+            std::optional<cv::Point2f> profiled;
             if (profile)
-                if (auto adjusted = profile->rebound(reflected, observed.normal, static_cast<int>(i + 1),
-                    i == 0 ? cv::Point2f{} : replay.contacts[i - 1].normal, replay.power))
-                    isolated = *adjusted;
-            isolated = ReboundCalibration::applySideSpin(isolated, observed.normal, replay.sideSpin, static_cast<int>(i));
+                profiled = profile->rebound(reflected, observed.normal, static_cast<int>(i + 1),
+                    i == 0 ? cv::Point2f{} : replay.contacts[i - 1].normal, replay.power);
+            // As the engine draws it: cushion friction, unless a profile rule
+            // replaces the spin-free rebound.
+            auto isolated = ReboundCalibration::cueRebound(
+                observed.incoming, observed.normal, replay.sideSpin, state).direction;
+            if (profiled)
+                isolated = ReboundCalibration::applySideSpin(*profiled, observed.normal, replay.sideSpin, static_cast<int>(i));
             const auto& check = checks[i];
             const auto printComparison = [](const ContactCheck& item)
             {

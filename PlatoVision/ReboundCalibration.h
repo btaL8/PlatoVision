@@ -20,7 +20,28 @@ namespace ReboundCalibration
         // Right-angle turns in a row up to the last straight rail (a side
         // rail then an end rail or the reverse); -1 after anything else.
         int cornerRun = -1;
+        // The cue ball's side spin as the speed its surface slides along a
+        // cushion's tangent, in units of the ball's speed (cueRebound): for
+        // the stroke as struck, and for the same stroke at the dial's center.
+        std::optional<float> cueSpin;
+        float cueSpinWithoutDial = 0.0f;
     };
+
+    struct CueRebound
+    {
+        cv::Point2f direction;
+        // The same contact for the stroke struck without side spin.
+        cv::Point2f withoutSpin;
+    };
+
+    // The cue ball's rebound off a cushion as friction at the contact: the
+    // cushion returns `RESTITUTION` of the speed into it and rubs the ball
+    // along it until its surface stops sliding there, by at most `FRICTION`
+    // of that speed. The side spin is what slides the surface besides the
+    // ball's own motion; the rubbing changes it, and it goes on to the next
+    // rail. `incoming` is the unit direction into the rail, `normal` points
+    // into the table, `sideSpin` is the dial reading of the stroke.
+    CueRebound cueRebound(cv::Point2f incoming, cv::Point2f normal, float sideSpin, ReboundState& state);
 
     ContactBounds contactBounds(const cv::Rect& tableRect);
 
