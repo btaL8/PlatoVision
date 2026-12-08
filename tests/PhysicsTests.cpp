@@ -308,8 +308,7 @@ TEST(shot_power_limits_rolling_distance_with_cushion_loss)
     const auto table = referenceTable();
     // Offset from the middle so the ball meets the rail rather than a side pocket.
     const auto start = tableCenter(table) + cv::Point2f(0, 250);
-    // Weak enough that the ball stops before the far rail now that a rail
-    // takes no share of the distance budget.
+    // Weak enough that the ball stops before the far rail.
     constexpr float power = 0.35f;
     const auto travel = ReboundCalibration::shotTravelDistance(table.powerReferenceBounds, power);
     CHECK(travel.has_value());
@@ -320,7 +319,13 @@ TEST(shot_power_limits_rolling_distance_with_cushion_loss)
     CHECK(result.cuePath.size() == 2);
     CHECK(result.cuePath[0].endType == CollisionType::Cushion);
     CHECK(result.cuePath[1].endType == CollisionType::Rest);
-    const float expected = (*travel - length(result.cuePath[0])) * ReboundCalibration::cushionTravelRetention();
+    // Straight into the rail and back: the rail keeps the cushion's share
+    // of the speed, and the distance that speed rolls.
+    ReboundCalibration::ReboundState state;
+    const float share = ReboundCalibration::cueRebound({1, 0}, result.cuePath[0].contactNormal, 0.0f, state).speedShare;
+    const float expected = ReboundCalibration::travelAfterCushion(
+        *travel - length(result.cuePath[0]), share, table.powerReferenceBounds);
+    CHECK(expected < *travel - length(result.cuePath[0]));
     CHECK_NEAR(length(result.cuePath[1]), expected, 0.5);
 }
 
@@ -897,6 +902,52 @@ TEST(cue_rebound_without_spin_is_the_same_stroke_struck_at_the_center)
     const auto quiet = cueRebounds(path, 0.02f);
     for (std::size_t i = 0; i < plain.size(); ++i)
         CHECK_NEAR(quiet[i], plain[i], 1e-4);
+}
+
+TEST(cue_rebound_keeps_the_speed_the_cushion_leaves)
+{
+    // The speed out of the rail as a share of the speed in: the cushion's
+    // return of the speed into it and its rubbing along it.
+    const cv::Point2f right(-1, 0);
+    ReboundCalibration::ReboundState state;
+    CHECK_NEAR(ReboundCalibration::cueRebound(arriving(right, 45.0), right, 0.0f, state).speedShare, 0.8818, 0.001);
+    ReboundCalibration::ReboundState straight;
+    CHECK_NEAR(ReboundCalibration::cueRebound(arriving(right, 0.0), right, 0.0f, straight).speedShare, 0.9494, 0.001);
+}
+
+TEST(a_rail_leaves_the_distance_of_the_speed_it_keeps)
+{
+    // 83 owner strokes that rolled to rest touching no ball (قيم-0026 to
+    // قيم-0036, 79 of them off three rails or more) stopped where the budget
+    // put them when each rail kept 1.0326 times the cushion's speed share.
+    const cv::Rect2f bounds = referenceTable().powerReferenceBounds;
+    CHECK_NEAR(ReboundCalibration::travelAfterCushion(1000.0f, 0.8818f, bounds),
+        ReboundCalibration::travelAfterImpact(1000.0f, 0.8818f * 1.0326f, bounds), 0.01);
+    // A share the factor would take past 1 keeps the whole distance.
+    CHECK_NEAR(ReboundCalibration::travelAfterCushion(1000.0f, 0.99f, bounds), 1000.0f, 0.01);
+}
+
+TEST(the_line_spends_the_speed_each_rail_takes)
+{
+    const auto table = referenceTable();
+    const auto start = tableCenter(table) + cv::Point2f(0, 250);
+    const cv::Point2f aim = cv::Point2f(1.0f, 0.8f) * (1.0f / std::hypot(1.0f, 0.8f));
+    const float power = 0.9f;
+    const auto result = PhysicsEngine{}.predict(table, { ball(start, true) }, aimAlong(start, aim), power,
+        PredictionScope::CueAndObject, nullptr, 0.0f);
+    CHECK(result.cuePath.size() >= 3);
+    CHECK(result.cuePath.back().endType == CollisionType::Rest);
+    float remaining = *ReboundCalibration::shotTravelDistance(table.powerReferenceBounds, power);
+    ReboundCalibration::ReboundState state;
+    for (std::size_t i = 0; i + 1 < result.cuePath.size(); ++i)
+    {
+        const auto& leg = result.cuePath[i];
+        remaining -= static_cast<float>(cv::norm(leg.end - leg.start));
+        const auto rebound = ReboundCalibration::cueRebound(unit(leg), leg.contactNormal, 0.0f, state);
+        remaining = ReboundCalibration::travelAfterCushion(remaining, rebound.speedShare, table.powerReferenceBounds);
+    }
+    const auto& last = result.cuePath.back();
+    CHECK_NEAR(cv::norm(last.end - last.start), remaining, 0.5);
 }
 
 TEST(rail_lines_sit_where_the_cue_ball_turned)

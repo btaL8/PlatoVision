@@ -32,6 +32,8 @@ namespace ReboundCalibration
         cv::Point2f direction;
         // The same contact for the stroke struck without side spin.
         cv::Point2f withoutSpin;
+        // The speed out of the rail as a share of the speed into it.
+        float speedShare = 1.0f;
     };
 
     // The cue ball's rebound off a cushion as friction at the contact: the
@@ -71,6 +73,10 @@ namespace ReboundCalibration
     // cos(cut). The distance comes from the measured cloth slowing, not
     // from kinetic energy.
     float travelAfterImpact(float remaining, float speedShare, const cv::Rect2f& powerReferenceBounds);
+
+    // The distance the cue ball still rolls after a rail that left it
+    // `speedShare` of its speed (CueRebound::speedShare).
+    float travelAfterCushion(float remaining, float speedShare, const cv::Rect2f& powerReferenceBounds);
 
     // The speed, in pixels per second, of a ball that still had `remaining`
     // pixels to roll: the inverse of the cloth slowing above.

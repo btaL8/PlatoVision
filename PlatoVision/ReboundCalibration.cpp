@@ -676,7 +676,10 @@ namespace ReboundCalibration
         // would have carried it) in 132 tracked shots of four recordings,
         // power 0.46-0.98, each recording held out in turn
         // (tools/tests/cue_travel.py --keep=1.0). The budget is spent along
-        // the path; rails take no extra share (see cushionTravelRetention).
+        // the path; the cue ball's rails before a ball keep the distance of
+        // the speed they leave (travelAfterCushion). Its launch speed matched
+        // the speed this budget rolls from within 5% at every charge (126
+        // owner shots, قيم-0026 to قيم-0036).
         constexpr float travelAtZero = -0.24253f;
         constexpr float travelPerPower = 2.54538f;
         constexpr float minMeasuredPower = 0.40f;
@@ -693,7 +696,9 @@ namespace ReboundCalibration
 
     float cushionTravelRetention()
     {
-        // The share of the distance budget left after a rail. The old 0.85939
+        // The share of the distance budget left after a rail for an object
+        // ball, and for the cue ball after a ball (not measured; the cue
+        // ball's rails before a ball use travelAfterCushion). The old 0.85939
         // drew stopped full-power shots about 0.33 table heights short. Seven
         // shots that stopped after 2-5 rails put the best free fit at 1.01-1.06
         // per held-out recording; a rail cannot add travel, so it is held at 1.
@@ -762,6 +767,20 @@ namespace ReboundCalibration
             speedFor(remaining, powerReferenceBounds) * speedShare, powerReferenceBounds));
     }
 
+    float travelAfterCushion(float remaining, float speedShare, const cv::Rect2f& powerReferenceBounds)
+    {
+        // 83 owner strokes that rolled to rest touching no ball (قيم-0026 to
+        // قيم-0036, 79 off three rails or more, charge 0.62-0.98): with the
+        // rails taking nothing the line ran a median 314 px past where the
+        // ball stopped along its path, with the cushion's share as is 111 px
+        // short, and with this factor (fitted, median |log(drawn/real)|) 1 px,
+        // |error| median 19 px and p90 53 px. Each match held out in turn:
+        // 19 and 70 px. The angle fit leaves the speed's scale free; this
+        // sets it from where the balls stopped.
+        constexpr float cushionSpeedFactor = 1.0326f;
+        return travelAfterImpact(remaining, speedShare * cushionSpeedFactor, powerReferenceBounds);
+    }
+
     float arrivalSpeed(float remaining, const cv::Rect2f& powerReferenceBounds)
     {
         if (!(remaining > 0.0f) || !std::isfinite(remaining) ||
@@ -821,18 +840,21 @@ namespace ReboundCalibration
         // applySideSpin.
         constexpr float CUE_SPIN_EASE = 0.055f;
 
-        cv::Point2f rubAgainstCushion(cv::Point2f incoming, cv::Point2f normal, float& spin)
+        // The unit direction out of the rail; `speed` becomes the speed out
+        // as a share of the speed in.
+        cv::Point2f rubAgainstCushion(cv::Point2f incoming, cv::Point2f normal, float& spin, float& speed)
         {
             const cv::Point2f tangent(normal.y, -normal.x);
             const float along = incoming.dot(tangent);
             const float into = -incoming.dot(normal);
+            speed = 1.0f;
             if (!(into > 0.0f))
                 return incoming;
             const float slide = along + spin;
             const float stop = std::abs(slide) / (1.0f + CUE_SPIN_COUPLING);
             const float rub = -std::copysign((std::min)(stop, CUE_FRICTION * into), slide);
             const cv::Point2f out = tangent * (along + rub) + normal * (CUE_RESTITUTION * into);
-            const float speed = static_cast<float>(cv::norm(out));
+            speed = static_cast<float>(cv::norm(out));
             spin = (spin + CUE_SPIN_COUPLING * rub) / speed;
             return out * (1.0f / speed);
         }
@@ -852,10 +874,10 @@ namespace ReboundCalibration
         if (!(length > 0.0f))
             return { incoming, incoming };
         const cv::Point2f in = incoming * (1.0f / length);
-        float spin = *state.cueSpin;
-        const cv::Point2f direction = rubAgainstCushion(in, normal, spin);
+        float spin = *state.cueSpin, speed = 1.0f, speedWithoutSpin = 1.0f;
+        const cv::Point2f direction = rubAgainstCushion(in, normal, spin, speed);
         state.cueSpin = spin;
-        const cv::Point2f withoutSpin = rubAgainstCushion(in, normal, state.cueSpinWithoutDial);
-        return { direction, withoutSpin };
+        const cv::Point2f withoutSpin = rubAgainstCushion(in, normal, state.cueSpinWithoutDial, speedWithoutSpin);
+        return { direction, withoutSpin, speed };
     }
 }

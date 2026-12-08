@@ -497,6 +497,10 @@ PhysicsResult PhysicsEngine::predict(
                 if (ignoreA == cueIndex && firstHit != nullptr && !profiled)
                 {
                     const auto cue = ReboundCalibration::cueRebound(incoming, hit.normal, sideSpin, reboundState);
+                    // The rail keeps only part of the speed, and so of the distance left.
+                    if (remainingTravel)
+                        *remainingTravel = ReboundCalibration::travelAfterCushion(
+                            *remainingTravel, cue.speedShare, powerReferenceBounds);
                     dir = learned
                         ? learned->apply(cue.withoutSpin, cue.direction, hit.normal, incoming, cushionContacts - 1)
                         : cue.direction;
