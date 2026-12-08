@@ -657,6 +657,61 @@ TEST(first_running_spin_peaks_where_the_cushion_starts_to_slide)
     CHECK_NEAR(gain(30.0f, -0.6f), 0.466 * 0.3353, 1e-3);
 }
 
+namespace
+{
+    // Change of the outgoing slope per dial radius at a first contact, for a
+    // spin-free rebound `degrees` from the normal. Positive spin runs (widens).
+    double firstSpinGain(cv::Point2f normal, float degrees, float spin)
+    {
+        const cv::Point2f tangent(normal.y, -normal.x);
+        const float a = float(degrees * CV_PI / 180.0);
+        const cv::Point2f outgoing = normal * std::cos(a) + tangent * std::sin(a);
+        const auto spun = ReboundCalibration::applySideSpin(outgoing, normal, spin, 0);
+        return (spun.dot(tangent) / spun.dot(normal) - outgoing.dot(tangent) / outgoing.dot(normal)) / std::abs(spin);
+    }
+}
+
+TEST(first_check_spin_leaves_the_rebound_alone_from_38_degrees)
+{
+    // قيم-0034 and قيم-0035, sheet drawings 6 and 7: left spin checking on the
+    // right rail at 38.5-40.8 degrees spin-free (dial 0.31-0.58, charge
+    // 0.68-0.98, nine strokes) left exactly where a center ball goes; the
+    // line drew them 1.8-3.4 degrees narrower. A top-rail check at 59.4 and
+    // a left-rail one at 77.8 (قيم-0019, قيم-0016) needed nothing either.
+    const cv::Point2f left(1, 0), right(-1, 0), top(0, 1);
+    CHECK_NEAR(firstSpinGain(right, 38.5f, -0.58f), 0.0, 1e-4);
+    CHECK_NEAR(firstSpinGain(right, 40.8f, -0.58f), 0.0, 1e-4);
+    CHECK_NEAR(firstSpinGain(right, 40.0f, -0.31f), 0.0, 1e-4);
+    CHECK_NEAR(firstSpinGain(top, 59.4f, -0.58f), 0.0, 1e-4);
+    CHECK_NEAR(firstSpinGain(left, 77.8f, -0.58f), 0.0, 1e-4);
+    // Fading in over the two degrees before; nothing measured between 3 and
+    // 38 degrees, so the old check gain stays there.
+    CHECK_NEAR(firstSpinGain(right, 37.5f, -0.58f), -0.5 * 0.466 * 0.3353, 1e-3);
+    CHECK_NEAR(firstSpinGain(right, 30.0f, -0.58f), -0.466 * 0.3353, 1e-3);
+    // Running spin on the same rail and angles is unchanged.
+    CHECK_NEAR(firstSpinGain(right, 40.0f, 0.6f), 0.466 * (1.24 - 0.016 * 17.5), 1e-3);
+}
+
+TEST(half_running_spin_turns_a_first_side_rail_rebound_less_than_full)
+{
+    // قيم-0034, sheet drawing 7: right spin at dial 0.35-0.42 running off
+    // the right rail at 40.0-47.5 degrees spin-free turned the ball about 0.5-0.7
+    // of what the line drew (1.5-2.5 degrees too wide); full spin (0.58-0.62)
+    // at the same angles matched. The turn follows the dial past 0.26:
+    // 0.55 * (dial - 0.26) / 0.29 of the dial, the same as before from 0.55 on.
+    const cv::Point2f left(1, 0), right(-1, 0), bottom(0, -1);
+    const auto share = [](double dial) { return 0.55 * (dial - 0.26) / (0.29 * dial); };
+    CHECK_NEAR(firstSpinGain(right, 41.0f, 0.38f), firstSpinGain(right, 41.0f, 0.6f) * share(0.38), 1e-3);
+    CHECK_NEAR(firstSpinGain(right, 43.0f, 0.42f), firstSpinGain(right, 43.0f, 0.6f) * share(0.42), 1e-3);
+    CHECK_NEAR(firstSpinGain(left, 41.0f, 0.38f), firstSpinGain(left, 41.0f, 0.6f) * share(0.38), 1e-3);
+    CHECK_NEAR(firstSpinGain(right, 41.0f, 0.6f), 0.466 * (1.24 - 0.016 * 18.5), 1e-3);
+    CHECK_NEAR(firstSpinGain(right, 41.0f, 0.56f), firstSpinGain(right, 41.0f, 0.6f), 1e-4);
+    // Outside the measured angles, and on the end rails, as before.
+    CHECK_NEAR(firstSpinGain(right, 30.0f, 0.38f), firstSpinGain(right, 30.0f, 0.6f), 1e-4);
+    CHECK_NEAR(firstSpinGain(right, 51.0f, 0.38f), firstSpinGain(right, 51.0f, 0.6f), 1e-4);
+    CHECK_NEAR(firstSpinGain(bottom, 41.0f, 0.38f), firstSpinGain(bottom, 41.0f, 0.6f), 1e-4);
+}
+
 TEST(later_running_spin_fades_with_the_rebound_angle)
 {
     // Running spin at the third contact, and at a second contact on the top

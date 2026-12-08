@@ -605,6 +605,32 @@ namespace ReboundCalibration
             // four live sessions left 0.9-3.7 degrees narrower than drawn.
             const float firstBlend = std::clamp(tangentSlope / firstBlendSlope, 0.0f, 1.0f);
             gain = firstPerpendicularGain + firstBlend * (full - firstPerpendicularGain);
+
+            if (!widens)
+            {
+                // Check spin from 38.5 degrees spin-free on does not turn the
+                // first rebound at all: nine owner strokes on the right rail
+                // at 38.5-40.8 (قيم-0034, قيم-0035, dial 0.31-0.58, charge
+                // 0.68-0.98) left where a center ball goes, as did one on the
+                // top rail at 59.4 and one on the left at 77.8 (قيم-0019,
+                // قيم-0016); the gain above drew them 1.8-3.4 degrees too
+                // narrow. Near the normal (under 3 degrees, ten strokes) the
+                // gain above holds; 3-38 degrees is not measured.
+                gain *= 1.0f - calibrationWeight(outgoingAngle, 36.5f, 79.8f);
+            }
+            else if (normal.y == 0.0f && std::abs(sideSpin) < 0.55f)
+            {
+                // Half running spin off a side rail turns the ball less than
+                // its share of full spin: dial 0.35-0.42 at 40.0-47.5 degrees
+                // spin-free (قيم-0034, six strokes, charge 0.68-0.98) left
+                // 1.5-2.5 degrees narrower than drawn. The turn grows with
+                // the dial past 0.26 and meets full spin (0.58-0.62, measured
+                // right at these angles) at 0.55; each stroke held out in
+                // turn gave 0.25-0.27 and mean error 1.94 -> 0.42 degrees.
+                const float dial = std::abs(sideSpin);
+                const float share = std::clamp(0.55f * (dial - 0.26f) / (0.29f * dial), 0.0f, 1.0f);
+                gain *= 1.0f + calibrationWeight(outgoingAngle, 38.0f, 49.5f) * (share - 1.0f);
+            }
         }
         // Ease out of the center deadband so moving the marker across one
         // threshold cannot jump the end of a long rebound by several pixels.
