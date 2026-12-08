@@ -551,13 +551,87 @@ TEST(third_and_fourth_rebounds_follow_the_run_of_right_angle_rails_without_spin)
     CHECK_NEAR(kept({ right, top, left, right }, 40.0f, 0.0f), firstShare(40.0), 1e-3);
     CHECK_NEAR(kept({ right, bottom, left, right }, 31.0f, 0.0f), firstShare(31.0), 1e-3);
     CHECK_NEAR(kept({ top, right, left, bottom }, 46.0f, 0.0f), firstShare(46.0), 1e-3);
-    // Outside the measured angles, after three turns, or with side spin:
-    // still a mirror.
+    // Outside the measured angles, or with side spin: still a mirror.
     CHECK_NEAR(kept({ top, right, left }, 60.0f, 0.0f), 1.0, 1e-3);
     CHECK_NEAR(kept({ right, top, left }, 70.0f, 0.0f), 1.0, 1e-3);
-    CHECK_NEAR(kept({ right, top, left, bottom }, 30.0f, 0.0f), 1.0, 1e-3);
+    CHECK_NEAR(kept({ right, top, left, bottom }, 45.0f, 0.0f), 1.0, 1e-3);
     CHECK_NEAR(kept({ right, top, left }, 45.0f, 0.6f), 1.0, 1e-3);
     CHECK_NEAR(kept({ right, top, left, right }, 40.0f, -0.58f), 1.0, 1e-3);
+}
+
+namespace
+{
+    // Tangent-slope share a cue ball (or an object ball) keeps on the last
+    // of `rails`, reached at `degrees` from its normal; the rails before it
+    // are taken at 45 degrees.
+    double laterShare(std::vector<cv::Point2f> rails, float degrees, std::optional<float> power,
+        float spin = 0.0f, bool cueBall = true)
+    {
+        ReboundCalibration::ReboundState state;
+        const cv::Point2f first = rails.front();
+        double share = 0.0;
+        for (std::size_t k = 0; k < rails.size(); ++k)
+        {
+            const cv::Point2f rail = rails[k];
+            const cv::Point2f tangent(rail.y, -rail.x);
+            const float a = float((k + 1 == rails.size() ? degrees : 45.0f) * CV_PI / 180.0);
+            const cv::Point2f mirror = rail * std::cos(a) + tangent * std::sin(a);
+            const auto out = ReboundCalibration::adjustDirection(
+                mirror, rail, int(k), &first, power, state, spin, cueBall);
+            share = (out.dot(tangent) / out.dot(rail)) / std::tan(a);
+        }
+        return share;
+    }
+}
+
+TEST(fourth_rebound_after_three_right_angle_turns_keeps_more_slope_at_full_charge)
+{
+    // Seven owner strokes without spin, all at full charge (0.98): قيم-0027
+    // right, top, left, bottom at 27.3-35.1 degrees and قيم-0034 right, top,
+    // left, bottom and right, bottom, left, top at 25.0-30.5 degrees. The
+    // fourth rail kept 1.183-1.184 of the incoming slope (wider than a
+    // mirror) in all seven, both ways round.
+    const cv::Point2f top(0, 1), bottom(0, -1), left(1, 0), right(-1, 0);
+    for (const float degrees : { 25.0f, 27.3f, 30.5f, 35.1f })
+    {
+        CHECK_NEAR(laterShare({ right, top, left, bottom }, degrees, 0.98f), 1.184, 1e-3);
+        CHECK_NEAR(laterShare({ right, bottom, left, top }, degrees, 0.98f), 1.184, 1e-3);
+        CHECK_NEAR(laterShare({ bottom, left, top, right }, degrees, 1.0f), 1.184, 1e-3);
+    }
+    // Only what was measured: full charge, 25-35 degrees, no side spin, the
+    // cue ball, the fourth rail.
+    CHECK_NEAR(laterShare({ right, top, left, bottom }, 30.0f, 0.7f), 1.0, 1e-3);
+    CHECK_NEAR(laterShare({ right, top, left, bottom }, 30.0f, std::nullopt), 1.0, 1e-3);
+    CHECK_NEAR(laterShare({ right, top, left, bottom }, 20.0f, 0.98f), 1.0, 1e-3);
+    CHECK_NEAR(laterShare({ right, top, left, bottom }, 40.0f, 0.98f), 1.0, 1e-3);
+    CHECK_NEAR(laterShare({ right, top, left, bottom }, 30.0f, 0.98f, 0.6f), 1.0, 1e-3);
+    CHECK_NEAR(laterShare({ right, top, left, bottom }, 30.0f, 0.98f, 0.0f, false), 1.0, 1e-3);
+    CHECK_NEAR(laterShare({ right, right * -1.0f, top, left, bottom }, 30.0f, 0.98f), 1.0, 1e-3);
+}
+
+TEST(third_rebound_after_top_then_left_keeps_the_first_rail_share_to_fifty_degrees)
+{
+    // قيم-0034, sheet drawing 5: top, left, then the right rail at 48.8-50.2
+    // degrees (charge 0.86-0.98) kept the first-rail share within 0.07
+    // degrees. Only this order reaches past 47.7 degrees.
+    const cv::Point2f top(0, 1), bottom(0, -1), left(1, 0), right(-1, 0);
+    const auto firstShare = [](double degrees) { return 1.055 - 0.205 / std::tan(degrees * CV_PI / 180.0); };
+    CHECK_NEAR(laterShare({ top, left, right }, 50.2f, 0.98f), firstShare(50.2), 1e-3);
+    CHECK_NEAR(laterShare({ top, left, right }, 48.8f, 0.86f), firstShare(48.8), 1e-3);
+    CHECK_NEAR(laterShare({ top, left, right }, 54.0f, 0.98f), 1.0, 1e-3);
+    CHECK_NEAR(laterShare({ top, right, left }, 50.2f, 0.98f), 1.0, 1e-3);
+    CHECK_NEAR(laterShare({ bottom, left, right }, 50.2f, 0.98f), 1.0, 1e-3);
+}
+
+TEST(rails_after_the_second_stay_a_mirror_for_object_balls)
+{
+    // No object ball has been measured past its second rail (137 tracked
+    // object balls of owner strokes in 15 matches: two reached a second
+    // rail, none a third), so the cue-ball laws stop at the second rail.
+    const cv::Point2f top(0, 1), left(1, 0), right(-1, 0);
+    CHECK_NEAR(laterShare({ top, right, left }, 45.0f, 0.98f, 0.0f, false), 1.0, 1e-3);
+    CHECK_NEAR(laterShare({ right, top, left }, 45.0f, 0.98f, 0.0f, false), 1.0, 1e-3);
+    CHECK_NEAR(laterShare({ right, top, left, right }, 40.0f, 0.98f, 0.0f, false), 1.0, 1e-3);
 }
 
 TEST(first_running_spin_peaks_where_the_cushion_starts_to_slide)

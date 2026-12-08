@@ -70,22 +70,35 @@ namespace
     // After two right-angle turns in a row it kept more of the slope, as if
     // the cushions had added running side: 0.8682 + 0.0973 / tan(angle), never
     // less than the first-rail share (29 contacts at 18.5-63.9 degrees). Taper
-    // to a mirror just outside the measured angles; after three turns in a row
-    // (four strokes, not consistent) it stays a mirror.
+    // to a mirror just outside the measured angles. Only the cue ball: no
+    // object ball has been measured past its second rail.
     constexpr float LATER_FIRST_MIN_DEGREES = 27.6f;
     constexpr float LATER_FIRST_MAX_DEGREES = 49.7f;
     constexpr float LATER_TWO_TURN_MIN_DEGREES = 16.5f;
     constexpr float LATER_TWO_TURN_MAX_DEGREES = 65.9f;
     constexpr float LATER_TWO_TURN_BASE = 0.8682f;
     constexpr float LATER_TWO_TURN_GAIN = 0.0973f;
+    // Top, left, then right (قيم-0034, sheet drawing 5) kept the first-rail
+    // share at 48.8-50.2 degrees.
+    constexpr float LATER_TOP_LEFT_RIGHT_MAX_DEGREES = 52.2f;
+    // The fourth rail after three right-angle turns in a row, full charge:
+    // 1.183-1.184 of the slope, wider than a mirror, on seven strokes at
+    // 25.0-35.1 degrees (قيم-0027 three, قيم-0034 four, both ways round).
+    constexpr float LATER_THREE_TURN_SCALE = 1.184f;
+    constexpr float LATER_THREE_TURN_MIN_DEGREES = 23.0f;
+    constexpr float LATER_THREE_TURN_MAX_DEGREES = 37.1f;
 
-    float laterSlopeScale(float tangential, float normalComponent, int cornerRun)
+    float laterSlopeScale(float tangential, float normalComponent, int cornerRun,
+        float firstMaxDegrees, bool threeTurnsMeasured)
     {
         const float angle = std::atan2(tangential, normalComponent) * RADIANS_TO_DEGREES;
         const float firstShare = firstSlideSlopeScale(tangential, normalComponent);
         if (cornerRun == 0 || cornerRun == 1)
-            return 1.0f + calibrationWeight(angle, LATER_FIRST_MIN_DEGREES, LATER_FIRST_MAX_DEGREES)
+            return 1.0f + calibrationWeight(angle, LATER_FIRST_MIN_DEGREES, firstMaxDegrees)
                 * (firstShare - 1.0f);
+        if (cornerRun == 3 && threeTurnsMeasured)
+            return 1.0f + calibrationWeight(angle, LATER_THREE_TURN_MIN_DEGREES, LATER_THREE_TURN_MAX_DEGREES)
+                * (LATER_THREE_TURN_SCALE - 1.0f);
         if (cornerRun == 2 && tangential > EPS)
         {
             const float fitted = (std::max)(firstShare,
@@ -187,7 +200,8 @@ namespace ReboundCalibration
         const cv::Point2f* firstNormal,
         std::optional<float> shotPower,
         ReboundState& state,
-        float sideSpin)
+        float sideSpin,
+        bool cueBall)
     {
         // The second-rail corner law was measured on center-spin strokes. On
         // 52 owner full side-spin strokes (قيم-0001..0026, replayed with
@@ -435,12 +449,18 @@ namespace ReboundCalibration
         else
             state.cornerRun = -1;
 
-        if (reboundIndex >= 2 && !sideSpinUsed && straightRail)
+        if (reboundIndex >= 2 && !sideSpinUsed && cueBall && straightRail)
         {
             const bool side = sideRail(normal);
             const float tangential = std::abs(side ? dir.y : dir.x);
             const float normalComponent = std::abs(side ? dir.x : dir.y);
-            const float scale = laterSlopeScale(tangential, normalComponent, state.cornerRun);
+            const bool topLeftRight = reboundIndex == 2 && firstNormal != nullptr &&
+                *firstNormal == cv::Point2f(0.0f, 1.0f) && state.previousNormal == cv::Point2f(1.0f, 0.0f) &&
+                normal == cv::Point2f(-1.0f, 0.0f);
+            const bool fullCharge = shotPower && *shotPower >= 0.95f && *shotPower <= 1.0f;
+            const float scale = laterSlopeScale(tangential, normalComponent, state.cornerRun,
+                topLeftRight ? LATER_TOP_LEFT_RIGHT_MAX_DEGREES : LATER_FIRST_MAX_DEGREES,
+                reboundIndex == 3 && fullCharge);
             if (scale != 1.0f)
                 dir = normalize(side ? cv::Point2f{ dir.x, dir.y * scale } : cv::Point2f{ dir.x * scale, dir.y });
         }

@@ -492,7 +492,8 @@ PhysicsResult PhysicsEngine::predict(
                 else
                     dir = ReboundCalibration::adjustDirection(reflected, hit.normal, bounce,
                         firstHit != nullptr ? &firstHit->normal : nullptr,
-                        shotPower, reboundState, ignoreA == cueIndex ? sideSpin : 0.0f);
+                        shotPower, reboundState, ignoreA == cueIndex ? sideSpin : 0.0f,
+                        ignoreA == cueIndex);
 
                 if (profile && firstHit != nullptr)
                     if (auto adjusted = profile->rebound(reflected, hit.normal,
