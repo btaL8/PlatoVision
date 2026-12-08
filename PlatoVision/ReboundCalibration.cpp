@@ -182,13 +182,21 @@ namespace ReboundCalibration
             bounds.legacyMeasured = cv::Rect2f(
                 measuredLeft, measuredTop,
                 measuredRight - measuredLeft, measuredBottom - measuredTop);
-            // Medians of the first contacts in the first two live sessions.
-            // Equal weight with the previous fit limits sensitivity to sparse rails.
-            const float left = 0.5f * (measuredLeft + x + 0.044321f * w);
-            // The OBS tracks and the early CSV median straddle the existing right plane.
-            const float right = measuredRight;
-            const float top = 0.5f * (measuredTop + y + 0.016464f * h);
-            const float bottom = 0.5f * (measuredBottom + y + 0.972215f * h);
+            // Where the cue ball's center turned: the meeting points of the
+            // tracked lines into and out of 282 owner contacts on rails 1-3
+            // (قيم-0026 to قيم-0036, every charge), as medians from the lines
+            // drawn before, which were the mean of the planes above and the
+            // first contacts of the first two live sessions. Those put the
+            // left, top and bottom lines 5.5, 3.6 and 4.9 px outside where
+            // the ball turned and the right one 0.8 px. With each match held
+            // out in turn the medians moved by at most 0.9 px and the line
+            // met the second rail 10.9 -> 8.2 px and the third 12.3 -> 9.3 px
+            // from where the ball did (median). A faster ball turns deeper
+            // (about 3.6 px per 1000 px/s into the rail); not modelled yet.
+            const float left = x + 0.0467977f * w;
+            const float right = x + 0.9517806f * w;
+            const float top = y + 0.0182432f * h;
+            const float bottom = y + 0.9709897f * h;
             bounds.measured = {left, top, right - left, bottom - top};
         }
         return bounds;

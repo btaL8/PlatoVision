@@ -282,13 +282,25 @@ TEST(arrival_speed_inverts_the_cloth_slowing)
 
 TEST(aim_into_a_corner_pocket_ends_in_the_pocket)
 {
-    const auto table = referenceTable();
-    const auto start = tableCenter(table);
-    const auto corner = table.pockets[0].center;
-    const auto result = PhysicsEngine{}.predict(table, {ball(start, true)}, aimAlong(start, corner - start));
-    CHECK(result.valid);
-    CHECK(result.firstCollision.type == CollisionType::Pocket);
-    CHECK(result.cuePath.size() == 1);
+    // The pockets the game draws (قيم-0015), a few pixels inside the table
+    // corners, and each corner of that table from its center.
+    const std::vector<DetectedPocket> pockets{
+        {{199.43f, 644.34f}, 40.83f, 1}, {{878.00f, 644.35f}, 40.84f, 1},
+        {{199.45f, 1988.26f}, 40.78f, 1}, {{878.03f, 1988.29f}, 40.86f, 1},
+        {{180.65f, 1316.22f}, 34.76f, 1}, {{896.82f, 1316.15f}, 34.85f, 1}};
+    const auto table = TableGeometry{}.build(cv::Rect(190, 638, 698, 1360), pockets, 20.43f, nullptr);
+    CHECK(table.valid);
+    for (int corner = 0; corner < 4; ++corner)
+    {
+        const auto start = tableCenter(table);
+        const auto target = table.pockets[corner].center;
+        auto cue = ball(start, true);
+        cue.radius = 20.43f;
+        const auto result = PhysicsEngine{}.predict(table, {cue}, aimAlong(start, target - start));
+        CHECK(result.valid);
+        CHECK(result.firstCollision.type == CollisionType::Pocket);
+        CHECK(result.cuePath.size() == 1);
+    }
 }
 
 TEST(shot_power_limits_rolling_distance_with_cushion_loss)
@@ -885,6 +897,19 @@ TEST(cue_rebound_without_spin_is_the_same_stroke_struck_at_the_center)
     const auto quiet = cueRebounds(path, 0.02f);
     for (std::size_t i = 0; i < plain.size(); ++i)
         CHECK_NEAR(quiet[i], plain[i], 1e-4);
+}
+
+TEST(rail_lines_sit_where_the_cue_ball_turned)
+{
+    // The meeting points of the tracked lines into and out of 282 owner
+    // contacts on rails 1-3 (قيم-0026 to قيم-0036, every charge): the ball's
+    // center turned 5.5, 3.6 and 4.9 px inside the left, top and bottom lines
+    // drawn before and 0.8 px inside the right one.
+    const auto lines = ReboundCalibration::contactBounds(cv::Rect(190, 638, 698, 1360)).measured;
+    CHECK_NEAR(lines.x, 222.67, 0.3);
+    CHECK_NEAR(lines.x + lines.width, 854.34, 0.3);
+    CHECK_NEAR(lines.y, 662.81, 0.3);
+    CHECK_NEAR(lines.y + lines.height, 1958.57, 0.3);
 }
 
 TEST(engine_draws_the_cue_ball_off_a_rail_with_the_cue_rebound)
