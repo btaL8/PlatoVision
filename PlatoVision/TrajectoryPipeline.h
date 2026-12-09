@@ -47,6 +47,10 @@ struct LiveAnalysisStats
     // preview is drawn fainter, since a short guide alone can be off by most
     // of a degree.
     bool aimSteady = false;
+    // No steady aim was read on this frame; the last one, read moments ago
+    // with the ball at this spot, is drawn (the game hides its guide and
+    // stick between the release and the stroke).
+    bool aimHeld = false;
     std::optional<cv::Point2f> measuredCue;
     float cueRadius = 0.0f;
     bool localCueTrack = false;
@@ -168,6 +172,17 @@ private:
         cv::Point2f motionCenter;
     };
     std::optional<RestingCue> restingCue_;
+    // The last steady aim, the cue ball's spot and time it was read at, and
+    // the power read with it.
+    struct SteadyAim
+    {
+        cv::Rect table;
+        cv::Point2f center;
+        DetectedAim aim;
+        Clock::time_point time;
+        std::optional<float> power;
+    };
+    std::optional<SteadyAim> steadyAim_;
     std::chrono::microseconds lastTrackTime_{}, lastFullTime_{};
     std::optional<Sample> previous_;
     SpinIndicatorHistory previewDial_;

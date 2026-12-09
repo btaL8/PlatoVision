@@ -4,6 +4,7 @@
 #include "AimDetector.h"
 #include "BallDetector.h"
 #include "PocketDetector.h"
+#include "ReboundCalibration.h"
 #include "TableGeometry.h"
 #include "TrajectoryPipeline.h"
 #include "TrajectoryPrecision.h"
@@ -25,6 +26,18 @@ namespace
     double angleBetween(cv::Point2f a, cv::Point2f b)
     {
         return std::abs(std::atan2(a.x * b.y - a.y * b.x, a.dot(b))) * 180.0 / CV_PI;
+    }
+
+    // The game's ghost ring as measured on the recorded games: a white band
+    // 0.77-0.97 drawn radii from its center (15.7-19.7 px on a 20.4 px
+    // ball) with dark edges, drawn over whatever lies under it.
+    void drawGhostRing(cv::Mat& frame, cv::Point2f center, float radius)
+    {
+        constexpr int shift = 4;
+        const cv::Point c(cvRound(center.x * 16), cvRound(center.y * 16));
+        cv::circle(frame, c, cvRound(0.99f * radius * 16), cv::Scalar(30, 50, 30), 2, cv::LINE_AA, shift);
+        cv::circle(frame, c, cvRound(0.75f * radius * 16), cv::Scalar(30, 50, 30), 2, cv::LINE_AA, shift);
+        cv::circle(frame, c, cvRound(0.87f * radius * 16), cv::Scalar(240, 242, 240), 4, cv::LINE_AA, shift);
     }
 }
 
@@ -346,6 +359,117 @@ TEST(full_charge_stick_at_a_rail_does_not_depend_on_the_fitted_radius)
     }
 }
 
+// Aimed into a near cushion, the game's ghost ring touches or covers the cue
+// ball and no guide is drawn between them: in eight held-out matches 17 of
+// 29 owner strokes from within 30 px of a rail line lost the line (MatchLogs
+// قيم-0014 #16, قيم-0016 #34, قيم-0013 #56). The ring's center is where the
+// ball meets the rail, so the direction to it is the aim, and the stick,
+// when it shows behind the ball, sets it finer.
+TEST(ghost_ring_against_the_ball_gives_the_aim_at_a_rail)
+{
+    const auto rect = referenceRect();
+    const float r = 0.028f * rect.width;
+    const float contactX = static_cast<float>(rect.x + rect.width) - r;
+    for (const float gap : {0.9f, 1.6f, 2.6f})
+        for (const float degrees : {55.0f, 90.0f, 128.0f})
+            for (const bool stick : {false, true})
+            {
+                const cv::Point2f cue(contactX - gap * r, 1500.3f);
+                auto scene = renderScene(cue, degrees, {500, 900}, false, {14.0f, 0.0f, stick});
+                drawGhostRing(scene.frame, cue + scene.aim * (gap * r / scene.aim.x), r);
+                const auto aim = AimDetector{}.detect(scene.frame, rect, cue, r);
+                CHECK(aim.valid);
+                if (aim.valid)
+                    CHECK_NEAR(angleBetween(aim.direction, scene.aim), 0.0, stick ? 0.1 : 1.0);
+            }
+}
+
+// The cue center read from the ball's lit face sits 2-4 px above and left of
+// the disc the game draws (eleven near-rail strokes in MatchLogs قيم-0005,
+// قيم-0008, قيم-0012, قيم-0014, قيم-0016), so the direction to a ring 1.5-2.5
+// radii away is off by 3-6 degrees, past the 3 the stick is matched within.
+// The stick is still found and sets the aim.
+TEST(stick_sets_the_aim_when_the_ring_direction_is_off_by_the_cue_center)
+{
+    const auto rect = referenceRect();
+    const float r = 0.028f * rect.width;
+    const float contactX = static_cast<float>(rect.x + rect.width) - r;
+    for (const float degrees : {55.0f, 90.0f, 128.0f})
+        for (const cv::Point2f offset : {cv::Point2f(-1.5f, -3.5f), cv::Point2f(1.5f, 3.5f)})
+        {
+            const cv::Point2f cue(contactX - 1.6f * r, 1500.3f);
+            auto scene = renderScene(cue, degrees, {500, 900}, false, {14.0f, 0.0f, true});
+            drawGhostRing(scene.frame, cue + scene.aim * (1.6f * r / scene.aim.x), r);
+            const auto aim = AimDetector{}.detect(scene.frame, rect, cue + offset, r);
+            CHECK(aim.valid);
+            if (aim.valid)
+            {
+                CHECK(aim.stick.valid);
+                CHECK_NEAR(angleBetween(aim.direction, scene.aim), 0.0, 0.1);
+            }
+        }
+}
+
+// Drawn back while charging, the stick can lie over the rail and off the
+// felt, where only its wood is seen (قيم-0014 #16 at 204.8 s); a thin shaft
+// gives the same. Its line is not moved by the cue center, so it is kept
+// over the ring's direction.
+TEST(a_rail_side_shaft_is_kept_over_an_unsteadied_ring_direction)
+{
+    const auto rect = referenceRect();
+    const float r = 0.028f * rect.width;
+    const float contactX = static_cast<float>(rect.x + rect.width) - r;
+    const auto fixed = [](cv::Point2f p) { return cv::Point(cvRound(p.x * 16), cvRound(p.y * 16)); };
+    for (const float degrees : {55.0f, 90.0f, 128.0f})
+    {
+        const cv::Point2f cue(contactX - 1.6f * r, 1500.3f);
+        auto scene = renderScene(cue, degrees, {500, 900}, false);
+        const cv::Point2f across(-scene.aim.y, scene.aim.x);
+        const cv::Point2f nearEnd = cue - scene.aim * (14.0f * r), farEnd = cue - scene.aim * (40.0f * r);
+        const std::vector<cv::Point> outline{fixed(nearEnd + across * (0.18f * r)), fixed(farEnd + across * (0.18f * r)),
+            fixed(farEnd - across * (0.18f * r)), fixed(nearEnd - across * (0.18f * r))};
+        cv::fillConvexPoly(scene.frame, outline, cv::Scalar(52, 96, 160), cv::LINE_AA, 4);
+        drawGhostRing(scene.frame, cue + scene.aim * (1.6f * r / scene.aim.x), r);
+        const auto aim = AimDetector{}.detect(scene.frame, rect, cue + cv::Point2f(-1.5f, -3.5f), r);
+        CHECK(aim.valid);
+        if (aim.valid)
+            CHECK_NEAR(angleBetween(aim.direction, scene.aim), 0.0, 1.0);
+    }
+}
+
+// A ball touching the cue ball is not a ghost ring: no aim without a guide.
+TEST(a_ball_touching_the_cue_ball_gives_no_aim)
+{
+    const auto rect = referenceRect();
+    const float r = 0.028f * rect.width;
+    const cv::Point2f cue(static_cast<float>(rect.x + rect.width) - 2.6f * r, 1500.3f);
+    for (const auto& color : {cv::Scalar(245, 245, 245), cv::Scalar(30, 30, 200)})
+    {
+        auto scene = renderScene(cue, 0.0f, {500, 900}, false);
+        cv::circle(scene.frame, cv::Point(cvRound((cue.x + 0.6f * r) * 16), cvRound((cue.y + 1.9f * r) * 16)),
+            cvRound(r * 16), color, cv::FILLED, cv::LINE_AA, 4);
+        CHECK(!AimDetector{}.detect(scene.frame, rect, cue, r).valid);
+    }
+}
+
+// The ring is where the ball meets the rail, not a ball: the drawn path
+// goes on to the cushion.
+TEST(pipeline_draws_the_rail_path_from_a_ghost_ring)
+{
+    const auto rect = referenceRect();
+    const float r = 0.028f * rect.width;
+    const cv::Point2f cue(static_cast<float>(rect.x + rect.width) - 2.6f * r, 1500.3f);
+    auto scene = renderScene(cue, 70.0f, {500, 900}, false, {14.0f, 0.0f, true});
+    drawGhostRing(scene.frame, cue + scene.aim * (1.6f * r / scene.aim.x), r);
+    TrajectoryPipeline pipeline;
+    const auto stats = pipeline.process(scene.frame);
+    CHECK(stats.aimValid);
+    CHECK(stats.predictionValid);
+    CHECK(!stats.prediction.cuePath.empty());
+    if (!stats.prediction.cuePath.empty())
+        CHECK(stats.prediction.cuePath.front().endType == CollisionType::Cushion);
+}
+
 // The stick's tip and its rail crossing were read as balls; a real ball
 // under the stick must stay.
 TEST(stick_artifacts_are_told_from_real_balls)
@@ -570,4 +694,137 @@ TEST(a_cue_ball_gone_from_its_spot_is_not_held_there)
     CHECK(!stats.cueHeld);
     if (stats.measuredCue)
         CHECK(cv::norm(*stats.measuredCue - clean.cue) > 5.0f * drawn);
+}
+
+namespace
+{
+    // The cue ball at rest on open felt, aimed with a long guide and the
+    // stick (a steady aim), or with neither: the game hides both once the
+    // power is let go, 0.1-0.37 s before the ball moves (MatchLogs قيم-0037,
+    // near-rail strokes of eight replays).
+    testing::SyntheticScene openTableAim(float degrees, bool shown, cv::Point2f cue = {540.0f, 1500.0f})
+    {
+        testing::SceneOptions options;
+        options.guideLength = 20.0f;
+        options.stick = shown;
+        return renderScene(cue, degrees, {760.0f, 980.0f}, shown, options);
+    }
+
+    // The game's power bar left of the table: yellow at the top, red at the
+    // bottom, and the pale marker `fraction` of the way down, where
+    // TrajectoryPipeline::readShotPower looks for them.
+    void drawPowerBar(cv::Mat& frame, const cv::Rect& tableRect, float fraction)
+    {
+        const auto bounds = ReboundCalibration::contactBounds(tableRect).reference;
+        const float centerX = bounds.x - 76.0f / 298.0f * bounds.width;
+        const float topY = bounds.y + 302.0f / 602.0f * bounds.height;
+        const float scaleX = bounds.width / 298.0f, scaleY = bounds.height / 602.0f;
+        const int left = cvRound(centerX - 9.0f * scaleX), right = cvRound(centerX + 9.0f * scaleX);
+        for (int row = 0; row < 308; ++row)
+        {
+            const int y = cvRound(topY + row * scaleY);
+            const cv::Scalar color = row < 110 ? cv::Scalar(40, 200, 230) :
+                (row < 200 ? cv::Scalar(30, 140, 230) : cv::Scalar(30, 40, 230));
+            cv::line(frame, {left, y}, {right, y}, color, std::max(1, cvCeil(scaleY)));
+        }
+        const int marker = cvRound(fraction * 307.0f);
+        const int inner = cvRound(3.0f * scaleX);
+        cv::rectangle(frame, cv::Point(cvRound(centerX) - inner, cvRound(topY + marker * scaleY)),
+            cv::Point(cvRound(centerX) + inner, cvRound(topY + (marker + 5) * scaleY)),
+            cv::Scalar(235, 235, 235), cv::FILLED);
+    }
+}
+
+TEST(the_line_holds_from_the_release_until_the_ball_moves)
+{
+    TrajectoryPipeline pipeline;
+    int frameIndex = 0;
+    const auto media = [&] { return std::chrono::microseconds(1'000'000 + 25'000 * frameIndex++); };
+    LiveAnalysisStats aimed;
+    for (int i = 0; i < 8; ++i)
+    {
+        auto scene = openTableAim(152.0f, true);
+        drawPowerBar(scene.frame, referenceRect(), 0.3f);
+        aimed = pipeline.process(scene.frame, TrajectoryPipeline::Clock::now(), media());
+    }
+    CHECK(aimed.predictionValid);
+    CHECK(aimed.aimSteady);
+    CHECK(aimed.shotPower.has_value());
+    if (aimed.shotPower)
+        CHECK_NEAR(*aimed.shotPower, 0.3, 0.01);
+    if (!aimed.predictionValid || aimed.prediction.cuePath.empty())
+        return;
+
+    // 0.4 s with neither guide, stick nor power bar: the same line, with
+    // the power it was charged to, drawn as steady.
+    for (int i = 0; i < 16; ++i)
+    {
+        auto released = openTableAim(152.0f, false);
+        const auto stats = pipeline.process(released.frame, TrajectoryPipeline::Clock::now(), media());
+        CHECK(stats.predictionValid);
+        CHECK(stats.aimSteady);
+        CHECK(stats.aimHeld);
+        CHECK(!stats.aimValid);
+        CHECK(!stats.shotPower.has_value());
+        CHECK(stats.prediction.cuePath.size() == aimed.prediction.cuePath.size());
+        if (!stats.prediction.cuePath.empty())
+        {
+            CHECK_NEAR(stats.prediction.cuePath.front().end.x, aimed.prediction.cuePath.front().end.x, 0.01);
+            CHECK_NEAR(stats.prediction.cuePath.front().end.y, aimed.prediction.cuePath.front().end.y, 0.01);
+            CHECK_NEAR(stats.prediction.cuePath.back().end.x, aimed.prediction.cuePath.back().end.x, 0.01);
+            CHECK_NEAR(stats.prediction.cuePath.back().end.y, aimed.prediction.cuePath.back().end.y, 0.01);
+        }
+    }
+}
+
+TEST(a_held_line_ends_after_half_a_second_or_when_the_ball_leaves_its_spot)
+{
+    for (const bool moved : {false, true})
+    {
+        TrajectoryPipeline pipeline;
+        int frameIndex = 0;
+        const auto media = [&] { return std::chrono::microseconds(1'000'000 + 25'000 * frameIndex++); };
+        for (int i = 0; i < 8; ++i)
+        {
+            auto scene = openTableAim(152.0f, true);
+            CHECK(pipeline.process(scene.frame, TrajectoryPipeline::Clock::now(), media()).aimSteady);
+        }
+        if (moved)
+        {
+            // A ball in hand set down three radii away: nothing is held there.
+            auto placed = openTableAim(152.0f, false, {540.0f, 1560.0f});
+            CHECK(!pipeline.process(placed.frame, TrajectoryPipeline::Clock::now(), media()).predictionValid);
+            continue;
+        }
+        // No guide for a full second at the same spot.
+        LiveAnalysisStats last;
+        for (int i = 0; i < 40; ++i)
+        {
+            auto released = openTableAim(152.0f, false);
+            last = pipeline.process(released.frame, TrajectoryPipeline::Clock::now(), media());
+        }
+        CHECK(!last.predictionValid);
+    }
+}
+
+// A new aim read from a short guide alone is drawn as read, not hidden by the
+// steady aim held a moment before: the player turned the stick.
+TEST(a_new_unsteady_aim_replaces_a_held_line)
+{
+    TrajectoryPipeline pipeline;
+    int frameIndex = 0;
+    const auto media = [&] { return std::chrono::microseconds(1'000'000 + 25'000 * frameIndex++); };
+    for (int i = 0; i < 8; ++i)
+    {
+        auto scene = openTableAim(152.0f, true);
+        CHECK(pipeline.process(scene.frame, TrajectoryPipeline::Clock::now(), media()).aimSteady);
+    }
+    testing::SceneOptions shortGuide;
+    shortGuide.guideLength = 6.0f;
+    auto turned = renderScene({540.0f, 1500.0f}, 125.0f, {760.0f, 980.0f}, true, shortGuide);
+    const auto stats = pipeline.process(turned.frame, TrajectoryPipeline::Clock::now(), media());
+    CHECK(stats.aimValid);
+    CHECK(!stats.aimSteady);
+    if (stats.aimValid)
+        CHECK_NEAR(angleBetween(stats.aim.direction, turned.aim), 0.0, 1.0);
 }

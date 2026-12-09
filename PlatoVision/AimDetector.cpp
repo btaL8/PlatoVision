@@ -169,6 +169,125 @@ namespace
             static_cast<float>(std::atan2(axis.y, axis.x) * 180.0 / CV_PI), 0.65f, true};
     }
 
+    // The game's ghost ring marks where the cue ball's center meets the first
+    // rail or ball: a white band 0.77-0.97 drawn radii from its center (15.7-
+    // 19.7 px on a 20.4 px ball in the recorded games). Aimed into a near
+    // cushion it touches or covers the cue ball and leaves no room for a
+    // guide, so the direction from the ball to the ring's center is the aim.
+    // `white` is the guide color mask with the cue ball's disc cleared.
+    DetectedAim aimFromGhostRing(const cv::Mat& white, cv::Point2f center, float radius)
+    {
+        // A guide of 3 radii, enough for the guide search, fits between the
+        // ball and a ring more than about 5 radii out; nearer rings are kept.
+        const float farthest = 5.5f * radius;
+        const int reach = cvCeil(farthest + 1.1f * radius);
+        const cv::Rect window = cv::Rect(cvRound(center.x) - reach, cvRound(center.y) - reach,
+            2 * reach + 1, 2 * reach + 1) & cv::Rect({}, white.size());
+        if (window.empty())
+            return {};
+        cv::Mat local = white(window).clone();
+        const cv::Point2f ball = center - cv::Point2f(window.tl());
+        cv::circle(local, cv::Point(cvRound(ball.x), cvRound(ball.y)), cvRound(1.05f * radius), cv::Scalar(0), cv::FILLED);
+        const float bandArea = static_cast<float>(CV_PI) * (0.97f * 0.97f - 0.77f * 0.77f) * radius * radius;
+        // Most frames that reach here show no ring at all.
+        if (cv::countNonZero(local) < 0.3f * bandArea)
+            return {};
+        cv::Mat labels, stats, centroids;
+        const int count = cv::connectedComponentsWithStats(local, labels, stats, centroids, 8, CV_32S);
+
+        int bestArea = 0;
+        cv::Point2f bestCenter;
+        std::vector<cv::Point2f> pixels;
+        for (int i = 1; i < count; ++i)
+        {
+            const int area = stats.at<int>(i, cv::CC_STAT_AREA);
+            const int left = stats.at<int>(i, cv::CC_STAT_LEFT), top = stats.at<int>(i, cv::CC_STAT_TOP);
+            const int width = stats.at<int>(i, cv::CC_STAT_WIDTH), height = stats.at<int>(i, cv::CC_STAT_HEIGHT);
+            if (area < 0.3f * bandArea || area > 1.6f * bandArea || area <= bestArea ||
+                width > 2.2f * radius || height > 2.2f * radius)
+                continue;
+
+            // A circle through the band's pixels, about the box's center so
+            // the sums stay small.
+            const cv::Point2f origin(left + 0.5f * width, top + 0.5f * height);
+            pixels.clear();
+            cv::Mat rows(area, 3, CV_64F), sums(area, 1, CV_64F);
+            for (int y = top; y < top + height; ++y)
+            {
+                const int* label = labels.ptr<int>(y);
+                for (int x = left; x < left + width; ++x)
+                {
+                    if (label[x] != i)
+                        continue;
+                    const cv::Point2f p = cv::Point2f(static_cast<float>(x), static_cast<float>(y)) - origin;
+                    const int k = static_cast<int>(pixels.size());
+                    rows.at<double>(k, 0) = 2.0 * p.x;
+                    rows.at<double>(k, 1) = 2.0 * p.y;
+                    rows.at<double>(k, 2) = 1.0;
+                    sums.at<double>(k, 0) = p.x * p.x + p.y * p.y;
+                    pixels.push_back(p);
+                }
+            }
+            cv::Mat fit;
+            if (!cv::solve(rows, sums, fit, cv::DECOMP_SVD))
+                continue;
+            const cv::Point2f fitted(static_cast<float>(fit.at<double>(0)), static_cast<float>(fit.at<double>(1)));
+            const double squared = fit.at<double>(2) + fitted.dot(fitted);
+            if (!(squared > 0.0))
+                continue;
+            const float ringRadius = static_cast<float>(std::sqrt(squared));
+            if (ringRadius < 0.72f * radius || ringRadius > 1.0f * radius)
+                continue;
+
+            // A thin band that goes at least partly around: not a ball, a
+            // highlight or a pocket's rim.
+            int onBand = 0;
+            std::array<int, 16> sectors{};
+            for (const auto& p : pixels)
+            {
+                const auto offset = p - fitted;
+                const float distance = static_cast<float>(cv::norm(offset));
+                onBand += distance >= 0.65f * radius && distance <= 1.1f * radius;
+                const double angle = std::atan2(offset.y, offset.x) + CV_PI;
+                ++sectors[(std::min)(15, static_cast<int>(angle / (2.0 * CV_PI) * 16.0))];
+            }
+            const auto covered = std::count_if(sectors.begin(), sectors.end(), [](int n) { return n >= 2; });
+            if (onBand < 0.95f * pixels.size() || covered < 7)
+                continue;
+
+            const cv::Point2f ring = fitted + origin;
+            const float distance = static_cast<float>(cv::norm(ring - ball));
+            if (distance < 0.4f * radius || distance > farthest)
+                continue;
+
+            // Hollow: felt, or the cleared ball, inside the band.
+            const float hollow = 0.5f * radius;
+            int inside = 0, filled = 0;
+            const cv::Rect core = cv::Rect(cvFloor(ring.x - hollow), cvFloor(ring.y - hollow),
+                cvCeil(2.0f * hollow) + 2, cvCeil(2.0f * hollow) + 2) & cv::Rect({}, local.size());
+            for (int y = core.y; y < core.y + core.height; ++y)
+                for (int x = core.x; x < core.x + core.width; ++x)
+                {
+                    const cv::Point2f p(static_cast<float>(x) - ring.x, static_cast<float>(y) - ring.y);
+                    if (p.dot(p) > hollow * hollow)
+                        continue;
+                    ++inside;
+                    filled += local.at<uchar>(y, x) != 0;
+                }
+            if (inside == 0 || filled > 0.05f * inside)
+                continue;
+
+            bestArea = area;
+            bestCenter = ring;
+        }
+        if (bestArea == 0)
+            return {};
+        const cv::Point2f toRing = bestCenter - ball;
+        const cv::Point2f direction = toRing * (1.0f / static_cast<float>(cv::norm(toRing)));
+        return {center, center + toRing, direction,
+            static_cast<float>(std::atan2(direction.y, direction.x) * 180.0 / CV_PI), 0.6f, true};
+    }
+
     bool isGreenFelt(const cv::Vec3b& color)
     {
         return color[1] - color[2] >= 25 && color[1] - color[0] >= 25;
@@ -849,11 +968,47 @@ DetectedAim AimDetector::detect(
         translateAim(result, roiOffset + windowOffset);
         return withCueStick(result);
     }
+    result = aimFromGhostRing(mask, localCenter, TableGeometry::drawnBallRadius(tableRect));
+    if (result.valid)
+    {
+        translateAim(result, roiOffset);
+        // The cue center is read from the ball's lit face, 2-4 px off the
+        // drawn disc, which turns the short way to the ring by up to 6
+        // degrees on recorded games. The stick is looked for at it and 5
+        // degrees either side (each look covers about 3) and, when found,
+        // sets the aim alone.
+        if (frame.type() == CV_8UC3)
+        {
+            const float ringLength = static_cast<float>(cv::norm(result.end - result.start));
+            for (const float degrees : {0.0f, -5.0f, 5.0f})
+            {
+                const float a = degrees * static_cast<float>(CV_PI / 180.0);
+                const cv::Point2f hint(result.direction.x * std::cos(a) - result.direction.y * std::sin(a),
+                    result.direction.x * std::sin(a) + result.direction.y * std::cos(a));
+                const auto stick = measureCueStick(frame, result.start, ballRadius, hint, 6.0f);
+                if (!stick.valid)
+                    continue;
+                result.direction = stick.direction;
+                result.end = result.start + stick.direction * ringLength;
+                result.angle = static_cast<float>(std::atan2(stick.direction.y, stick.direction.x) * 180.0 / CV_PI);
+                result.stick = stick;
+                break;
+            }
+        }
+        if (result.stick.valid)
+            return result;
+    }
     const float edgeDistance = (std::min)({localCenter.x, localCenter.y,
         bgr.cols - localCenter.x, bgr.rows - localCenter.y});
     // The stick's reach is counted in the radius the balls are drawn at: the
     // circle fit reads 17.2-22.3 px on a 20.4 px ball, and at full charge the
-    // stick's wood starts 15.75 drawn radii out (MatchLogs قيم-0013).
-    return edgeDistance <= 6.0f * ballRadius
-        ? aimFromRailSideShaft(frame, cueBallCenter, TableGeometry::drawnBallRadius(tableRect)) : DetectedAim{};
+    // stick's wood starts 15.75 drawn radii out (MatchLogs قيم-0013). Its
+    // line does not depend on the cue center, so it is kept over the ring's.
+    if (edgeDistance <= 6.0f * ballRadius)
+    {
+        const auto shaft = aimFromRailSideShaft(frame, cueBallCenter, TableGeometry::drawnBallRadius(tableRect));
+        if (shaft.valid)
+            return shaft;
+    }
+    return result;
 }

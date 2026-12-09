@@ -756,6 +756,7 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
         if (stats.motion.moving)
         {
             restingCue_.reset();
+            steadyAim_.reset();
             previewDial_ = {};
             if (stats.motion.velocity)
             {
@@ -786,6 +787,32 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     stats.aimConfidence = aim.confidence;
     stats.aim = aim;
     clock.mark(PipelineStage::Aim);
+    const auto sampleTime = mediaTime
+        ? Clock::time_point(std::chrono::duration_cast<Clock::duration>(*mediaTime)) : captured;
+    // Once the power is let go the game hides its guide and stick for 0.1-
+    // 0.37 s before the ball moves (MatchLogs قيم-0037; the line went for part
+    // of that time on 31 of 38 owner strokes of قيم-0016). The aim is fixed by then,
+    // so the last steady aim is drawn until the ball leaves its spot, for at
+    // most half a second, with the power then read: the bar goes on the same
+    // frame. An aim read in another direction, the player turning the stick,
+    // is drawn as read. The shot log keeps the aim and power as read. The
+    // spot is the refined center: the found one moved 3.2 px when the ring
+    // left a ball aimed at a near rail (قيم-0008 at 1192.15 s), the refined
+    // one under 0.01 px.
+    const DetectedAim detectedAim = aim;
+    const bool steady = aim.valid &&
+        (aim.stick.valid || cv::norm(aim.end - aim.start) >= 15.0f * refinedCue.radius);
+    if (steady)
+        steadyAim_ = SteadyAim{stats.tableRect, refinedCue.center, aim, sampleTime, stats.shotPower};
+    else if (steadyAim_ && steadyAim_->table == stats.tableRect &&
+        cv::norm(refinedCue.center - steadyAim_->center) <= 0.15f * measuredCue.radius &&
+        sampleTime >= steadyAim_->time && sampleTime - steadyAim_->time <= std::chrono::milliseconds(500) &&
+        (!aim.valid || std::abs(TrajectoryValidator::signedDirectionError(
+            steadyAim_->aim.direction, aim.direction)) <= 2.0))
+    {
+        aim = steadyAim_->aim;
+        stats.aimHeld = true;
+    }
     if (!aim.valid)
     {
         collect({}, stats.shotPower);
@@ -805,8 +832,10 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     if (!calibration_ || !mediaTime)
         stats.shotPower = readShotPower(frame, stats.tableRect);
     clock.mark(PipelineStage::ShotPower);
-    const auto power = stats.shotPower;
-    collect(aim, power);
+    if (steady)
+        steadyAim_->power = stats.shotPower;
+    const auto power = stats.aimHeld ? steadyAim_->power : stats.shotPower;
+    collect(detectedAim.valid ? detectedAim : DetectedAim{}, stats.shotPower);
     auto profile = calibration_ ? calibration_->profile() : nullptr;
     std::optional<TableModel> adjustedTable;
     if (profile && profile->matches(stats.tableRect, measuredCue.radius))
@@ -814,8 +843,6 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     if (!adjustedTable || !adjustedTable->valid)
         profile.reset();
     const auto& predictionTable = profile ? *adjustedTable : table;
-    const auto sampleTime = mediaTime
-        ? Clock::time_point(std::chrono::duration_cast<Clock::duration>(*mediaTime)) : captured;
     const double seconds = std::chrono::duration<double>(sampleTime.time_since_epoch()).count();
     float sideSpin = 0.0f;
     if (calibration_ && mediaTime)
