@@ -361,6 +361,70 @@ TEST(live_learning_skips_a_shot_whose_first_rail_the_tracker_missed)
     CHECK(contactsLearnedOffTwoRails(false) == 0);
 }
 
+namespace
+{
+    // The owner's stroke into the right rail at 36.5 degrees, charge 0.73,
+    // with the dial's up reading `vertical` while aiming. Returns the law's
+    // outgoing angle the live learner judged the first contact against.
+    double firstRailLaw(float vertical)
+    {
+        const auto rect = testing::referenceRect();
+        const float radius = 0.028f * rect.width;
+        const auto lines = ReboundCalibration::contactBounds(rect).measured;
+        const cv::Point2f start(540.0f, 1200.0f);
+        const float a = static_cast<float>(36.5 * CV_PI / 180.0);
+        const cv::Point2f v1(900.0f * std::cos(a), -900.0f * std::sin(a)), v2(-700.0f, -420.0f);
+        const double launch = 0.5;
+        const double t1 = launch + (lines.x + lines.width - start.x) / v1.x;
+        const cv::Point2f p1 = start + v1 * static_cast<float>(t1 - launch);
+        LiveShotLearner learner;
+        bool reported = false;
+        for (int i = 0; i <= 90; ++i)
+        {
+            const double t = i / 60.0;
+            LiveAnalysisStats stats;
+            stats.tableRect = rect;
+            stats.cueRadius = radius;
+            stats.turn = TurnOwner::Mine;
+            cv::Point2f position = start, velocity;
+            if (t > t1)
+                position = p1 + v2 * static_cast<float>(t - t1), velocity = v2;
+            else if (t > launch)
+                position = start + v1 * static_cast<float>(t - launch), velocity = v1;
+            else
+            {
+                stats.predictionValid = true;
+                stats.shotPower = 0.73f;
+                stats.previewVerticalSpin = vertical;
+            }
+            stats.measuredCue = position;
+            stats.motion.moving = velocity != cv::Point2f();
+            if (stats.motion.moving)
+                stats.motion.velocity = velocity;
+            if (t > t1 && !reported)
+            {
+                stats.motion.contact = ObservedCushionContact{t1, BounceSample{v1, v2, cv::Point2f(-1.0f, 0.0f), p1}};
+                reported = true;
+            }
+            learner.observe(stats, std::chrono::microseconds(std::llround(t * 1e6)));
+        }
+        const auto& row = learner.view().lastContact;
+        CHECK(row.has_value());
+        return row ? row->law : 0.0;
+    }
+}
+
+TEST(live_learning_judges_the_first_rail_with_the_dials_follow)
+{
+    // The learner's law is the engine's: follow turns the first side rail
+    // 1.07 degrees wider at full dial, so play with follow is not learned
+    // into the cells every other stroke uses.
+    const double plain = firstRailLaw(0.0f);
+    CHECK_NEAR(std::abs(firstRailLaw(0.585f)) - std::abs(plain), 1.07, 0.01);
+    CHECK_NEAR(std::abs(firstRailLaw(-0.596f)) - std::abs(plain), -1.59, 0.01);
+    CHECK_NEAR(firstRailLaw(0.01f), plain, 1e-9);
+}
+
 TEST(live_learning_learns_only_from_the_owners_shots)
 {
     CHECK(contactsLearned(TurnOwner::Mine) == 1);

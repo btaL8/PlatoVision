@@ -973,6 +973,13 @@ float LivePhysicsCalibrator::previewSideSpin(double timestamp) const
     return keypadSideSpin(key);
 }
 
+float LivePhysicsCalibrator::previewVerticalSpin(double timestamp) const
+{
+    const int key = state_->nextSpinKey.load(std::memory_order_relaxed);
+    const auto tip = state_->previewTip.latest(timestamp);
+    return tip && (!key || tip->key() == key) ? tip->tip.y : 0.0f;
+}
+
 const std::filesystem::path& LivePhysicsCalibrator::sessionDirectory() const
 {
     return state_->session;

@@ -918,4 +918,41 @@ namespace ReboundCalibration
         const cv::Point2f withoutSpin = rubAgainstCushion(in, normal, state.cueSpinWithoutDial, speedWithoutSpin);
         return { direction, withoutSpin, speed };
     }
+
+    cv::Point2f followAtFirstRail(cv::Point2f out, cv::Point2f incoming, cv::Point2f normal,
+        float sideSpin, float verticalSpin, std::optional<float> shotPower)
+    {
+        // قيم-0037, the first rail a side rail met at 35.1-37.7 degrees with
+        // the side centered (dial 0.007-0.013): full follow (dial up +0.585,
+        // charge 0.70-0.98) left it 1.07 degrees wider than the friction law
+        // (5 strokes, 0.84-1.23), full draw (-0.596, charge 0.70) 1.59
+        // narrower (3 strokes, 1.57-1.61; a fourth with only a 100 px leg
+        // after the rail left out). Used only near that: a dial from 0.45,
+        // full at 0.55; side spin fading it out from 0.08 to 0.15; 34-40
+        // degrees, fading out by 32 and 42; a charge from 0.65. A short dial
+        // with side spin (قيم-0036 stroke 27: draw -0.12, half right) left on
+        // the law's line, and follow at 11 degrees (قيم-0019 stroke 39) went
+        // the other way.
+        constexpr float FOLLOW_DEGREES = 1.07f;
+        constexpr float DRAW_DEGREES = 1.59f;
+        if (!shotPower || *shotPower < 0.65f || !std::isfinite(verticalSpin) || !std::isfinite(sideSpin) ||
+            std::abs(normal.x) < 0.99f)
+            return out;
+        const float into = -incoming.dot(normal);
+        const cv::Point2f tangent(normal.y, -normal.x);
+        const float along = incoming.dot(tangent);
+        if (!(into > 0.0f))
+            return out;
+        const float degreesIn = std::atan2(std::abs(along), into) * 180.0f / static_cast<float>(CV_PI);
+        const float full = std::clamp((std::abs(verticalSpin) - 0.45f) / 0.10f, 0.0f, 1.0f);
+        const float centered = std::clamp((0.15f - std::abs(sideSpin)) / 0.07f, 0.0f, 1.0f);
+        const float turn = (verticalSpin > 0.0f ? FOLLOW_DEGREES : -DRAW_DEGREES) * full * centered *
+            calibrationWeight(degreesIn, 32.0f, 42.0f);
+        if (turn == 0.0f)
+            return out;
+        // Wider is further along the way the ball ran down the rail.
+        const cv::Point2f way = tangent * (along >= 0.0f ? 1.0f : -1.0f);
+        const float angle = std::atan2(out.dot(way), out.dot(normal)) + turn * static_cast<float>(CV_PI) / 180.0f;
+        return normal * std::cos(angle) + way * std::sin(angle);
+    }
 }

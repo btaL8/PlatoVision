@@ -70,6 +70,9 @@ public:
     int selectSpinIndicator(cv::Rect region, cv::Size selectionFrame, const cv::Mat& preview = {});
     void labelNextShot(int key) noexcept;
     float previewSideSpin(double timestamp) const; // Analysis thread only.
+    // The dial's up reading (follow above zero), where the dial was read and
+    // agrees with a pressed key; zero otherwise. Analysis thread only.
+    float previewVerticalSpin(double timestamp) const;
     const std::filesystem::path& sessionDirectory() const;
     void interrupt();
     // Analysis thread, after observe() for the same frame: the guide drawn

@@ -844,18 +844,25 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
         profile.reset();
     const auto& predictionTable = profile ? *adjustedTable : table;
     const double seconds = std::chrono::duration<double>(sampleTime.time_since_epoch()).count();
-    float sideSpin = 0.0f;
+    float sideSpin = 0.0f, verticalSpin = 0.0f;
     if (calibration_ && mediaTime)
+    {
         sideSpin = calibration_->previewSideSpin(seconds);
+        verticalSpin = calibration_->previewVerticalSpin(seconds);
+    }
     else
     {
         previewDial_.observe(readTableSpinIndicator(frame, stats.tableRect, seconds));
         if (auto dial = previewDial_.latest(seconds))
+        {
             sideSpin = dial->tip.x;
+            verticalSpin = dial->tip.y;
+        }
     }
     stats.previewSideSpin = sideSpin;
+    stats.previewVerticalSpin = verticalSpin;
     auto prediction = predictCue(stats.tableRect, predictionTable, balls, refinedCue, aim,
-        power, sampleTime, profile.get(), sideSpin);
+        power, sampleTime, profile.get(), sideSpin, verticalSpin);
     if (calibration_ && mediaTime)
         calibration_->notePrediction(seconds, prediction);
     clock.mark(PipelineStage::Prediction);
@@ -876,20 +883,21 @@ PhysicsResult TrajectoryPipeline::predictCue(
     const DetectedAim& aim,
     std::optional<float> power,
     Clock::time_point captured,
-    const LivePhysicsProfile* profile, float sideSpin)
+    const LivePhysicsProfile* profile, float sideSpin, float verticalSpin)
 {
     auto current = physicsEngine_.predict(table, balls, aim, power, PredictionScope::CueAndObject, profile, sideSpin,
-        learned_);
+        learned_, verticalSpin);
     const auto prior = previous_;
     previous_.reset();
     if (!current.valid || hasBallOrPocketContact(current))
         return current;
 
-    previous_ = Sample{tableRect, cue.center, aim.direction, power, sideSpin, captured};
+    previous_ = Sample{tableRect, cue.center, aim.direction, power, sideSpin, verticalSpin, captured};
     // Cap the change to half a pixel at the recording scale. Real aim changes,
     // missed frames, and configuration changes use their current result immediately.
     const float tolerance = 0.5f * tableShortSide(tableRect) / 307.0f;
     if (!prior || prior->tableRect != tableRect || prior->power != power || prior->sideSpin != sideSpin ||
+        prior->verticalSpin != verticalSpin ||
         captured <= prior->time || captured - prior->time > std::chrono::milliseconds(100) ||
         cv::norm(cue.center - prior->center) > tolerance)
         return current;
@@ -910,7 +918,8 @@ PhysicsResult TrajectoryPipeline::predictCue(
     DetectedAim stabilizedAim = aim;
     stabilizedAim.direction = aim.direction + prior->direction;
     auto stabilized = physicsEngine_.predict(
-        table, balls, stabilizedAim, power, PredictionScope::CueAndObject, profile, sideSpin, learned_);
+        table, balls, stabilizedAim, power, PredictionScope::CueAndObject, profile, sideSpin, learned_,
+        verticalSpin);
     if (stabilized.valid && !hasBallOrPocketContact(stabilized) &&
         sameVisibleRoute(current, stabilized, table, tolerance))
         return stabilized;

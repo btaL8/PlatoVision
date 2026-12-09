@@ -313,7 +313,8 @@ PhysicsResult PhysicsEngine::predict(
     PredictionScope scope,
     const LivePhysicsProfile* profile,
     float sideSpin,
-    const ReboundLearning* learned)
+    const ReboundLearning* learned,
+    float verticalSpin)
 {
     PhysicsResult result;
 
@@ -514,7 +515,16 @@ PhysicsResult PhysicsEngine::predict(
                     profiled = profile->rebound(reflected, hit.normal, cushionContacts, previousNormal, shotPower);
                 if (ignoreA == cueIndex && firstHit != nullptr && !profiled)
                 {
-                    const auto cue = ReboundCalibration::cueRebound(incoming, hit.normal, sideSpin, reboundState);
+                    auto cue = ReboundCalibration::cueRebound(incoming, hit.normal, sideSpin, reboundState);
+                    // Follow or draw turns the first rail (both directions, so
+                    // the learned side-spin cells see only the side spin).
+                    if (cushionContacts == 1)
+                    {
+                        cue.direction = ReboundCalibration::followAtFirstRail(
+                            cue.direction, incoming, hit.normal, sideSpin, verticalSpin, shotPower);
+                        cue.withoutSpin = ReboundCalibration::followAtFirstRail(
+                            cue.withoutSpin, incoming, hit.normal, sideSpin, verticalSpin, shotPower);
+                    }
                     // The rail keeps only part of the speed, and so of the distance left.
                     if (remainingTravel)
                         *remainingTravel = ReboundCalibration::travelAfterCushion(

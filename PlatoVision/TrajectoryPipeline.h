@@ -61,6 +61,8 @@ struct LiveAnalysisStats
     bool aimReused = false;
     std::optional<float> shotPower;
     float previewSideSpin = 0.0f;
+    // The dial's up reading drawn with: follow above zero, draw below.
+    float previewVerticalSpin = 0.0f;
     // Whose turn the player bar showed on this frame (TurnIndicator.h). It
     // is read on every frame with a media time and never changes the aim or
     // the drawn guide.
@@ -111,6 +113,7 @@ private:
         cv::Point2f direction;
         std::optional<float> power;
         float sideSpin;
+        float verticalSpin;
         Clock::time_point time;
     };
 
@@ -122,7 +125,7 @@ private:
         const DetectedAim& aim,
         std::optional<float> power,
         Clock::time_point captured,
-        const LivePhysicsProfile* profile, float sideSpin);
+        const LivePhysicsProfile* profile, float sideSpin, float verticalSpin);
 
     bool drawPrediction(
         cv::Mat& frame,

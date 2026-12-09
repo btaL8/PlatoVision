@@ -45,6 +45,13 @@ namespace ReboundCalibration
     // into the table, `sideSpin` is the dial reading of the stroke.
     CueRebound cueRebound(cv::Point2f incoming, cv::Point2f normal, float sideSpin, ReboundState& state);
 
+    // The cue ball's first rail, before any ball, struck with follow
+    // (`verticalSpin` > 0, the dial's up reading) or draw (< 0): `out`, the
+    // friction law's direction off the rail, turned wider for follow and
+    // narrower for draw, where that was measured; elsewhere `out` unchanged.
+    cv::Point2f followAtFirstRail(cv::Point2f out, cv::Point2f incoming, cv::Point2f normal,
+        float sideSpin, float verticalSpin, std::optional<float> shotPower);
+
     ContactBounds contactBounds(const cv::Rect& tableRect);
 
     cv::Point2f adjustDirection(

@@ -217,7 +217,7 @@ struct LiveShotLearner::State
         cv::Rect table;
         double time = 0.0;
         std::optional<float> power;
-        float spin = 0.0f;
+        float spin = 0.0f, vertical = 0.0f;
     };
     std::optional<Aim> aim;
     std::optional<float> lastPower;
@@ -233,7 +233,7 @@ struct LiveShotLearner::State
         cv::Rect2f lines;
         float radius = 0.0f;
         std::optional<float> power;
-        float spin = 0.0f;
+        float spin = 0.0f, vertical = 0.0f;
         cv::Point2f origin, last;
         double lastTime = 0.0;
         std::vector<cv::Point2f> recent;
@@ -289,6 +289,11 @@ struct LiveShotLearner::State
             const auto cue = ReboundCalibration::cueRebound(in, n, s.spin, s.rebound);
             beforeSpin = cue.withoutSpin;
             law = cue.direction;
+            if (k == 0)
+            {
+                beforeSpin = ReboundCalibration::followAtFirstRail(beforeSpin, in, n, s.spin, s.vertical, s.power);
+                law = ReboundCalibration::followAtFirstRail(law, in, n, s.spin, s.vertical, s.power);
+            }
         }
         else
         {
@@ -363,7 +368,8 @@ void LiveShotLearner::observe(const LiveAnalysisStats& stats, std::optional<std:
 
     if (!s.shot && stats.predictionValid)
     {
-        s.aim = State::Aim{stats.tableRect, now, stats.shotPower ? stats.shotPower : recentPower(), stats.previewSideSpin};
+        s.aim = State::Aim{stats.tableRect, now, stats.shotPower ? stats.shotPower : recentPower(), stats.previewSideSpin,
+            stats.previewVerticalSpin};
         s.view.power = s.aim->power;
         s.view.spin = s.aim->spin;
     }
@@ -387,6 +393,7 @@ void LiveShotLearner::observe(const LiveAnalysisStats& stats, std::optional<std:
             {
                 shot.power = s.aim->power;
                 shot.spin = s.aim->spin;
+                shot.vertical = s.aim->vertical;
             }
             if (!shot.power)
                 shot.power = recentPower();

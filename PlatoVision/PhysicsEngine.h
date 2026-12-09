@@ -68,6 +68,8 @@ public:
         PredictionScope scope = PredictionScope::Full,
         const LivePhysicsProfile* profile = nullptr,
         float sideSpin = 0.0f,
-        const ReboundLearning* learned = nullptr
+        const ReboundLearning* learned = nullptr,
+        // The dial's up reading: follow above zero, draw below.
+        float verticalSpin = 0.0f
     );
 };

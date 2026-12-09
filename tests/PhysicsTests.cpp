@@ -936,6 +936,82 @@ TEST(cue_rebound_mirrors_with_the_table)
     }
 }
 
+TEST(follow_and_draw_turn_the_first_side_rail_as_measured)
+{
+    // قيم-0037: full follow (dial up +0.585) or full draw (-0.596) with the
+    // side centered, into a side rail at 35-38 degrees as the first rail.
+    // Follow came off 1.07 degrees wider than the friction law (5 strokes,
+    // charge 0.70-0.98), draw 1.59 narrower (3 strokes, charge 0.70).
+    // Stroke 25 (follow, in at 37.7) left at 32.7 degrees, stroke 53 (draw,
+    // in at 35.1) at 26.7.
+    const auto outAngle = [](cv::Point2f normal, double degreesIn, float side, float vertical,
+        std::optional<float> power)
+    {
+        ReboundCalibration::ReboundState state;
+        const auto in = arriving(normal, degreesIn);
+        const auto rebound = ReboundCalibration::cueRebound(in, normal, side, state);
+        const auto out = ReboundCalibration::followAtFirstRail(rebound.direction, in, normal, side, vertical, power);
+        const cv::Point2f tangent(normal.y, -normal.x);
+        // The ball arrives moving along -tangent and leaves the same way.
+        return -std::atan2(out.dot(tangent), out.dot(normal)) * 180.0 / CV_PI;
+    };
+    const cv::Point2f right(-1, 0), left(1, 0), top(0, 1);
+    CHECK_NEAR(outAngle(right, 37.7, 0.0f, 0.585f, 0.73f), 32.7, 0.25);
+    CHECK_NEAR(outAngle(right, 35.1, 0.0f, -0.596f, 0.71f), 26.7, 0.25);
+    const double base = outAngle(right, 36.5, 0.0f, 0.0f, 0.70f);
+    CHECK_NEAR(outAngle(right, 36.5, 0.0f, 0.585f, 0.98f) - base, 1.07, 0.01);
+    CHECK_NEAR(outAngle(right, 36.5, 0.01f, -0.596f, 0.70f) - outAngle(right, 36.5, 0.01f, 0.0f, 0.70f), -1.59, 0.01);
+    CHECK_NEAR(outAngle(left, 36.5, 0.0f, 0.585f, 0.70f) - outAngle(left, 36.5, 0.0f, 0.0f, 0.70f), 1.07, 0.01);
+    // Only where it was measured. A dial short of full (قيم-0036 stroke 27,
+    // draw -0.12 with half side spin, left the law's line: 0.00 degrees),
+    // side spin with it, a charge under 0.65 or none, an end rail, or a rail
+    // met outside 32-42 degrees (قيم-0019 stroke 39, follow at 11 degrees,
+    // went the other way) keep the law.
+    CHECK_NEAR(outAngle(right, 36.5, 0.0f, 0.01f, 0.70f), base, 1e-4);
+    CHECK_NEAR(outAngle(right, 36.5, 0.0f, -0.123f, 0.98f), base, 1e-4);
+    CHECK_NEAR(outAngle(right, 36.5, 0.0f, 0.40f, 0.98f), base, 1e-4);
+    const double half = outAngle(right, 39.8, 0.381f, 0.0f, 0.98f);
+    CHECK_NEAR(outAngle(right, 39.8, 0.381f, -0.596f, 0.98f), half, 1e-4);
+    CHECK_NEAR(outAngle(right, 39.8, 0.20f, 0.585f, 0.98f), outAngle(right, 39.8, 0.20f, 0.0f, 0.98f), 1e-4);
+    CHECK_NEAR(outAngle(right, 36.5, 0.0f, 0.585f, 0.50f), base, 1e-4);
+    CHECK_NEAR(outAngle(right, 36.5, 0.0f, 0.585f, std::nullopt), base, 1e-4);
+    CHECK_NEAR(outAngle(top, 36.5, 0.0f, 0.585f, 0.70f), outAngle(top, 36.5, 0.0f, 0.0f, 0.70f), 1e-4);
+    CHECK_NEAR(outAngle(right, 11.2, 0.0f, 0.585f, 0.98f), outAngle(right, 11.2, 0.0f, 0.0f, 0.98f), 1e-4);
+    CHECK_NEAR(outAngle(right, 50.0, 0.0f, 0.585f, 0.70f), outAngle(right, 50.0, 0.0f, 0.0f, 0.70f), 1e-4);
+}
+
+TEST(the_engine_turns_the_first_side_rail_by_the_dials_follow)
+{
+    // A stroke from the middle of the table into the right rail at 36.5
+    // degrees, charge 0.70: with full follow the leg off the rail is 1.07
+    // degrees wider than with the dial centered, with full draw 1.59
+    // narrower; the leg into the rail is the same.
+    const auto table = referenceTable();
+    const cv::Point2f start = tableCenter(table) + cv::Point2f(0.0f, -150.0f);
+    const float a = static_cast<float>(36.5 * CV_PI / 180.0);
+    const auto aim = aimAlong(start, { std::cos(a), -std::sin(a) });
+    const auto run = [&](float vertical)
+    {
+        return PhysicsEngine{}.predict(table, { ball(start, true) }, aim, 0.70f, PredictionScope::CueAndObject,
+            nullptr, 0.0f, nullptr, vertical);
+    };
+    const auto plain = run(0.0f), follow = run(0.585f), draw = run(-0.596f);
+    CHECK(plain.valid && follow.valid && draw.valid);
+    CHECK(plain.cuePath.size() >= 2 && follow.cuePath.size() >= 2 && draw.cuePath.size() >= 2);
+    if (plain.cuePath.size() < 2 || follow.cuePath.size() < 2 || draw.cuePath.size() < 2)
+        return;
+    CHECK(plain.cuePath[0].endType == CollisionType::Cushion);
+    CHECK_NEAR(plain.cuePath[0].contactNormal.x, -1.0, 1e-4);
+    CHECK_NEAR(cv::norm(follow.cuePath[0].end - plain.cuePath[0].end), 0.0, 1e-3);
+    const auto fromNormal = [](const TrajectorySegment& leg)
+    {
+        const auto d = unit(leg);
+        return std::atan2(std::abs(d.y), std::abs(d.x)) * 180.0 / CV_PI;
+    };
+    CHECK_NEAR(fromNormal(follow.cuePath[1]) - fromNormal(plain.cuePath[1]), 1.07, 0.01);
+    CHECK_NEAR(fromNormal(draw.cuePath[1]) - fromNormal(plain.cuePath[1]), -1.59, 0.01);
+}
+
 TEST(cue_rebound_without_spin_is_the_same_stroke_struck_at_the_center)
 {
     // The spin-free rebound the live learner compares against is what the
