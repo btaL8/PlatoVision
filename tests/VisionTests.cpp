@@ -204,6 +204,10 @@ TEST(pipeline_marks_the_best_charge_on_the_power_bar_for_a_pot)
     CHECK(stats.powerAdvice.pocket == 1);
     CHECK(stats.powerAdvice.best.has_value());
     CHECK(!stats.powerAdvice.adjustAim);
+    // The advice at the charge held is read off the drawn path itself.
+    CHECK(stats.powerAdvice.current.entered ==
+        (stats.prediction.objectPath.back().endType == CollisionType::Pocket));
+    CHECK(cv::norm(stats.powerAdvice.current.mouth - stats.prediction.objectPath.back().end) < 2.5f * scene.radius);
     const auto bar = TrajectoryPipeline::powerBar(rect);
     CHECK(bar.valid);
     const cv::Point mark(cvRound(bar.centerX + 11.0f * bar.scaleX), cvRound(bar.y(*stats.powerAdvice.best)));

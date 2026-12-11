@@ -99,6 +99,39 @@ TEST(table_geometry_builds_six_cushions_for_reference_layout)
     CHECK(table.bounds.y + table.bounds.height < rect.y + rect.height);
 }
 
+namespace
+{
+    // The struck ball sent straight at a rail `incidence` degrees from its
+    // normal: the angle from the normal it leaves at.
+    double struckBallRebound(cv::Point2f start, cv::Point2f normal, double incidence)
+    {
+        const auto table = referenceTable();
+        const cv::Point2f along(normal.y, -normal.x);
+        const double a = incidence * CV_PI / 180.0;
+        const cv::Point2f way = along * static_cast<float>(std::sin(a)) - normal * static_cast<float>(std::cos(a));
+        const cv::Point2f cue = start - way * (2.0f * radius + 30.0f);
+        PhysicsEngine engine;
+        const auto result = engine.predict(table, {ball(cue, true), ball(start)}, aimAlong(cue, way), std::nullopt,
+            PredictionScope::CueAndObject);
+        if (result.objectPath.size() < 2 || result.objectPath[0].endType != CollisionType::Cushion)
+            return -1.0;
+        const cv::Point2f out = result.objectPath[1].end - result.objectPath[1].start;
+        return std::atan2(std::abs(out.dot(along)), out.dot(normal)) * 180.0 / CV_PI;
+    }
+}
+
+TEST(struck_ball_leaves_a_rail_nearer_its_normal_as_the_rail_rubs_it)
+{
+    // Struck balls tracked in owner strokes of MatchLogs قيم-0001: into the
+    // top rail at 35.2 and 19.0 degrees from its normal, out at 28.4 and
+    // 13.2; into the left rail at 37.6, out at 31.4; into the right rail at
+    // 50.1, out at 47.2. The mirror drew them out at the angle they came in.
+    CHECK_NEAR(struckBallRebound({450.0f, 1100.0f}, {0.0f, 1.0f}, 35.2), 28.4, 0.6);
+    CHECK_NEAR(struckBallRebound({450.0f, 1100.0f}, {0.0f, 1.0f}, 19.0), 13.2, 0.6);
+    CHECK_NEAR(struckBallRebound({600.0f, 1000.0f}, {1.0f, 0.0f}, 37.6), 31.4, 0.6);
+    CHECK_NEAR(struckBallRebound({500.0f, 1500.0f}, {-1.0f, 0.0f}, 50.1), 47.2, 0.8);
+}
+
 TEST(table_geometry_rejects_incomplete_input)
 {
     auto pockets = referencePockets();

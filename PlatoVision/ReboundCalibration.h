@@ -66,9 +66,6 @@ namespace ReboundCalibration
 
     cv::Point2f applySideSpin(cv::Point2f outgoing, cv::Point2f normal, float sideSpin, int priorContacts);
 
-    cv::Point2f adjustFirstObjectDirection(
-        cv::Point2f reflectedDirection, cv::Point2f normal);
-
     std::optional<float> shotTravelDistance(
         const cv::Rect2f& powerReferenceBounds, std::optional<float> shotPower);
 

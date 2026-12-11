@@ -533,8 +533,19 @@ PhysicsResult PhysicsEngine::predict(
                         ? learned->apply(cue.withoutSpin, cue.direction, hit.normal, incoming, cushionContacts - 1)
                         : cue.direction;
                 }
-                else if (scope == PredictionScope::CueAndObject && ignoreA != cueIndex && bounce == 0)
-                    dir = ReboundCalibration::adjustFirstObjectDirection(reflected, hit.normal);
+                else if (ignoreA != cueIndex)
+                {
+                    // The struck ball leaves without side spin, and a rail
+                    // rubs it as it rubs a cue ball struck at the center: of
+                    // 163 rail rebounds of struck balls tracked in owner
+                    // strokes of MatchLogs قيم-0001..0038 this friction law
+                    // (fitted on cue balls only) left a median 0.28 degrees
+                    // against 3.55 for the mirror drawn before, and put the
+                    // end of the leg after the rail a median 1.8 px from
+                    // where the ball went (12.5 before). The spin the rubbing
+                    // gives it goes on to its next rail.
+                    dir = ReboundCalibration::cueRebound(incoming, hit.normal, 0.0f, reboundState).direction;
+                }
                 else
                     dir = ReboundCalibration::adjustDirection(reflected, hit.normal, bounce,
                         firstHit != nullptr ? &firstHit->normal : nullptr,

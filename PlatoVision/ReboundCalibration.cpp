@@ -648,21 +648,6 @@ namespace ReboundCalibration
             std::clamp(sideSpin, -1.0f, 1.0f) * weight));
     }
 
-    cv::Point2f adjustFirstObjectDirection(cv::Point2f dir, cv::Point2f normal)
-    {
-        if (normal.x != -1.0f || normal.y != 0.0f)
-            return dir;
-
-        // The measured blue-ball rebound at roughly 20 degrees agreed with
-        // the existing oblique right-cushion calibration.
-        const float angle = std::atan2(std::abs(dir.y), std::abs(dir.x)) * RADIANS_TO_DEGREES;
-        const float weight = calibrationWeight(angle, RIGHT_OBLIQUE_MIN, RIGHT_OBLIQUE_MAX);
-        if (weight <= 0.0f)
-            return dir;
-
-        return normalize({dir.x, dir.y * (1.0f + weight * (RIGHT_OBLIQUE_SLOPE - 1.0f))});
-    }
-
     std::optional<float> shotTravelDistance(
         const cv::Rect2f& powerReferenceBounds, std::optional<float> shotPower)
     {
