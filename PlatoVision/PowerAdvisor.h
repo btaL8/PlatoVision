@@ -20,6 +20,7 @@ struct PocketEntry
     float pathLength = 0.0f;      // the struck ball's path up to the mouth, px
     bool bank = false;            // a rail before the pocket
     int cueRails = 0;             // rails the cue ball met before the struck ball
+    bool spin = false;            // the stroke carries side or vertical spin from the dial
 };
 
 // The struck ball's path against `pocket`, or against the pocket it ends in
@@ -32,6 +33,9 @@ PocketEntry pocketEntry(const PhysicsResult& prediction, const TableModel& table
 // 61 of 83 drawn into a pocket with at least 1 degree to spare, a struck-ball
 // path of at most 24.5 radii (500 px at 20.4), no rail before the pocket and
 // at most two cue rails before the contact; 11 of 51 other drawn entries.
+// Without spin on the dial: lines drawn into a pocket with spin went in 5 of
+// 22 times in قيم-0001..0025, without 54 of 91 (0026..0037 had 2 with spin).
+// The limits were read from the same strokes.
 bool confidentEntry(const PocketEntry& entry, float ballRadius);
 
 struct PowerSample

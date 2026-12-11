@@ -131,6 +131,25 @@ TEST(an_entry_is_confident_only_where_the_recorded_strokes_mostly_went_in)
     auto missed = entry;
     missed.entered = false;
     CHECK(!confidentEntry(missed, radius));
+    // Lines drawn into a pocket with side spin on the dial went in 5 of 22
+    // times in MatchLogs قيم-0001..0025, without spin 54 of 91.
+    auto spun = entry;
+    spun.spin = true;
+    CHECK(!confidentEntry(spun, radius));
+}
+
+TEST(power_advice_with_spin_on_the_dial_is_low_confidence)
+{
+    const auto table = referenceTable();
+    const auto shot = straightPot(260.0f, 150.0f);
+    PowerAdvisor advisor;
+    const auto& advice = advisor.advise(table, shot.balls, shot.aim, 0.5f, nullptr, 0.58f);
+    CHECK(advice.valid);
+    CHECK(advice.current.spin);
+    CHECK(advice.adjustAim || advice.lowConfidence);
+    const auto& plain = advisor.advise(table, shot.balls, shot.aim, 0.5f);
+    CHECK(!plain.current.spin);
+    CHECK(!plain.lowConfidence);
 }
 
 TEST(power_advice_marks_a_straight_pot_with_its_best_charge_and_a_range)

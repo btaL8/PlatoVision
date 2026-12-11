@@ -10,6 +10,8 @@ namespace
     constexpr float confidentDegrees = 1.0f;
     constexpr float confidentRadii = 24.5f;
     constexpr int confidentCueRails = 2;
+    // The dial reads 0 or about 0.58 on recorded owner strokes.
+    constexpr float spinReading = 0.15f;
 
     float length(const TrajectorySegment& leg)
     {
@@ -107,7 +109,8 @@ PocketEntry pocketEntry(const PhysicsResult& prediction, const TableModel& table
 bool confidentEntry(const PocketEntry& entry, float ballRadius)
 {
     return entry.entered && entry.marginDegrees >= confidentDegrees &&
-        entry.pathLength <= confidentRadii * ballRadius && !entry.bank && entry.cueRails <= confidentCueRails;
+        entry.pathLength <= confidentRadii * ballRadius && !entry.bank && entry.cueRails <= confidentCueRails &&
+        !entry.spin;
 }
 
 const PowerAdvice& PowerAdvisor::advise(
@@ -129,6 +132,13 @@ const PowerAdvice& PowerAdvisor::advise(
         return engine_.predict(table, balls, aim, power, PredictionScope::CueAndObject, profile, sideSpin, learned,
             verticalSpin);
     };
+    const bool spin = std::abs(sideSpin) > spinReading || std::abs(verticalSpin) > spinReading;
+    const auto entryOf = [&](const PhysicsResult& prediction, int pocket = -1)
+    {
+        auto entry = pocketEntry(prediction, table, pocket);
+        entry.spin = spin;
+        return entry;
+    };
     const bool sameShot = inputs_ && *inputs_ == inputs;
     if (sameShot && current_ && *current_ == current)
         return advice_;
@@ -143,7 +153,7 @@ const PowerAdvice& PowerAdvisor::advise(
             const float power = (std::min)(1.0f, i * step);
             const auto prediction = predictAt(power);
             advice_.valid = advice_.valid || (prediction.valid && !prediction.objectPath.empty());
-            advice_.samples.push_back({power, pocketEntry(prediction, table)});
+            advice_.samples.push_back({power, entryOf(prediction)});
         }
     }
     current_ = current;
@@ -159,7 +169,7 @@ const PowerAdvice& PowerAdvisor::advise(
     // The pocket: the one the held charge goes into, else the one most
     // charges go into, the roomier on a tie.
     const auto now = predictAt(current);
-    const auto held = pocketEntry(now, table);
+    const auto held = entryOf(now);
     int pocket = held.entered ? held.pocket : -1;
     if (pocket < 0)
     {
@@ -183,7 +193,7 @@ const PowerAdvice& PowerAdvisor::advise(
         return advice_;
     }
     advice_.pocket = pocket;
-    advice_.current = held.entered ? held : pocketEntry(now, table, pocket);
+    advice_.current = held.entered ? held : entryOf(now, pocket);
 
     const auto& samples = advice_.samples;
     const auto into = [&](std::size_t i)
