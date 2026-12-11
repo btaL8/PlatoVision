@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PhysicsEngine.h"
+#include "PowerAdvisor.h"
 #include "MotionTracker.h"
 #include "SpinIndicator.h"
 #include "TurnIndicator.h"
@@ -8,6 +9,7 @@
 #include <array>
 #include <chrono>
 #include <cstddef>
+#include <map>
 #include <optional>
 #include <span>
 
@@ -71,6 +73,8 @@ struct LiveAnalysisStats
     // The detected aim and the drawn prediction, for offline checks.
     DetectedAim aim;
     PhysicsResult prediction;
+    // The charges compared on the drawn aim and spin (PowerAdvisor.h).
+    PowerAdvice powerAdvice;
 };
 
 class TrajectoryPipeline
@@ -81,6 +85,18 @@ public:
         : calibration_(calibration) {}
 
     static std::optional<float> readShotPower(const cv::Mat& frame, const cv::Rect& tableRect);
+
+    // Where the game's charge bar lies for a table: readShotPower reads the
+    // marker in the column at centerX, row by row down from topY. Charge 0 is
+    // the top row and 1 the bottom one of the bar's 308 rows.
+    struct PowerBar
+    {
+        static constexpr int rows = 308;
+        float centerX = 0.0f, topY = 0.0f, scaleX = 0.0f, scaleY = 0.0f;
+        bool valid = false;
+        float y(float power) const { return topY + power * (rows - 1) * scaleY; }
+    };
+    static PowerBar powerBar(const cv::Rect& tableRect);
 
     // While aiming, start aim detection alongside ball detection using the
     // last cue-ball measurement. The result is used only when this frame
@@ -144,6 +160,12 @@ private:
 
     // Ring the pocket a drawn path ends in, outside the ring already drawn
     // around `inside`. Returns the ringed pocket.
+    // Mark the charge comparison: the room between the jaws and where the
+    // struck ball crosses it at the charge now held, the best charge and its
+    // range beside the charge bar, and «عدّل التصويب» or «ثقة منخفضة».
+    void drawPowerAdvice(cv::Mat& frame, const cv::Rect& tableRect, const TableModel& table,
+        const PowerAdvice& advice);
+
     const DetectedPocket* drawPocketRing(
         cv::Mat& frame,
         const cv::Rect& tableRect,
@@ -192,4 +214,7 @@ private:
     cv::Rect dialTable_;
     cv::Mat opacityMask_;
     cv::Mat haloMask_;
+    PowerAdvisor powerAdvisor_;
+    // Rendered labels by text and height.
+    std::map<std::pair<std::wstring, int>, cv::Mat> labels_;
 };

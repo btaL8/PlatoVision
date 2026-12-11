@@ -24,7 +24,13 @@
     <ClCompile Include="PocketDetector.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="PowerAdvisor.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="TableGeometry.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="TextOverlay.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="TurnIndicator.cpp">
@@ -89,7 +95,13 @@
     <ClInclude Include="PocketDetector.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="PowerAdvisor.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="TableGeometry.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="TextOverlay.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="TurnIndicator.h">

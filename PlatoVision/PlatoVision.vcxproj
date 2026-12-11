@@ -162,7 +162,9 @@
     <ClCompile Include="LiveLearning.cpp" />
     <ClCompile Include="FastHough.cpp" />
     <ClCompile Include="PocketDetector.cpp" />
+    <ClCompile Include="PowerAdvisor.cpp" />
     <ClCompile Include="TableGeometry.cpp" />
+    <ClCompile Include="TextOverlay.cpp" />
     <ClCompile Include="TurnIndicator.cpp" />
   </ItemGroup>
   <ItemGroup>
@@ -185,7 +187,9 @@
     <ClInclude Include="TrajectoryPipeline.h" />
     <ClInclude Include="PhysicsEngine.h" />
     <ClInclude Include="PocketDetector.h" />
+    <ClInclude Include="PowerAdvisor.h" />
     <ClInclude Include="TableGeometry.h" />
+    <ClInclude Include="TextOverlay.h" />
     <ClInclude Include="TurnIndicator.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

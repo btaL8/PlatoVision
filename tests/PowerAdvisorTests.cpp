@@ -1,0 +1,198 @@
+#include "Test.h"
+#include "TestTable.h"
+#include "PowerAdvisor.h"
+#include "TableGeometry.h"
+
+namespace
+{
+    using testing::referencePockets;
+    using testing::referenceRect;
+
+    constexpr float radius = 19.5f;
+
+    TableModel referenceTable()
+    {
+        return TableGeometry{}.build(referenceRect(), referencePockets(), radius);
+    }
+
+    DetectedBall ball(cv::Point2f center, bool cue = false)
+    {
+        DetectedBall b;
+        b.center = center;
+        b.radius = radius;
+        b.confidence = 1.0f;
+        b.isCueBall = cue;
+        return b;
+    }
+
+    DetectedAim aimAlong(cv::Point2f start, cv::Point2f direction)
+    {
+        DetectedAim aim;
+        aim.start = start;
+        aim.direction = direction * (1.0f / static_cast<float>(cv::norm(direction)));
+        aim.end = start + aim.direction * 200.0f;
+        aim.confidence = 1.0f;
+        aim.valid = true;
+        return aim;
+    }
+
+    cv::Point2f unit(cv::Point2f v)
+    {
+        return v * (1.0f / static_cast<float>(cv::norm(v)));
+    }
+
+    // The top-right pocket: index 1 of the reference layout.
+    constexpr int topRight = 1;
+
+    // A straight pot into the top-right pocket: the cue ball `behind` pixels
+    // behind a struck ball `ahead` pixels from the pocket's center.
+    struct StraightPot
+    {
+        std::vector<DetectedBall> balls;
+        DetectedAim aim;
+    };
+
+    StraightPot straightPot(float ahead, float behind)
+    {
+        const auto pocket = referencePockets()[topRight].center;
+        // Along the corner's diagonal: steeper lines meet the long rail's jaw.
+        const cv::Point2f way = unit({-1.0f, 1.0f});
+        const cv::Point2f object = pocket + way * ahead;
+        const cv::Point2f cue = object + way * (2.0f * radius + behind);
+        return {{ball(cue, true), ball(object)}, aimAlong(cue, -way)};
+    }
+}
+
+TEST(pocket_entry_measures_the_margin_left_inside_the_pocket)
+{
+    // A struck ball whose last leg passes 25 px from the pocket's center
+    // keeps the pocket's radius less 25 px from the jaws' limit.
+    const auto table = referenceTable();
+    const auto& pocket = table.pockets[topRight];
+    const cv::Point2f way = unit({0.62f, -1.0f});
+    const cv::Point2f across(-way.y, way.x);
+    const cv::Point2f start = pocket.center - way * 300.0f + across * 25.0f;
+    PhysicsResult prediction;
+    prediction.valid = true;
+    prediction.cuePath.push_back({start - way * 200.0f, start - way * 2.0f * radius, CollisionType::Ball, {}});
+    prediction.objectPath.push_back({start, start + way * 280.0f, CollisionType::Pocket, {}});
+    const auto entry = pocketEntry(prediction, table);
+    CHECK(entry.pocket == topRight);
+    CHECK(entry.entered);
+    CHECK_NEAR(std::abs(entry.offset), 25.0f, 0.5f);
+    CHECK_NEAR(entry.marginPixels, pocket.radius - 25.0f, 0.5f);
+    CHECK_NEAR(entry.marginDegrees, std::atan2(pocket.radius - 25.0f, 280.0f) * 180.0 / CV_PI, 0.3);
+    CHECK(cv::norm(entry.mouth - (pocket.center + across * entry.offset)) < 0.5);
+    CHECK(!entry.bank);
+    CHECK(entry.cueRails == 0);
+}
+
+TEST(pocket_entry_of_a_path_that_misses_reports_how_far_outside_it_passes)
+{
+    const auto table = referenceTable();
+    const auto& pocket = table.pockets[topRight];
+    const cv::Point2f way = unit({0.62f, -1.0f});
+    const cv::Point2f across(-way.y, way.x);
+    const cv::Point2f start = pocket.center - way * 300.0f + across * 60.0f;
+    PhysicsResult prediction;
+    prediction.valid = true;
+    prediction.objectPath.push_back({start, start + way * 340.0f, CollisionType::Cushion, {}});
+    const auto entry = pocketEntry(prediction, table, topRight);
+    CHECK(entry.pocket == topRight);
+    CHECK(!entry.entered);
+    CHECK_NEAR(std::abs(entry.offset), 60.0f, 0.5f);
+    CHECK(entry.marginPixels < 0.0f);
+}
+
+TEST(an_entry_is_confident_only_where_the_recorded_strokes_mostly_went_in)
+{
+    // Owner strokes of MatchLogs قيم-0001..0037 drawn into a pocket went in
+    // 61 of 83 times with at least 1 degree to spare, a struck-ball path of
+    // at most 500 px (24.5 radii of 20.4 px), no rail before the pocket and
+    // at most two cue rails before the contact; 11 of 51 otherwise.
+    PocketEntry entry;
+    entry.pocket = 1;
+    entry.entered = true;
+    entry.marginDegrees = 2.0f;
+    entry.pathLength = 20.0f * radius;
+    CHECK(confidentEntry(entry, radius));
+    auto thin = entry;
+    thin.marginDegrees = 0.8f;
+    CHECK(!confidentEntry(thin, radius));
+    auto far = entry;
+    far.pathLength = 25.0f * radius;
+    CHECK(!confidentEntry(far, radius));
+    auto bank = entry;
+    bank.bank = true;
+    CHECK(!confidentEntry(bank, radius));
+    auto kick = entry;
+    kick.cueRails = 3;
+    CHECK(!confidentEntry(kick, radius));
+    auto missed = entry;
+    missed.entered = false;
+    CHECK(!confidentEntry(missed, radius));
+}
+
+TEST(power_advice_marks_a_straight_pot_with_its_best_charge_and_a_range)
+{
+    const auto table = referenceTable();
+    const auto shot = straightPot(260.0f, 150.0f);
+    PowerAdvisor advisor;
+    const auto& advice = advisor.advise(table, shot.balls, shot.aim, 0.5f);
+    CHECK(advice.valid);
+    CHECK(advice.pocket == topRight);
+    CHECK(!advice.adjustAim);
+    CHECK(advice.best.has_value());
+    CHECK(advice.low <= *advice.best && *advice.best <= advice.high);
+    CHECK(advice.high - advice.low >= 0.2f);
+    CHECK(!advice.lowConfidence);
+    CHECK(advice.current.pocket == topRight && advice.current.entered);
+}
+
+TEST(power_advice_leaves_out_charges_that_stop_the_struck_ball_short)
+{
+    // 830 px from the pocket: a light charge leaves the struck ball short.
+    const auto table = referenceTable();
+    const auto shot = straightPot(830.0f, 30.0f);
+    PowerAdvisor advisor;
+    const auto& advice = advisor.advise(table, shot.balls, shot.aim, std::nullopt);
+    CHECK(advice.valid);
+    CHECK(!advice.samples.empty());
+    CHECK(!advice.samples.front().entry.entered);
+    CHECK(advice.samples.back().entry.entered);
+    CHECK(advice.best.has_value());
+    CHECK(advice.low > advice.samples.front().power);
+}
+
+TEST(power_advice_asks_to_adjust_the_aim_when_no_charge_pots)
+{
+    // Straight into the side rail, far from any pocket: every charge sends
+    // the struck ball back and forth across the table.
+    const auto table = referenceTable();
+    const cv::Point2f object(500.0f, 1000.0f), cue(700.0f, 1000.0f);
+    PowerAdvisor advisor;
+    const auto& advice = advisor.advise(table, {ball(cue, true), ball(object)}, aimAlong(cue, {-1.0f, 0.0f}), 0.6f);
+    CHECK(advice.valid);
+    CHECK(advice.adjustAim);
+    CHECK(!advice.best.has_value());
+}
+
+TEST(power_advice_follows_a_new_aim)
+{
+    const auto table = referenceTable();
+    const auto pot = straightPot(260.0f, 150.0f);
+    PowerAdvisor advisor;
+    CHECK(!advisor.advise(table, pot.balls, pot.aim, 0.5f).adjustAim);
+    const auto away = aimAlong(pot.aim.start, {-1.0f, 0.15f});
+    const auto& changed = advisor.advise(table, pot.balls, away, 0.5f);
+    CHECK(!changed.valid || changed.pocket != topRight || changed.adjustAim);
+}
+
+TEST(power_advice_without_a_struck_ball_is_not_valid)
+{
+    const auto table = referenceTable();
+    const cv::Point2f cue(500.0f, 1300.0f);
+    PowerAdvisor advisor;
+    const auto& advice = advisor.advise(table, {ball(cue, true)}, aimAlong(cue, {0.0f, -1.0f}), 0.5f);
+    CHECK(!advice.valid);
+}

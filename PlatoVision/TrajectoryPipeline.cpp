@@ -1,4 +1,5 @@
 #include "TrajectoryPipeline.h"
+#include "TextOverlay.h"
 #include "LivePhysicsCalibrator.h"
 
 #include "TrajectoryPrecision.h"
@@ -13,18 +14,32 @@
 #include <future>
 #include <span>
 
+TrajectoryPipeline::PowerBar TrajectoryPipeline::powerBar(const cv::Rect& tableRect)
+{
+    PowerBar bar;
+    const auto bounds = ReboundCalibration::contactBounds(tableRect).reference;
+    if (bounds.width <= 0 || bounds.height <= 0)
+        return bar;
+    // Positions relative to the calibrated cushion bounds in the reference capture.
+    bar.centerX = bounds.x - 76.0f / 298.0f * bounds.width;
+    bar.topY = bounds.y + 302.0f / 602.0f * bounds.height;
+    bar.scaleY = bounds.height / 602.0f;
+    bar.scaleX = bounds.width / 298.0f;
+    bar.valid = true;
+    return bar;
+}
+
 std::optional<float> TrajectoryPipeline::readShotPower(const cv::Mat& frame, const cv::Rect& tableRect)
 {
-    const auto bounds = ReboundCalibration::contactBounds(tableRect).reference;
-    if (frame.type() != CV_8UC3 || bounds.width <= 0 || bounds.height <= 0)
+    const auto bar = powerBar(tableRect);
+    if (frame.type() != CV_8UC3 || !bar.valid)
         return std::nullopt;
 
-    // Positions relative to the calibrated cushion bounds in the reference capture.
-    constexpr int barRows = 308;
-    const float centerX = bounds.x - 76.0f / 298.0f * bounds.width;
-    const float topY = bounds.y + 302.0f / 602.0f * bounds.height;
-    const float scaleY = bounds.height / 602.0f;
-    const float scaleX = bounds.width / 298.0f;
+    constexpr int barRows = PowerBar::rows;
+    const float centerX = bar.centerX;
+    const float topY = bar.topY;
+    const float scaleY = bar.scaleY;
+    const float scaleX = bar.scaleX;
     const int left = cvRound(centerX - 3.0f * scaleX);
     const int right = cvRound(centerX + 3.0f * scaleX);
     const int outerLeft = cvRound(centerX - 7.0f * scaleX);
@@ -877,11 +892,18 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
         power, sampleTime, profile.get(), sideSpin, verticalSpin);
     if (calibration_ && mediaTime)
         calibration_->notePrediction(seconds, prediction);
+    // The charges compared on this aim and spin; a stroke that meets no ball
+    // has nothing to put in a pocket.
+    if (prediction.valid && !prediction.objectPath.empty())
+        stats.powerAdvice = powerAdvisor_.advise(predictionTable, balls, aim, power, profile.get(), sideSpin, learned_,
+            verticalSpin);
     clock.mark(PipelineStage::Prediction);
     // On recorded games a guide of 15 radii or more is read to 0.1 degree at
     // the 90th percentile, like the stick; shorter guides alone drift more.
     stats.aimSteady = aim.stick.valid || cv::norm(aim.end - aim.start) >= 15.0f * refinedCue.radius;
     stats.predictionValid = drawPrediction(frame, stats.tableRect, predictionTable, prediction, stats.aimSteady);
+    if (stats.predictionValid && stats.powerAdvice.valid)
+        drawPowerAdvice(frame, stats.tableRect, predictionTable, stats.powerAdvice);
     clock.mark(PipelineStage::Drawing);
     stats.prediction = std::move(prediction);
     return stats;
@@ -960,6 +982,123 @@ bool TrajectoryPipeline::drawPrediction(
         // Outside the green ring when both balls end in the same pocket.
         drawPocketRing(frame, tableRect, table, prediction.cuePath, redBgr, targetPocket);
     return targetDrawn || cueDrawn;
+}
+
+void TrajectoryPipeline::drawPowerAdvice(
+    cv::Mat& frame,
+    const cv::Rect& tableRect,
+    const TableModel& table,
+    const PowerAdvice& advice)
+{
+    using Color = std::array<int, 3>;
+    constexpr Color greenBgr{90, 225, 70};
+    constexpr Color amberBgr{40, 200, 255};
+    constexpr Color redBgr{60, 50, 240};
+    constexpr Color whiteBgr{240, 246, 248};
+    constexpr Color outlineBgr{18, 22, 16};
+    const cv::Rect frameBounds(0, 0, frame.cols, frame.rows);
+    const float width = std::clamp(tableShortSide(tableRect) / 150.0f, 2.0f, 6.0f);
+    const float halo = (std::max)(1.0f, 0.45f * width);
+    const float ballRadius = table.ballRadius > 0.0f ? table.ballRadius : 20.0f;
+
+    // Lines and dots of one color, outlined like the drawn paths.
+    const auto paint = [&](const std::vector<std::pair<TrajectorySegment, float>>& lines,
+        const std::vector<Marker>& dots, const Color& color)
+    {
+        cv::Rect clip;
+        for (const auto& [line, radius] : lines)
+            clip |= strokeBounds(line, radius + halo + 0.5f, frameBounds);
+        for (const auto& dot : dots)
+            clip |= markerBounds(dot, halo, frameBounds);
+        if (clip.empty())
+            return;
+        haloMask_.create(clip.height, clip.width, CV_8UC1);
+        haloMask_.setTo(cv::Scalar(0));
+        opacityMask_.create(clip.height, clip.width, CV_8UC1);
+        opacityMask_.setTo(cv::Scalar(0));
+        for (const auto& [line, radius] : lines)
+        {
+            rasterizeStroke(haloMask_, clip, line, radius + halo, 160);
+            rasterizeStroke(opacityMask_, clip, line, radius, 240);
+        }
+        for (const auto& dot : dots)
+        {
+            rasterizeMarker(haloMask_, clip, dot, halo, 160);
+            rasterizeMarker(opacityMask_, clip, dot, 0.0f, dot.opacity);
+        }
+        blendMask(frame, clip, haloMask_, outlineBgr);
+        blendMask(frame, clip, opacityMask_, color);
+    };
+    const auto line = [](cv::Point2f a, cv::Point2f b) { return TrajectorySegment{a, b, CollisionType::None, {}}; };
+
+    // The pocket's mouth: the room the ball's center has between the jaws,
+    // and where it crosses at the charge now held - green with room to
+    // spare, amber when in but not confident, red outside.
+    if (advice.pocket >= 0 && advice.pocket < static_cast<int>(table.pockets.size()))
+    {
+        const auto& pocket = table.pockets[advice.pocket];
+        cv::Point2f across = advice.current.across;
+        if (cv::norm(across) < 0.5 && advice.best)
+            for (const auto& sample : advice.samples)
+                if (sample.power == *advice.best)
+                    across = sample.entry.across;
+        if (cv::norm(across) >= 0.5)
+        {
+            const cv::Point2f in(across.y, -across.x);
+            const cv::Point2f a = pocket.center - across * pocket.radius, b = pocket.center + across * pocket.radius;
+            const float tick = 0.45f * ballRadius;
+            paint({{line(a, b), 0.3f * width}, {line(a - in * tick, a + in * tick), 0.45f * width},
+                {line(b - in * tick, b + in * tick), 0.45f * width}}, {}, whiteBgr);
+            if (advice.current.pocket == advice.pocket)
+            {
+                const Color& color = confidentEntry(advice.current, ballRadius) ? greenBgr
+                    : advice.current.entered ? amberBgr : redBgr;
+                paint({}, {Marker{advice.current.mouth, 0.32f * ballRadius, 0.0f, 255}}, color);
+            }
+        }
+    }
+
+    // Beside the charge bar: the range that keeps the room, and the best
+    // charge across the bar.
+    const auto bar = powerBar(tableRect);
+    if (bar.valid && advice.best)
+    {
+        const float x = bar.centerX + 11.0f * bar.scaleX;
+        paint({{line({x, bar.y(advice.low)}, {x, bar.y(advice.high)}), 2.0f * bar.scaleX}}, {},
+            advice.lowConfidence ? amberBgr : greenBgr);
+        const float y = bar.y(*advice.best);
+        paint({{line({bar.centerX - 9.0f * bar.scaleX, y}, {bar.centerX + 15.0f * bar.scaleX, y}),
+            0.9f * bar.scaleY}}, {}, whiteBgr);
+    }
+
+    // The label under the bar, below the table's frame.
+    const wchar_t* text = advice.adjustAim ? adjustAimLabel : advice.lowConfidence ? lowConfidenceLabel : nullptr;
+    if (text && bar.valid)
+    {
+        const int height = (std::max)(12, cvRound(1.1f * ballRadius));
+        auto& mask = labels_[{text, height}];
+        if (mask.empty())
+            mask = renderTextMask(text, height);
+        if (!mask.empty())
+        {
+            const int pad = (std::max)(2, height / 6);
+            const float below = (std::max)(bar.y(1.0f) + 1.5f * ballRadius,
+                static_cast<float>(tableRect.y + tableRect.height) + 3.0f * ballRadius);
+            const cv::Point at(cvRound((std::max)(2.0f * pad, bar.centerX - 0.5f * mask.cols)), cvRound(below));
+            const cv::Rect box = cv::Rect(at.x - pad, at.y - pad, mask.cols + 2 * pad, mask.rows + 2 * pad) & frameBounds;
+            if (!box.empty())
+            {
+                cv::Mat shade(box.size(), CV_8UC1, cv::Scalar(170));
+                blendMask(frame, box, shade, outlineBgr);
+            }
+            const cv::Rect place = cv::Rect(at, mask.size()) & frameBounds;
+            if (!place.empty())
+            {
+                const cv::Mat ink = mask(cv::Rect(place.tl() - at, place.size()));
+                blendMask(frame, place, ink, advice.adjustAim ? redBgr : amberBgr);
+            }
+        }
+    }
 }
 
 const DetectedPocket* TrajectoryPipeline::drawPocketRing(

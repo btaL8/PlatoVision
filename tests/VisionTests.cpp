@@ -8,6 +8,7 @@
 #include "TableGeometry.h"
 #include "TrajectoryPipeline.h"
 #include "TrajectoryPrecision.h"
+#include "TextOverlay.h"
 
 #include <algorithm>
 
@@ -180,6 +181,61 @@ TEST(a_ball_found_inside_a_pocket_does_not_stop_the_line_into_it)
     CHECK(!stats.prediction.objectPath.empty());
     CHECK(stats.prediction.objectPath.back().endType == CollisionType::Pocket);
     CHECK(cv::norm(stats.prediction.objectPath.back().end - pocket) < 1.5f * testing::referencePockets()[1].radius);
+}
+
+TEST(pipeline_marks_the_best_charge_on_the_power_bar_for_a_pot)
+{
+    // A straight pot into the top-right pocket along its diagonal: the
+    // charges are compared, the best one and its range are drawn beside the
+    // game's charge bar, and where the struck ball crosses the mouth.
+    const auto rect = referenceRect();
+    const cv::Point2f pocket(static_cast<float>(rect.x + rect.width), static_cast<float>(rect.y));
+    const cv::Point2f way(-0.70710678f, 0.70710678f);
+    const cv::Point2f object = pocket + way * 300.0f;
+    auto scene = renderScene(object + way * 300.0f, std::atan2(-way.x, -way.y) * 180.0f / static_cast<float>(CV_PI),
+        object);
+    cv::circle(scene.frame, cv::Point(cvRound(object.x * 16), cvRound(object.y * 16)), cvRound(scene.radius * 16),
+        cv::Scalar(0, 215, 235), cv::FILLED, cv::LINE_AA, 4);
+    TrajectoryPipeline pipeline;
+    auto frame = scene.frame.clone();
+    const auto stats = pipeline.process(frame);
+    CHECK(stats.predictionValid);
+    CHECK(stats.powerAdvice.valid);
+    CHECK(stats.powerAdvice.pocket == 1);
+    CHECK(stats.powerAdvice.best.has_value());
+    CHECK(!stats.powerAdvice.adjustAim);
+    const auto bar = TrajectoryPipeline::powerBar(rect);
+    CHECK(bar.valid);
+    const cv::Point mark(cvRound(bar.centerX + 11.0f * bar.scaleX), cvRound(bar.y(*stats.powerAdvice.best)));
+    CHECK(frame.at<cv::Vec3b>(mark) != scene.frame.at<cv::Vec3b>(mark));
+}
+
+TEST(power_bar_is_where_the_charge_is_read)
+{
+    // The recorded layout: the bar's marker column and rows as read by
+    // readShotPower.
+    const auto bar = TrajectoryPipeline::powerBar({191, 638, 697, 1360});
+    CHECK(bar.valid);
+    CHECK_NEAR(bar.centerX, 226.5f - 76.0f / 298.0f * 622.5f, 0.01f);
+    CHECK_NEAR(bar.y(0.0f), 675.5f + 302.0f / 602.0f * 1284.0f, 0.01f);
+    CHECK_NEAR(bar.y(1.0f), bar.y(0.0f) + 307.0f * 1284.0f / 602.0f, 0.01f);
+}
+
+TEST(arabic_labels_render_as_a_mask)
+{
+    // The label's letters: ع د ّ ل, a space, ا ل ت ص و ي ب.
+    const std::wstring label = adjustAimLabel;
+    CHECK(label.size() == 12);
+    CHECK(label.front() == 0x0639 && label[4] == L' ' && label.back() == 0x0628);
+    const auto mask = renderTextMask(label, 26);
+#ifdef _WIN32
+    CHECK(!mask.empty());
+    CHECK(mask.type() == CV_8UC1);
+    CHECK(mask.rows >= 20 && mask.rows <= 60);
+    CHECK(cv::countNonZero(mask) > 80);
+#else
+    CHECK(mask.empty());
+#endif
 }
 
 TEST(live_ball_radius_comes_from_the_table_not_the_circle_fit)
