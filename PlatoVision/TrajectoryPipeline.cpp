@@ -638,6 +638,18 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     }
     lastAimInput_.reset();
     auto balls = ballDetector_.detect(frame, stats.tableRect);
+    // The black hole of a corner pocket can be found as a dark ball: before
+    // 471 of 492 owner strokes of MatchLogs قيم-0001..0037 one stood inside a
+    // pocket's circle, mostly 20 px from the centers of the top-right (410)
+    // and bottom-left (350) pockets, at (864,658) and (214,1974). A drawn
+    // struck ball met it in the jaws and stopped short: of 55 balls that went
+    // in where the line showed no pocket, 28 ended on such a ball. A ball
+    // whose center lies inside a pocket's circle has dropped.
+    std::erase_if(balls, [&](const DetectedBall& ball)
+    {
+        return std::any_of(pockets.begin(), pockets.end(), [&](const DetectedPocket& pocket)
+            { return cv::norm(ball.center - pocket.center) < pocket.radius; });
+    });
     stats.ballCount = balls.size();
     clock.mark(PipelineStage::Balls);
     auto cue = std::find_if(balls.begin(), balls.end(),

@@ -150,6 +150,38 @@ TEST(pipeline_draws_a_prediction_on_a_synthetic_table)
     CHECK(cv::countNonZero(difference) > 500);
 }
 
+TEST(a_ball_found_inside_a_pocket_does_not_stop_the_line_into_it)
+{
+    // The black hole of a corner pocket was found as a dark ball inside the
+    // pocket's circle before 471 of 492 owner strokes of MatchLogs
+    // قيم-0001..0037, mostly 20 px from the centers of the top-right and
+    // bottom-left pockets, at (864,658) and (214,1974). The drawn struck ball
+    // then met it in the jaws and stopped short of the pocket: of 55 balls
+    // that went in where the line showed no pocket, 28 ended on such a ball.
+    // A ball whose center lies inside a pocket's circle has dropped.
+    const auto rect = referenceRect();
+    const cv::Point2f pocket(static_cast<float>(rect.x + rect.width), static_cast<float>(rect.y));
+    const cv::Point2f object(700.0f, 830.0f);
+    const cv::Point2f way = (pocket - object) * (1.0f / static_cast<float>(cv::norm(pocket - object)));
+    const float degreesFromDown = static_cast<float>(std::atan2(way.x, way.y) * 180.0 / CV_PI);
+    auto scene = renderScene(object - way * 340.0f, degreesFromDown, object);
+    // Yellow balls: the flat red of the synthetic scene is too close to the
+    // felt in gray for the circle search. One stands on the way in, inside
+    // the pocket's circle (28 px from its center; nearer the frame's edge
+    // the search skips circles).
+    const cv::Point2f inHole = pocket - way * 28.0f;
+    for (const auto& ball : {object, inHole})
+        cv::circle(scene.frame, cv::Point(cvRound(ball.x * 16), cvRound(ball.y * 16)), cvRound(scene.radius * 16),
+            cv::Scalar(0, 215, 235), cv::FILLED, cv::LINE_AA, 4);
+    TrajectoryPipeline pipeline;
+    auto frame = scene.frame.clone();
+    const auto stats = pipeline.process(frame);
+    CHECK(stats.predictionValid);
+    CHECK(!stats.prediction.objectPath.empty());
+    CHECK(stats.prediction.objectPath.back().endType == CollisionType::Pocket);
+    CHECK(cv::norm(stats.prediction.objectPath.back().end - pocket) < 1.5f * testing::referencePockets()[1].radius);
+}
+
 TEST(live_ball_radius_comes_from_the_table_not_the_circle_fit)
 {
     // In recorded games the circle fit of the still cue ball read 17.2-18.6
