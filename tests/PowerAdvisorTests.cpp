@@ -1,8 +1,13 @@
 #include "Test.h"
 #include "TestTable.h"
 #include "LiveLearning.h"
+#include "LivePhysicsCalibrator.h"
 #include "PowerAdvisor.h"
 #include "TableGeometry.h"
+
+#include <filesystem>
+#include <fstream>
+#include <memory>
 
 namespace
 {
@@ -274,6 +279,31 @@ TEST(power_advice_follows_what_the_live_learning_has_learned)
     const auto& direct = fresh.advise(table, balls, aim, 0.9f, nullptr, 0.0f, &learning);
     CHECK(anyEntryMoved(before, direct.samples));
     CHECK(sameAdvice(kept, direct));
+}
+
+TEST(power_advice_keeps_the_profile_it_was_worked_out_with)
+{
+    // A profile loaded again may be put where the old one was. While the
+    // advice worked out with the old one is kept, so is the old profile, and
+    // a new one is never taken for it.
+    const auto directory = std::filesystem::temp_directory_path() / "platovision-tests";
+    std::filesystem::create_directories(directory);
+    const auto path = directory / "advisor.profile";
+    const auto rect = referenceRect();
+    {
+        std::ofstream out(path);
+        out << "plato-live-v1 " << static_cast<float>(rect.height) / rect.width << ' ' << radius / rect.width
+            << "\n0 0 0 0\nbounce 1 -1 1 1 1 0 89 -1 -1\n";
+    }
+    auto profile = LivePhysicsProfile::load(path);
+    CHECK(profile != nullptr);
+    const std::weak_ptr<const LivePhysicsProfile> watched = profile;
+    const auto table = referenceTable();
+    const auto shot = straightPot(260.0f, 150.0f);
+    PowerAdvisor advisor;
+    advisor.advise(table, shot.balls, shot.aim, 0.5f, profile);
+    profile.reset();
+    CHECK(!watched.expired());
 }
 
 TEST(power_advice_without_a_struck_ball_is_not_valid)

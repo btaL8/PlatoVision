@@ -3,6 +3,7 @@
 #include "PhysicsEngine.h"
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -72,7 +73,7 @@ public:
         const std::vector<DetectedBall>& balls,
         const DetectedAim& aim,
         std::optional<float> current,
-        const LivePhysicsProfile* profile = nullptr,
+        const std::shared_ptr<const LivePhysicsProfile>& profile = nullptr,
         float sideSpin = 0.0f,
         const ReboundLearning* learned = nullptr,
         float verticalSpin = 0.0f);
@@ -86,7 +87,8 @@ private:
         std::vector<cv::Vec3f> balls;     // center, and 1 for the cue ball
         cv::Point2f start, direction;
         float sideSpin = 0.0f, verticalSpin = 0.0f;
-        const LivePhysicsProfile* profile = nullptr;
+        // Held, so that a profile loaded later cannot take its place in memory.
+        std::shared_ptr<const LivePhysicsProfile> profile;
         const ReboundLearning* learned = nullptr;
         std::uint64_t learnedRevision = 0;
         bool operator==(const Inputs&) const = default;

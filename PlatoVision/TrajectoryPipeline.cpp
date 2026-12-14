@@ -903,7 +903,7 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     // The charges compared on this aim and spin; a stroke that meets no ball
     // has nothing to put in a pocket.
     if (prediction.valid && !prediction.objectPath.empty())
-        stats.powerAdvice = powerAdvisor_.advise(predictionTable, balls, aim, power, profile.get(), sideSpin, learned_,
+        stats.powerAdvice = powerAdvisor_.advise(predictionTable, balls, aim, power, profile, sideSpin, learned_,
             verticalSpin);
     clock.mark(PipelineStage::Prediction);
     // On recorded games a guide of 15 radii or more is read to 0.1 degree at

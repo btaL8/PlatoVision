@@ -119,7 +119,7 @@ const PowerAdvice& PowerAdvisor::advise(
     const std::vector<DetectedBall>& balls,
     const DetectedAim& aim,
     std::optional<float> current,
-    const LivePhysicsProfile* profile,
+    const std::shared_ptr<const LivePhysicsProfile>& profile,
     float sideSpin,
     const ReboundLearning* learned,
     float verticalSpin)
@@ -134,7 +134,7 @@ const PowerAdvice& PowerAdvisor::advise(
         inputs.balls.emplace_back(ball.center.x, ball.center.y, ball.isCueBall ? 1.0f : 0.0f);
     const auto predictAt = [&](std::optional<float> power)
     {
-        return engine_.predict(table, balls, aim, power, PredictionScope::CueAndObject, profile, sideSpin, learned,
+        return engine_.predict(table, balls, aim, power, PredictionScope::CueAndObject, profile.get(), sideSpin, learned,
             verticalSpin);
     };
     const bool spin = std::abs(sideSpin) > spinReading || std::abs(verticalSpin) > spinReading;
