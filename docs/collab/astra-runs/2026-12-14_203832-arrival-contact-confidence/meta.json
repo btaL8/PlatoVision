@@ -1,0 +1,48 @@
+{
+  "task": "arrival-contact-confidence",
+  "model": "gpt-6.3-astra",
+  "effort": "max",
+  "resume": null,
+  "git_head": "655e523",
+  "git_dirty": true,
+  "ok": true,
+  "started": "2026-12-14_203832",
+  "exit_code": 0,
+  "thread_id": "01a275a2-7df3-7f33-be61-04828c22dcf6",
+  "usage": {
+    "input_tokens": 5132503,
+    "cached_input_tokens": 5017088,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 47511,
+    "reasoning_output_tokens": 9346
+  },
+  "commands": [
+    "\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command '$n=0\nGet-Content -LiteralPath '\"'docs/collab/SHARED-MEMORY.md' -Encoding UTF8 | ForEach-Object { \"'$n++; \"$n $_\" }\nGet-Item -LiteralPath '\"'C:\\\\Users\\\\User\\\\PlatoVision-data\\\\work-2026-12-14\\\\astra\\\\arrival_strokes.csv','C:\\\\Users\\\\User\\\\PlatoVision-data\\\\work-2026-12-14\\\\astra\\\\cue_rebounds.csv','C:\\\\Users\\\\User\\\\PlatoVision-data\\\\work-2026-12-14\\\\astra\\\\contact_cases.csv','C:\\\\Users\\\\User\\\\PlatoVision-data\\\\work-2026-12-14\\\\astra\\\\rail_turn_depth.csv' | Select-Object Name, Length\"",
+    "\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command '$base='\"'C:\\\\Users\\\\User\\\\PlatoVision-data\\\\work-2026-12-14\\\\astra'\nforeach (\"'$item in '\"'arrival_strokes.csv','cue_rebounds.csv','contact_cases.csv','rail_turn_depth.csv') { '~~~'; Get-Content -LiteralPath (Join-Path \"'$base $item) -Raw -Encoding UTF8 }'"
+  ],
+  "error": null,
+  "rollout": "C:\\Users\\User\\.codex\\sessions\\2026\\12\\14\\rollout-2026-12-14T20-38-33-01a275a2-7df3-7f33-be61-04828c22dcf6.jsonl",
+  "quota": {
+    "plan": "plus",
+    "five_hour_percent": [
+      48.0,
+      71.0
+    ],
+    "weekly_percent": [
+      8.0,
+      12.0
+    ]
+  },
+  "verified": {
+    "models": [
+      "gpt-6.3-astra"
+    ],
+    "effort": [
+      "max"
+    ],
+    "sandbox": [
+      "read-only"
+    ]
+  },
+  "seconds": 1388.7
+}

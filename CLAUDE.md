@@ -19,7 +19,7 @@
 
 **الأمر:** يستعمل حساب ChatGPT المسجّل في Codex، بلا مفتاح API.
 ```
-python tools/ask_astra.py --task <اسم-قصير> --brief <ملف.md> [--attach data.csv ...] --effort <high|max>
+python tools/ask_astra.py --task <اسم-قصير> --brief <ملف.md> [--attach data.csv ...] --effort <medium|high|max>
 python tools/ask_astra.py --task <اسم> --brief <ملف.md> --resume <thread_id>
 ```
 - **يتحقق تلقائيًا من** أن الذي أجاب `gpt-6.3-astra`، بالجهد المطلوب، وبصلاحية القراءة فقط، من سجل جلسة Codex.

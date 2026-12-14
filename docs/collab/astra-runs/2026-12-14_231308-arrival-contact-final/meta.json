@@ -1,0 +1,45 @@
+{
+  "task": "arrival-contact-final",
+  "model": "gpt-6.3-astra",
+  "effort": "high",
+  "resume": "01a275a2-7df3-7f33-be61-04828c22dcf6",
+  "git_head": "655e523",
+  "git_dirty": true,
+  "ok": true,
+  "started": "2026-12-14_231308",
+  "exit_code": 0,
+  "thread_id": "01a275a2-7df3-7f33-be61-04828c22dcf6",
+  "usage": {
+    "input_tokens": 5310770,
+    "cached_input_tokens": 5028736,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 49137,
+    "reasoning_output_tokens": 9783
+  },
+  "commands": [],
+  "error": null,
+  "rollout": "C:\\Users\\User\\.codex\\sessions\\2026\\12\\14\\rollout-2026-12-14T20-38-33-01a275a2-7df3-7f33-be61-04828c22dcf6.jsonl",
+  "quota": {
+    "plan": "plus",
+    "five_hour_percent": [
+      82.0,
+      82.0
+    ],
+    "weekly_percent": [
+      13.0,
+      13.0
+    ]
+  },
+  "verified": {
+    "models": [
+      "gpt-6.3-astra"
+    ],
+    "effort": [
+      "high"
+    ],
+    "sandbox": [
+      "read-only"
+    ]
+  },
+  "seconds": 47.6
+}
