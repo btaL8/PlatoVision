@@ -86,6 +86,9 @@ if(PLATOVISION_BUILD_TOOLS)
     endif()
     add_executable(pipeline_benchmark tools/tests/pipeline_benchmark.cpp)
     target_link_libraries(pipeline_benchmark PRIVATE platovision_core ${OpenCV_LIBS})
+    # Engine paths for the strokes of the evaluation archive (tools/accuracy_eval.py).
+    add_executable(replay_predict tools/tests/replay_predict.cpp)
+    target_link_libraries(replay_predict PRIVATE platovision_core ${OpenCV_LIBS})
     if(PLATOVISION_BUILD_APP)
         # Recorded games are decoded with FFmpeg for their exact capture timestamps.
         add_executable(replay_video tools/tests/replay_video.cpp PlatoVision/VideoReplay.cpp)
@@ -146,6 +149,9 @@ if(PLATOVISION_BUILD_TESTS)
         add_test(NAME ask_astra
             COMMAND Python3::Interpreter -I -m unittest discover
                 -s ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests -p test_ask_astra.py)
+        add_test(NAME accuracy_eval
+            COMMAND Python3::Interpreter -I -m unittest discover
+                -s ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests -p test_accuracy_eval.py)
     endif()
     if(PLATOVISION_BUILD_APP AND Python3_Interpreter_FOUND)
         add_test(NAME reference_shot_predictions
