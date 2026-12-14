@@ -296,6 +296,14 @@ cv::Point2f TrajectoryPrecision::cueCenter(const cv::Mat& frame, cv::Point2f bri
     return brightness + cv::Point2f(0.048f, 0.156f) * radius;
 }
 
+cv::Point2f TrajectoryPrecision::trackedCueCenter(const cv::Mat& frame, DetectedBall tracked, float radius)
+{
+    tracked.radius = radius;
+    cv::Point2f motion;
+    refineCueCenter(frame, tracked, &motion);
+    return cueCenter(frame, motion, radius);
+}
+
 TrajectoryPrecision::VisibleCuePath TrajectoryPrecision::visibleCuePath(
     std::span<const TrajectorySegment> path,
     const TableModel& table)

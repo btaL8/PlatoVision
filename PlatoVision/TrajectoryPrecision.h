@@ -26,6 +26,11 @@ namespace TrajectoryPrecision
     // gap between the two.
     cv::Point2f cueCenter(const cv::Mat& frame, cv::Point2f brightness, float radius);
 
+    // Where a cue ball that BallDetector::trackCue followed on a moving frame
+    // is: its motion center refined from the tracked disk, then the center of
+    // its outline (cueCenter). `radius` is the drawn ball radius.
+    cv::Point2f trackedCueCenter(const cv::Mat& frame, DetectedBall tracked, float radius);
+
     VisibleCuePath visibleCuePath(
         std::span<const TrajectorySegment> path,
         const TableModel& table);

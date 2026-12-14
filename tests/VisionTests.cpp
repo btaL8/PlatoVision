@@ -175,6 +175,20 @@ TEST(the_line_and_the_motion_start_at_the_center_of_the_games_shaded_cue_ball)
         CHECK(cv::norm(*stats.measuredCue - cue) < 0.4);
 }
 
+TEST(a_tracked_moving_cue_ball_is_placed_at_the_center_of_its_outline)
+{
+    // BallDetector::trackCue follows the white disk; on 693 recorded moving
+    // frames its center sat 0.74 px left of and 2.04 px above the circle
+    // through the ball's outline. Tools that export the moving ball must
+    // report the center the line and the motion log use.
+    const cv::Point2f cue(520.4f, 1300.7f);
+    auto scene = renderScene(cue, 23.0f, {300, 800});
+    drawGameCueBall(scene.frame, cue, scene.radius);
+    const DetectedBall tracked{cue + cv::Point2f(-0.74f, -2.04f), scene.radius, 1.0f, true};
+    const auto center = TrajectoryPrecision::trackedCueCenter(scene.frame, tracked, scene.radius);
+    CHECK(cv::norm(center - cue) < 0.4);
+}
+
 TEST(aim_detector_recovers_the_guide_direction)
 {
     for (const float degrees : {-63.0f, -31.5f, -7.25f, 0.0f, 12.4f, 37.9f, 71.0f, 151.0f, 205.3f})

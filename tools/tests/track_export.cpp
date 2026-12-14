@@ -23,6 +23,7 @@
 #include "ReboundCalibration.h"
 #include "SpinIndicator.h"
 #include "TrajectoryPipeline.h"
+#include "TrajectoryPrecision.h"
 #include "VideoReplay.h"
 
 #include <opencv2/imgcodecs.hpp>
@@ -252,7 +253,7 @@ int main(int argc, char** argv)
                     if (whiteShare(frame, white->center, radius) >= 0.8f && cv::norm(white->center - *restCue) > 0.5 * radius)
                     {
                         cueMoved = true;
-                        cueNow = white->center;
+                        cueNow = TrajectoryPrecision::trackedCueCenter(frame, *white, radius);
                     }
             }
             if (!cueMoved)
@@ -439,7 +440,12 @@ int main(int argc, char** argv)
                     DetectedBall from{center, radius, 1.0f, true};
                     if (const auto white = detector.trackCue(frame, table, from, gate))
                         if (!isClaimed(white->center) && whiteShare(frame, white->center, radius) >= cueWhiteShare)
-                            found.push_back({ti, white->center, false, float(cv::norm(white->center - center))});
+                        {
+                            // The rest position is the outline center (the
+                            // pipeline's measured cue); so is every sample.
+                            const auto at = TrajectoryPrecision::trackedCueCenter(frame, *white, radius);
+                            found.push_back({ti, at, false, float(cv::norm(at - center))});
+                        }
                     continue;
                 }
                 std::optional<Found> best;
