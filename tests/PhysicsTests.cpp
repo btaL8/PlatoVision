@@ -1028,6 +1028,44 @@ TEST(the_full_left_and_right_dials_turn_a_gripping_rebound_alike)
     CHECK_NEAR(a, -b, 0.1);
 }
 
+TEST(a_cue_rebound_turns_smoothly_where_the_grip_ends)
+{
+    // Without spin the cushion grips up to 28.41 degrees, where the rubbing it
+    // needs reaches friction (slide / into = 0.19471 (1 + 1.77776)). From 20
+    // to 40 degrees in steps of 0.02, the ball comes off, and carries spin on
+    // to the next rail, without a jump.
+    const cv::Point2f left(1, 0), top(0, 1);
+    const auto path = [&](double degrees) {
+        return cueRebounds({ { left, arriving(left, degrees) }, { top, { -0.6f, -0.8f } } }, 0.0091f);
+    };
+    double largest[2] = { 0.0, 0.0 };
+    auto last = path(20.0);
+    for (int step = 1; step <= 1000; ++step)
+    {
+        const auto next = path(20.0 + 0.02 * step);
+        for (int rail = 0; rail < 2; ++rail)
+            largest[rail] = (std::max)(largest[rail], std::abs(next[rail] - last[rail]));
+        last = next;
+    }
+    CHECK(largest[0] < 0.05);
+    CHECK(largest[1] < 0.05);
+}
+
+TEST(a_dial_at_its_center_or_at_zero_turns_no_rebound)
+{
+    // With no spin set the dial reads +0.0091; a reading of 0 is as near its
+    // center. Both come off every rail as a rebound without spin.
+    const std::vector<Rail> path{ { { 1, 0 }, arriving({ 1, 0 }, 40.0) }, { { 0, 1 }, { -0.6f, -0.8f } },
+        { { 1, 0 }, { -0.7f, 0.714f } } };
+    const auto centered = cueRebounds(path, 0.0091f), zero = cueRebounds(path, 0.0f);
+    const auto plain = cueRebounds(path, 0.0091f, true);
+    for (std::size_t i = 0; i < path.size(); ++i)
+    {
+        CHECK_NEAR(centered[i], zero[i], 1e-6);
+        CHECK_NEAR(centered[i], plain[i], 1e-6);
+    }
+}
+
 TEST(cue_rebound_mirrors_with_the_table)
 {
     // The same stroke reflected left to right, with the dial reflected about

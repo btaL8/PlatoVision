@@ -849,27 +849,32 @@ namespace ReboundCalibration
     namespace
     {
         // The cue ball against a cushion, before it meets a ball. Fitted
-        // (Huber loss on the exit angle, 0.06 degrees) to every clean rail of
+        // (Huber loss on the exit angle, 0.06 degrees) to the clean rails of
         // the owner strokes of قيم-0001..0038 (458 rails of 287 strokes), each
         // rail from the incoming direction the tracker saw there and the spin
-        // the earlier rails left. Fitted on one half of the matches it took
-        // the other half's mean exit error on rails 1-4 from 0.10, 0.11,
-        // 0.22, 0.08 to 0.04, 0.05, 0.04, 0.04 degrees (0001-0019 -> 0020-0038)
-        // and from 0.11, 0.16, 0.23, 0.26 to 0.06, 0.06, 0.04, 0.20
-        // (0020-0038 -> 0001-0019); both halves gave the same constants
-        // within 0.004. Suggested by GPT-6.3 Astra (2026-12-15).
+        // the earlier rails left. The 6 rails 5 degrees or more off the law
+        // (tracking errors, down to -43 degrees) were left out of the fit and
+        // of the scores. Fitted on one half of the matches it took the other
+        // half's mean exit error on rails 1-4 from 0.10, 0.11, 0.22, 0.08 to
+        // 0.04, 0.05, 0.04, 0.04 degrees (0001-0019 -> 0020-0038) and from
+        // 0.11, 0.16, 0.23, 0.26 to 0.06, 0.06, 0.04, 0.20 (0020-0038 ->
+        // 0001-0019); both halves gave the same constants within 0.004.
+        // Suggested by GPT-6.3 Astra (2026-12-15).
         constexpr float CUE_RESTITUTION = 0.94659f;
         constexpr float CUE_FRICTION = 0.19471f;
-        // Where the rubbing stops the slide, it changes the speed of the
-        // ball's surface this many times as much as the ball's own speed
-        // along the rail: this sets the exit (a solid ball would give 2.5).
+        // Where the rail grips (the rubbing it needs stays within friction),
+        // the rubbing changes the speed of the ball's surface this many times
+        // as much as the ball's own speed along the rail: this sets the exit
+        // (a solid ball would give 2.5).
         // Without side spin a gripping rail keeps 0.6761 of the slope; 127
         // center-spin first rails within 25 degrees of the normal kept 0.6768
         // (0.6761-0.6773).
         constexpr float CUE_GRIP_COUPLING = 1.77776f;
         // ... and the spin the ball carries on to the next rail changes this
         // many times as much. With one coupling for both, third rails came
-        // off 0.24 degrees from the ball (median).
+        // off 0.24 degrees from the ball (median). With the two apart, a
+        // gripping rail leaves 6.1% of the slide, 1 - (1 + 1.607) / (1 +
+        // 1.778): the pair is fitted, not a law of a solid ball.
         constexpr float CUE_SPIN_COUPLING = 1.60717f;
         // The dial reads this with no spin set (median of 195 strokes,
         // 0.0086-0.0109); a full dial reads +0.601 to the right and -0.579 to
