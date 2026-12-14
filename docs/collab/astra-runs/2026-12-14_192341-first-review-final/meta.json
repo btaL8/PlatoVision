@@ -1,0 +1,48 @@
+{
+  "task": "first-review-final",
+  "model": "gpt-6.3-astra",
+  "effort": "high",
+  "resume": "01a2754c-e384-7330-b685-b51823989c8f",
+  "git_head": "cf5f940",
+  "git_dirty": true,
+  "ok": true,
+  "started": "2026-12-14_192341",
+  "exit_code": 0,
+  "thread_id": "01a2754c-e384-7330-b685-b51823989c8f",
+  "usage": {
+    "input_tokens": 8095734,
+    "cached_input_tokens": 7675904,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 32988,
+    "reasoning_output_tokens": 4222
+  },
+  "commands": [
+    "\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command '[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; foreach($p in @('\"'docs/collab/SHARED-MEMORY.md','tools/ask_astra.py','tools/tests/test_ask_astra.py')){ \"'$p; $n=0; Get-Content -LiteralPath $p -Encoding UTF8 | ForEach-Object {$n++; if ($p -notlike '\"'*SHARED*' -or \"'$n -le 22 -or $n -ge 94 -or $_ -match '\"'اجتماع|Astra|تصحيح|سُحب|وصول|تشخيص|0039|مستقل|فرضية') { '{0} {1}' -f \"'$n,$_ } } }'",
+    "\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command '[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $n=0; Get-Content -LiteralPath '\"'tools/ask_astra.py' -TotalCount 282 -Encoding UTF8 | ForEach-Object { \"'$n++; if ($n -ge 258) {\"$n $_\"} };$n=0;Get-Content -LiteralPath '\"'docs/collab/SHARED-MEMORY.md' -TotalCount 56 -Encoding UTF8 | ForEach-Object {\"'$n++; if($n -ge 37){\"$n $_\"}}; (Select-String -LiteralPath '\"'tools/tests/test_ask_astra.py' -Pattern '\"'^    def test_'\"').Count\""
+  ],
+  "error": null,
+  "rollout": "C:\\Users\\User\\.codex\\sessions\\2026\\12\\14\\rollout-2026-12-14T19-05-03-01a2754c-e384-7330-b685-b51823989c8f.jsonl",
+  "quota": {
+    "plan": "plus",
+    "five_hour_percent": [
+      43.0,
+      45.0
+    ],
+    "weekly_percent": [
+      7.0,
+      8.0
+    ]
+  },
+  "verified": {
+    "models": [
+      "gpt-6.3-astra"
+    ],
+    "effort": [
+      "high"
+    ],
+    "sandbox": [
+      "read-only"
+    ]
+  },
+  "seconds": 59.4
+}

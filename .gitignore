@@ -377,3 +377,7 @@ CMakeUserPresets.json
 /live-calibration-data/
 /.venv/
 /trajectories/
+
+# Raw Codex output from Astra calls; prompt.md, answer.md and meta.json stay tracked
+/docs/collab/astra-runs/**/events.jsonl
+/docs/collab/astra-runs/**/stderr.txt

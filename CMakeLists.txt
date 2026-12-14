@@ -143,6 +143,9 @@ if(PLATOVISION_BUILD_TESTS)
         add_test(NAME match_logs
             COMMAND Python3::Interpreter -I -m unittest discover
                 -s ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests -p test_match_logs.py)
+        add_test(NAME ask_astra
+            COMMAND Python3::Interpreter -I -m unittest discover
+                -s ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests -p test_ask_astra.py)
     endif()
     if(PLATOVISION_BUILD_APP AND Python3_Interpreter_FOUND)
         add_test(NAME reference_shot_predictions
