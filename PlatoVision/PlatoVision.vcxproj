@@ -182,6 +182,7 @@
     <ClInclude Include="BallPhysics.h" />
     <ClInclude Include="ShotCoverage.h" />
     <ClInclude Include="SpinIndicator.h" />
+    <ClInclude Include="SpeculativeWork.h" />
     <ClInclude Include="StreamRecorder.h" />
     <ClInclude Include="VideoReplay.h" />
     <ClInclude Include="TrajectoryPipeline.h" />

@@ -107,6 +107,9 @@
     <ClInclude Include="TurnIndicator.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="SpeculativeWork.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="AimDetector.h">
       <Filter>Header Files</Filter>
     </ClInclude>

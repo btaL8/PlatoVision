@@ -4,6 +4,7 @@
 
 #include "TrajectoryPrecision.h"
 #include "ReboundCalibration.h"
+#include "SpeculativeWork.h"
 #include "TrajectoryValidator.h"
 
 #include <algorithm>
@@ -11,7 +12,6 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
-#include <future>
 #include <span>
 
 TrajectoryPipeline::PowerBar TrajectoryPipeline::powerBar(const cv::Rect& tableRect)
@@ -525,27 +525,15 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     // While aiming, start the aim search on the last cue-ball measurement
     // before the table and balls are found: it is used only when this frame
     // measures the same table, cue center and radius, so it is the search a
-    // serial detection would run. Any earlier return stops it. Nothing writes
-    // to the frame before the prediction is drawn.
+    // serial detection would run. Any return stops it and waits for it. It
+    // reads the frame, so it has returned before anything is drawn on it.
     std::optional<AimInput> speculativeInput;
-    std::atomic<bool> stopAim{false};
-    std::future<DetectedAim> speculativeAim;
-    struct StopAim
-    {
-        std::atomic<bool>& stop;
-        std::future<DetectedAim>& aim;
-        ~StopAim()
-        {
-            stop = true;
-            if (aim.valid())
-                aim.wait();
-        }
-    } stopAimOnReturn{stopAim, speculativeAim};
+    SpeculativeWork<DetectedAim> speculativeAim;
     if (parallelAim_ && lastAimInput_ && !movingCue_ && !frame.empty() && frame.type() == CV_8UC3)
     {
         speculativeInput = lastAimInput_;
-        speculativeAim = std::async(std::launch::async, [&frame, &stopAim, input = *lastAimInput_]
-            { return AimDetector{}.detect(frame, input.table, input.center, input.radius, &stopAim); });
+        speculativeAim.start([&frame, input = *lastAimInput_](const std::atomic<bool>& stop)
+            { return AimDetector{}.detect(frame, input.table, input.center, input.radius, &stop); });
     }
 
     // Whose turn the player bar shows, read before anything is drawn on the
@@ -649,7 +637,7 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
         lastFullTime_ = *mediaTime;
     if (speculativeInput && speculativeInput->table != stats.tableRect)
     {
-        stopAim = true;
+        speculativeAim.requestStop();
         speculativeInput.reset();
     }
     lastAimInput_.reset();
@@ -813,11 +801,17 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     DetectedAim aim;
     if (speculativeInput && *speculativeInput == aimInput)
     {
-        aim = speculativeAim.get();
+        aim = speculativeAim.take();
         stats.aimReused = true;
     }
-    else if ((stopAim = true, true))
+    else
+    {
+        // The unused search stops at its next check, usually before this
+        // search ends; it must have returned before the guide is drawn.
+        speculativeAim.requestStop();
         aim = aimDetector_.detect(frame, stats.tableRect, detectedCenter, refinedCue.radius);
+        speculativeAim.cancel();
+    }
     stats.aimValid = aim.valid;
     stats.aimConfidence = aim.confidence;
     stats.aim = aim;

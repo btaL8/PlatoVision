@@ -5,12 +5,16 @@
 #include "BallDetector.h"
 #include "PocketDetector.h"
 #include "ReboundCalibration.h"
+#include "SpeculativeWork.h"
 #include "TableGeometry.h"
 #include "TrajectoryPipeline.h"
 #include "TrajectoryPrecision.h"
 #include "TextOverlay.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <thread>
 
 namespace
 {
@@ -373,6 +377,34 @@ TEST(parallel_aim_draws_the_same_preview_as_serial_aim)
     }
     // Every frame after the first, except the one where the ball moved.
     CHECK(reused == 3);
+}
+
+TEST(cancelled_speculative_work_has_stopped_reading_when_cancel_returns)
+{
+    // The aim search that the pipeline starts before it knows the cue ball
+    // reads the frame the preview is drawn on. A search that is not used is
+    // cancelled, and it notices that only at its next check, so cancel must
+    // wait for it: drawing while it still reads is a data race.
+    std::atomic<bool> reading{false}, returned{false};
+    {
+        SpeculativeWork<int> work;
+        work.start([&](const std::atomic<bool>& stop)
+        {
+            reading = true;
+            while (!stop.load())
+                std::this_thread::yield();
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            returned = true;
+            return 1;
+        });
+        while (!reading.load())
+            std::this_thread::yield();
+        work.cancel();
+        CHECK(returned.load());
+    }
+    SpeculativeWork<int> used;
+    used.start([](const std::atomic<bool>&) { return 7; });
+    CHECK(used.take() == 7);
 }
 
 TEST(pipeline_handles_frames_without_a_table)
