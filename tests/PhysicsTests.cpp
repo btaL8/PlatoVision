@@ -879,8 +879,12 @@ namespace
 TEST(cue_rebound_without_spin_keeps_the_measured_first_rail_share)
 {
     // A center-spin first rebound keeps the share of the slope the tracker
-    // measured: 0.887 at 50.5 and 0.890 at 51.2 degrees (قيم-0035), about
-    // 0.68 while the ball still grips the cushion (20 degrees).
+    // measured: 0.887 at 50.5 and 0.890 at 51.2 degrees (قيم-0035). While
+    // the ball still grips the cushion it keeps 0.6768 (0.6761-0.6773 with
+    // whole matches resampled): 127 center-spin first rails met within 25
+    // degrees of the normal, owner strokes of قيم-0001..0038, against the
+    // rail's own normal; 0.6766-0.6774 at every charge, on every rail and in
+    // both halves of the matches. The friction fitted with side spin drew 0.6635.
     const cv::Point2f right(-1, 0);
     const auto share = [&](double degrees)
     {
@@ -890,9 +894,44 @@ TEST(cue_rebound_without_spin_keeps_the_measured_first_rail_share)
     };
     CHECK_NEAR(share(50.5), 0.887, 0.005);
     CHECK_NEAR(share(51.2), 0.890, 0.005);
-    CHECK_NEAR(share(20.0), 0.68, 0.02);
+    CHECK_NEAR(share(10.0), 0.6768, 0.001);
+    CHECK_NEAR(share(20.0), 0.6768, 0.001);
     // Straight into a rail, straight back.
     CHECK_NEAR(cueRebounds({ { right, arriving(right, 0.0) } }, 0.0f)[0], 0.0, 1e-4);
+}
+
+TEST(a_ball_without_dial_spin_slides_off_the_cushion_where_the_fit_put_it)
+{
+    // The grip measured within 25 degrees of the normal eases back to the
+    // fitted law by the end of the fitted grip (27.36 degrees), so past it a
+    // rebound slides as fitted: tan(out) = (tan(in) - 0.1915) / 0.9494.
+    const cv::Point2f right(-1, 0);
+    for (const double degrees : { 27.6, 28.0, 35.0 })
+    {
+        const double out = -cueRebounds({ { right, arriving(right, degrees) } }, 0.0f)[0];
+        const double expected =
+            std::atan((std::tan(degrees * CV_PI / 180.0) - 0.1915) / 0.9494) * 180.0 / CV_PI;
+        CHECK_NEAR(out, expected, 0.01);
+    }
+}
+
+TEST(a_ball_without_dial_spin_carries_its_spin_on_smoothly_where_the_grip_ends)
+{
+    // The spin a first rebound leaves may not jump where the cushion stops
+    // gripping: a second rail met while it still grips (its exit follows the
+    // carried spin) moves by about 0.003 degrees per 0.01 degree of the first.
+    const cv::Point2f right(-1, 0), bottom(0, -1);
+    double previous = 0.0, largest = 0.0;
+    for (int step = 0; step <= 1500; ++step)
+    {
+        const double degrees = 20.0 + 0.01 * step;
+        const double second = cueRebounds(
+            { { right, arriving(right, degrees) }, { bottom, arriving(bottom, 20.0) } }, 0.0f)[1];
+        if (step > 0)
+            largest = (std::max)(largest, std::abs(second - previous));
+        previous = second;
+    }
+    CHECK_NEAR(largest, 0.0, 0.05);
 }
 
 TEST(check_spin_leaves_a_sliding_rebound_as_without_spin)

@@ -867,10 +867,26 @@ namespace ReboundCalibration
         // The dial eases out of its center noise over this much travel, as in
         // applySideSpin.
         constexpr float CUE_SPIN_EASE = 0.055f;
+        // Where the rubbing stops the slide, a ball without side spin from the
+        // dial (and a struck ball) leaves with this coupling instead: 127
+        // center-spin first rails met within 25 degrees of the normal, owner
+        // strokes of قيم-0001..0038, kept 0.6768 of the slope (0.6761-0.6773,
+        // every charge and rail), against 0.6635 from the fit above, which
+        // was carried by the spin strokes. tan(out) = C / (1 + C) / e tan(in).
+        // Sliding rebounds and spin strokes keep the fit above.
+        constexpr float CUE_STICK_COUPLING_CENTERED = 1.798f;
+        // That grip was measured up to slide / into = tan(25 degrees); it eases
+        // back to the fit above by the end of the fitted grip, slide / into =
+        // friction (1 + coupling) (27.36 degrees without spin), so the grip
+        // ends where it did and the spin the ball carries on does not jump.
+        constexpr float MEASURED_GRIP_END = 0.4663077f;
+        constexpr float FITTED_GRIP_END = CUE_FRICTION * (1.0f + CUE_SPIN_COUPLING);
 
         // The unit direction out of the rail; `speed` becomes the speed out
         // as a share of the speed in.
-        cv::Point2f rubAgainstCushion(cv::Point2f incoming, cv::Point2f normal, float& spin, float& speed)
+        // `stickCoupling`: the coupling where the rubbing stops the slide.
+        cv::Point2f rubAgainstCushion(cv::Point2f incoming, cv::Point2f normal, float& spin, float& speed,
+            float stickCoupling)
         {
             const cv::Point2f tangent(normal.y, -normal.x);
             const float along = incoming.dot(tangent);
@@ -879,22 +895,27 @@ namespace ReboundCalibration
             if (!(into > 0.0f))
                 return incoming;
             const float slide = along + spin;
-            const float stop = std::abs(slide) / (1.0f + CUE_SPIN_COUPLING);
-            const float rub = -std::copysign((std::min)(stop, CUE_FRICTION * into), slide);
+            const float limit = CUE_FRICTION * into;
+            const float ease = std::clamp((std::abs(slide) / into - MEASURED_GRIP_END) /
+                (FITTED_GRIP_END - MEASURED_GRIP_END), 0.0f, 1.0f);
+            const float grip = stickCoupling + (CUE_SPIN_COUPLING - stickCoupling) * ease;
+            const bool stops = std::abs(slide) / (1.0f + grip) < limit;
+            const float coupling = stops ? grip : CUE_SPIN_COUPLING;
+            const float rub = stops ? -slide / (1.0f + grip) : -std::copysign(limit, slide);
             const cv::Point2f out = tangent * (along + rub) + normal * (CUE_RESTITUTION * into);
             speed = static_cast<float>(cv::norm(out));
-            spin = (spin + CUE_SPIN_COUPLING * rub) / speed;
+            spin = (spin + coupling * rub) / speed;
             return out * (1.0f / speed);
         }
     }
 
     CueRebound cueRebound(cv::Point2f incoming, cv::Point2f normal, float sideSpin, ReboundState& state)
     {
+        const float dial = std::isfinite(sideSpin) ? std::clamp(sideSpin, -1.0f, 1.0f) : 0.0f;
+        const float weight = std::clamp(
+            (std::abs(dial) - SIDE_SPIN_CENTER_NOISE) / CUE_SPIN_EASE, 0.0f, 1.0f);
         if (!state.cueSpin)
         {
-            const float dial = std::isfinite(sideSpin) ? std::clamp(sideSpin, -1.0f, 1.0f) : 0.0f;
-            const float weight = std::clamp(
-                (std::abs(dial) - SIDE_SPIN_CENTER_NOISE) / CUE_SPIN_EASE, 0.0f, 1.0f);
             state.cueSpin = CUE_SPIN_PER_DIAL * dial * weight;
             state.cueSpinWithoutDial = 0.0f;
         }
@@ -903,9 +924,12 @@ namespace ReboundCalibration
             return { incoming, incoming };
         const cv::Point2f in = incoming * (1.0f / length);
         float spin = *state.cueSpin, speed = 1.0f, speedWithoutSpin = 1.0f;
-        const cv::Point2f direction = rubAgainstCushion(in, normal, spin, speed);
+        const float stickCoupling = CUE_STICK_COUPLING_CENTERED +
+            (CUE_SPIN_COUPLING - CUE_STICK_COUPLING_CENTERED) * weight;
+        const cv::Point2f direction = rubAgainstCushion(in, normal, spin, speed, stickCoupling);
         state.cueSpin = spin;
-        const cv::Point2f withoutSpin = rubAgainstCushion(in, normal, state.cueSpinWithoutDial, speedWithoutSpin);
+        const cv::Point2f withoutSpin = rubAgainstCushion(in, normal, state.cueSpinWithoutDial, speedWithoutSpin,
+            CUE_STICK_COUPLING_CENTERED);
         return { direction, withoutSpin, speed };
     }
 
