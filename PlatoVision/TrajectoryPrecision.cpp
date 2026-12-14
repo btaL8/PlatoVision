@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <vector>
 
 namespace
 {
@@ -153,6 +154,146 @@ void TrajectoryPrecision::refineCueCenter(const cv::Mat& frame, DetectedBall& cu
         cv::norm(measured.core - measured.center) <= 0.12f * cue.radius &&
         (recentered || cv::norm(measured.core - detected) <= 0.33f * cue.radius))
         *motionCenter = measured.core;
+}
+
+namespace
+{
+    // Bilinear color at (x, y); the caller keeps (x + 1, y + 1) inside the frame.
+    cv::Vec3f colorAt(const cv::Mat& frame, float x, float y)
+    {
+        const int x0 = static_cast<int>(x), y0 = static_cast<int>(y);
+        const float fx = x - x0, fy = y - y0;
+        const auto* top = frame.ptr<cv::Vec3b>(y0);
+        const auto* bottom = frame.ptr<cv::Vec3b>(y0 + 1);
+        cv::Vec3f color;
+        for (int c = 0; c < 3; ++c)
+            color[c] = (1.0f - fy) * ((1.0f - fx) * top[x0][c] + fx * top[x0 + 1][c]) +
+                fy * ((1.0f - fx) * bottom[x0][c] + fx * bottom[x0 + 1][c]);
+        return color;
+    }
+}
+
+std::optional<cv::Point2f> TrajectoryPrecision::outlineCenter(const cv::Mat& frame, cv::Point2f around, float radius)
+{
+    if (frame.type() != CV_8UC3 || frame.empty() || !std::isfinite(radius) || radius <= 0.0f ||
+        !std::isfinite(around.x) || !std::isfinite(around.y))
+        return std::nullopt;
+    const float reach = 2.2f * radius;
+    if (around.x - reach < 0.0f || around.y - reach < 0.0f ||
+        around.x + reach >= frame.cols - 2.0f || around.y + reach >= frame.rows - 2.0f)
+        return std::nullopt;
+
+    // The felt: the median color on two circles clear of the ball.
+    std::array<std::vector<float>, 3> ring;
+    for (const float distance : { 1.8f * radius, 2.1f * radius })
+        for (int i = 0; i < 36; ++i)
+        {
+            const float angle = static_cast<float>(i * CV_PI / 18.0);
+            const auto color = colorAt(frame, around.x + distance * std::cos(angle),
+                around.y + distance * std::sin(angle));
+            for (int c = 0; c < 3; ++c)
+                ring[c].push_back(color[c]);
+        }
+    cv::Vec3f felt;
+    for (int c = 0; c < 3; ++c)
+    {
+        auto& values = ring[c];
+        std::nth_element(values.begin(), values.begin() + values.size() / 2, values.end());
+        felt[c] = values[values.size() / 2];
+    }
+
+    // Along each ray, the outermost point where the color falls back to
+    // half way between the ball's outline and the felt.
+    constexpr int rays = 120;
+    constexpr float step = 0.25f;
+    const float inner = 0.6f * radius, outer = 1.5f * radius;
+    const int samples = static_cast<int>((outer - inner) / step) + 1;
+    std::vector<float> difference(samples);
+    std::vector<cv::Point2f> edge;
+    edge.reserve(rays);
+    for (int k = 0; k < rays; ++k)
+    {
+        const double angle = k * 2.0 * CV_PI / rays;
+        const cv::Point2f way(static_cast<float>(std::cos(angle)), static_cast<float>(std::sin(angle)));
+        float peak = 0.0f;
+        for (int i = 0; i < samples; ++i)
+        {
+            const float r = inner + i * step;
+            const auto color = colorAt(frame, around.x + r * way.x, around.y + r * way.y);
+            difference[i] = static_cast<float>(cv::norm(color - felt));
+            if (r >= 0.8f * radius && r <= 1.2f * radius)
+                peak = (std::max)(peak, difference[i]);
+        }
+        if (peak < 60.0f)
+            continue;
+        const float threshold = 0.5f * peak;
+        for (int i = samples - 1; i >= 1; --i)
+            if (difference[i - 1] >= threshold && difference[i] < threshold)
+            {
+                const float r = inner + (i - 1) * step +
+                    (difference[i - 1] - threshold) / (difference[i - 1] - difference[i]) * step;
+                edge.push_back(way * r);
+                break;
+            }
+    }
+    if (edge.size() < rays / 2)
+        return std::nullopt;
+
+    // A circle through the outline points, fitted again without the points
+    // a stick, a guide or another ball moved off it.
+    std::vector<char> keep(edge.size(), 1);
+    cv::Point2f center;
+    float fitted = 0.0f;
+    std::size_t kept = edge.size();
+    for (int pass = 0; pass < 6; ++pass)
+    {
+        cv::Matx33d normal = cv::Matx33d::zeros();
+        cv::Vec3d right(0, 0, 0);
+        for (std::size_t i = 0; i < edge.size(); ++i)
+        {
+            if (!keep[i])
+                continue;
+            const cv::Vec3d row(2.0 * edge[i].x, 2.0 * edge[i].y, 1.0);
+            const double target = edge[i].dot(edge[i]);
+            normal += row * row.t();
+            right += row * target;
+        }
+        cv::Vec3d solution;
+        if (!cv::solve(normal, right, solution, cv::DECOMP_CHOLESKY))
+            return std::nullopt;
+        center = cv::Point2f(static_cast<float>(solution[0]), static_cast<float>(solution[1]));
+        const double squared = solution[2] + solution[0] * solution[0] + solution[1] * solution[1];
+        if (!(squared > 0.0))
+            return std::nullopt;
+        fitted = static_cast<float>(std::sqrt(squared));
+        kept = 0;
+        for (std::size_t i = 0; i < edge.size(); ++i)
+        {
+            keep[i] = std::abs(static_cast<float>(cv::norm(edge[i] - center)) - fitted) < 0.8f;
+            kept += keep[i];
+        }
+        if (kept < 3)
+            return std::nullopt;
+    }
+    if (kept < 0.6 * edge.size() || std::abs(fitted - radius) > 0.15f * radius ||
+        cv::norm(center) > 0.5f * radius)
+        return std::nullopt;
+    return around + center;
+}
+
+cv::Point2f TrajectoryPrecision::cueCenter(const cv::Mat& frame, cv::Point2f brightness, float radius)
+{
+    // The game lights its white ball from the upper left and shades it tan
+    // toward the lower right inside a dark outline, so the brightness center
+    // (refineCueCenter) sits above and left of the ball. On recorded owner
+    // strokes (20.4 px balls) it was 3.25 px above and 1.0 px left of a circle
+    // fitted to the outline on 1888 moving frames (126 strokes, 36
+    // recordings), and 3.1 and 0.9 px off the line the ball then rolled on
+    // when at rest (40 strokes), where the outline center was 0.09 px off it
+    // (median; 0.33 at the 90th percentile).
+    if (const auto outline = outlineCenter(frame, brightness, radius))
+        return *outline;
+    return brightness + cv::Point2f(0.048f, 0.156f) * radius;
 }
 
 TrajectoryPrecision::VisibleCuePath TrajectoryPrecision::visibleCuePath(

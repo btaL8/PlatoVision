@@ -195,6 +195,7 @@ private:
         DetectedBall found;
         DetectedBall refined;
         cv::Point2f motionCenter;
+        cv::Point2f outline;
     };
     std::optional<RestingCue> restingCue_;
     // The last steady aim, the cue ball's spot and time it was read at, and

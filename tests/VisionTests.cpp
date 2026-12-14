@@ -107,6 +107,74 @@ TEST(cue_center_is_refined_from_a_detection_that_took_in_the_shadow)
     CHECK(motion == far.center);
 }
 
+namespace
+{
+    // The game's white ball: a dark outline ring at the drawn radius around a
+    // body lit from the upper left, white there and tan toward the lower
+    // right (recorded games: 89 balls at rest and 1888 moving, 37
+    // recordings). Anti-aliased by 4 x 4 subsamples.
+    void drawGameCueBall(cv::Mat& frame, cv::Point2f center, float radius)
+    {
+        const cv::Vec3f white(245, 245, 245), tan(110, 140, 175), outline(25, 35, 25);
+        const int x0 = cvFloor(center.x - radius - 2), x1 = cvCeil(center.x + radius + 2);
+        const int y0 = cvFloor(center.y - radius - 2), y1 = cvCeil(center.y + radius + 2);
+        for (int y = y0; y <= y1; ++y)
+            for (int x = x0; x <= x1; ++x)
+            {
+                cv::Vec3f sum(0, 0, 0);
+                int inside = 0;
+                for (int sy = 0; sy < 4; ++sy)
+                    for (int sx = 0; sx < 4; ++sx)
+                    {
+                        const float dx = x + (sx + 0.5f) / 4.0f - 0.5f - center.x;
+                        const float dy = y + (sy + 0.5f) / 4.0f - 0.5f - center.y;
+                        const float r = std::hypot(dx, dy);
+                        if (r > radius)
+                            continue;
+                        ++inside;
+                        if (r > radius - 1.5f)
+                        {
+                            sum += outline;
+                            continue;
+                        }
+                        const float toward = (dx + dy) / (1.41421356f * radius);
+                        const float shade = std::pow(std::clamp((toward - 0.1f) / 0.9f, 0.0f, 1.0f), 1.5f);
+                        sum += white * (1.0f - shade) + tan * shade;
+                    }
+                if (inside == 0)
+                    continue;
+                auto& pixel = frame.at<cv::Vec3b>(y, x);
+                const float cover = inside / 16.0f;
+                for (int c = 0; c < 3; ++c)
+                    pixel[c] = cv::saturate_cast<uchar>(sum[c] / 16.0f + (1.0f - cover) * pixel[c]);
+            }
+    }
+}
+
+TEST(the_line_and_the_motion_start_at_the_center_of_the_games_shaded_cue_ball)
+{
+    // The brightness of a ball lit from the upper left sits above and left of
+    // its center: on the recorded games 3.1-3.25 px above and 0.9-1.0 px left
+    // of the circle through its outline, at rest and moving.
+    const cv::Point2f cue(520.4f, 1300.7f);
+    auto scene = renderScene(cue, 23.0f, {300, 800});
+    drawGameCueBall(scene.frame, cue, scene.radius);
+    TrajectoryPipeline pipeline;
+    int frameIndex = 0;
+    const auto media = [&] { return std::chrono::microseconds(1'000'000 + 25'000 * frameIndex++); };
+    auto frame = scene.frame.clone();
+    pipeline.process(frame, TrajectoryPipeline::Clock::now(), media());
+    frame = scene.frame.clone();
+    const auto stats = pipeline.process(frame, TrajectoryPipeline::Clock::now(), media());
+    CHECK(stats.predictionValid);
+    CHECK(!stats.prediction.cuePath.empty());
+    if (!stats.prediction.cuePath.empty())
+        CHECK(cv::norm(stats.prediction.cuePath.front().start - cue) < 0.4);
+    CHECK(stats.measuredCue.has_value());
+    if (stats.measuredCue)
+        CHECK(cv::norm(*stats.measuredCue - cue) < 0.4);
+}
+
 TEST(aim_detector_recovers_the_guide_direction)
 {
     for (const float degrees : {-63.0f, -31.5f, -7.25f, 0.0f, 12.4f, 37.9f, 71.0f, 151.0f, 205.3f})

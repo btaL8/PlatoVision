@@ -618,6 +618,7 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
             const auto table = tableGeometry_.build(stats.tableRect, pockets, cue->radius);
             cv::Point2f center;
             TrajectoryPrecision::refineCueCenter(frame, *cue, &center);
+            center = TrajectoryPrecision::cueCenter(frame, center, cue->radius);
             const double seconds = std::chrono::duration<double>(*mediaTime).count();
             // Commit this observation only if it is still a moving-ball frame.
             // A stop, obscured ball, or layout change takes the full path below.
@@ -672,12 +673,18 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     const float drawnRadius = TableGeometry::drawnBallRadius(stats.tableRect);
     DetectedBall refinedFound{};
     cv::Point2f foundMotion{};
+    cv::Point2f foundOutline{};
     float foundWhite = 0.0f;
     if (cue != balls.end() && cue->radius > 0.0f)
     {
         refinedFound = *cue;
         TrajectoryPrecision::refineCueCenter(frame, refinedFound, mediaTime ? &foundMotion : nullptr);
         foundWhite = BallDetector::whiteShare(frame, refinedFound.center, drawnRadius);
+        // The holding rules below read the brightness center; the line and
+        // the motion start from the center of the ball's outline.
+        foundOutline = TrajectoryPrecision::cueCenter(frame, refinedFound.center, drawnRadius);
+        if (mediaTime)
+            foundMotion = foundOutline;
     }
 
     // Aimed into a near cushion, the game draws its ghost ball over the cue
@@ -798,7 +805,8 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
         clock.mark(PipelineStage::Motion);
     }
     if (!resting && foundWhite >= clearCue)
-        restingCue_ = RestingCue{stats.tableRect, found, refinedCue, mediaTime ? motionCenter : refinedCue.center};
+        restingCue_ = RestingCue{stats.tableRect, found, refinedCue, mediaTime ? motionCenter : foundOutline,
+            foundOutline};
 
     const AimInput aimInput{stats.tableRect, detectedCenter, refinedCue.radius};
     lastAimInput_ = aimInput;
@@ -888,7 +896,13 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     }
     stats.previewSideSpin = sideSpin;
     stats.previewVerticalSpin = verticalSpin;
-    auto prediction = predictCue(stats.tableRect, predictionTable, balls, refinedCue, aim,
+    // The engine starts the cue ball from the center of its outline.
+    auto engineCue = refinedCue;
+    engineCue.center = resting ? resting->outline : foundOutline;
+    for (auto& ball : balls)
+        if (ball.isCueBall)
+            ball.center = engineCue.center;
+    auto prediction = predictCue(stats.tableRect, predictionTable, balls, engineCue, aim,
         power, sampleTime, profile.get(), sideSpin, verticalSpin);
     if (calibration_ && mediaTime)
         calibration_->notePrediction(seconds, prediction);
