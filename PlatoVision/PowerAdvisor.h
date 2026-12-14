@@ -2,6 +2,7 @@
 
 #include "PhysicsEngine.h"
 
+#include <cstdint>
 #include <optional>
 #include <vector>
 
@@ -58,8 +59,9 @@ struct PowerAdvice
 
 // Compares the charges of the bar on the same aim and spin: where the struck
 // ball crosses each pocket's mouth, the charge with the most room from the
-// jaws and the range around it. The comparison is kept while the aim, spin
-// and balls stay the same, so pulling the charge costs one prediction.
+// jaws and the range around it. The comparison is kept while the aim, spin,
+// balls, pockets and what the live learning has learned stay the same, so
+// pulling the charge costs one prediction.
 class PowerAdvisor
 {
 public:
@@ -80,11 +82,13 @@ private:
     {
         cv::Rect2f bounds;
         float ballRadius = 0.0f;
-        std::vector<cv::Point2f> balls;
+        std::vector<cv::Vec3f> pockets;   // center and radius
+        std::vector<cv::Vec3f> balls;     // center, and 1 for the cue ball
         cv::Point2f start, direction;
         float sideSpin = 0.0f, verticalSpin = 0.0f;
         const LivePhysicsProfile* profile = nullptr;
         const ReboundLearning* learned = nullptr;
+        std::uint64_t learnedRevision = 0;
         bool operator==(const Inputs&) const = default;
     };
 

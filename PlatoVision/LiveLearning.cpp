@@ -179,6 +179,7 @@ cv::Point2f ReboundLearning::apply(cv::Point2f beforeSpin, cv::Point2f afterSpin
 
 double ReboundLearning::learn(const Contact& contact, double error)
 {
+    ++revision_;
     const double met = offset(contact);
     for (const auto& key : {fineKey(contact), coarseKey(contact)})
     {

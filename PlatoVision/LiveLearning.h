@@ -19,6 +19,7 @@
 
 #include <array>
 #include <chrono>
+#include <cstdint>
 #include <deque>
 #include <map>
 #include <memory>
@@ -52,7 +53,15 @@ public:
     // degrees) is `error`. Returns the correction the contact met.
     double learn(const Contact& contact, double error);
 
-    void reset() { cells_.clear(); }
+    void reset()
+    {
+        cells_.clear();
+        ++revision_;
+    }
+
+    // Changes whenever what is learned may have changed, so that work done
+    // with the corrections can tell it is out of date.
+    std::uint64_t revision() const { return revision_; }
 
     // Cells with a correction in use, and how many contacts were learned.
     int activeCells() const;
@@ -76,6 +85,7 @@ private:
     static Key coarseKey(const Contact& contact);
     const Cell* find(const Key& key) const;
     std::map<Key, Cell> cells_;
+    std::uint64_t revision_ = 0;
 };
 
 // What the display shows, copied out of the analysis thread.

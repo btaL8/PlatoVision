@@ -1,4 +1,5 @@
 #include "PowerAdvisor.h"
+#include "LiveLearning.h"
 
 #include <algorithm>
 #include <cmath>
@@ -123,10 +124,14 @@ const PowerAdvice& PowerAdvisor::advise(
     const ReboundLearning* learned,
     float verticalSpin)
 {
-    Inputs inputs{table.bounds, table.ballRadius, {}, aim.start, aim.direction, sideSpin, verticalSpin, profile, learned};
+    Inputs inputs{table.bounds, table.ballRadius, {}, {}, aim.start, aim.direction, sideSpin, verticalSpin, profile,
+        learned, learned ? learned->revision() : 0};
+    inputs.pockets.reserve(table.pockets.size());
+    for (const auto& pocket : table.pockets)
+        inputs.pockets.emplace_back(pocket.center.x, pocket.center.y, pocket.radius);
     inputs.balls.reserve(balls.size());
     for (const auto& ball : balls)
-        inputs.balls.push_back(ball.center);
+        inputs.balls.emplace_back(ball.center.x, ball.center.y, ball.isCueBall ? 1.0f : 0.0f);
     const auto predictAt = [&](std::optional<float> power)
     {
         return engine_.predict(table, balls, aim, power, PredictionScope::CueAndObject, profile, sideSpin, learned,

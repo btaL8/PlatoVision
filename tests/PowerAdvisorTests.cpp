@@ -1,5 +1,6 @@
 #include "Test.h"
 #include "TestTable.h"
+#include "LiveLearning.h"
 #include "PowerAdvisor.h"
 #include "TableGeometry.h"
 
@@ -205,6 +206,74 @@ TEST(power_advice_follows_a_new_aim)
     const auto away = aimAlong(pot.aim.start, {-1.0f, 0.15f});
     const auto& changed = advisor.advise(table, pot.balls, away, 0.5f);
     CHECK(!changed.valid || changed.pocket != topRight || changed.adjustAim);
+}
+
+namespace
+{
+    // The charges compared by one advisor that was asked before and by one
+    // that was not: the same entry for every charge.
+    bool sameAdvice(const PowerAdvice& kept, const PowerAdvice& direct)
+    {
+        if (kept.valid != direct.valid || kept.samples.size() != direct.samples.size() ||
+            kept.pocket != direct.pocket || kept.current.offset != direct.current.offset)
+            return false;
+        for (std::size_t i = 0; i < kept.samples.size(); ++i)
+            if (kept.samples[i].entry.offset != direct.samples[i].entry.offset ||
+                kept.samples[i].entry.pocket != direct.samples[i].entry.pocket)
+                return false;
+        return true;
+    }
+
+    bool anyEntryMoved(const std::vector<PowerSample>& a, const std::vector<PowerSample>& b)
+    {
+        for (std::size_t i = 0; i < (std::min)(a.size(), b.size()); ++i)
+            if (a[i].entry.offset != b[i].entry.offset)
+                return true;
+        return false;
+    }
+}
+
+TEST(power_advice_follows_the_pockets_of_the_table)
+{
+    // The same balls, aim and charge, and the same rails, with the top-right
+    // pocket found 30 px along the top rail: the advice is worked out for
+    // the pockets now found, not kept from the earlier ones.
+    const auto table = referenceTable();
+    auto pockets = referencePockets();
+    pockets[topRight].center.x -= 30.0f;
+    const auto moved = TableGeometry{}.build(referenceRect(), pockets, radius);
+    CHECK(moved.bounds == table.bounds);
+    const auto shot = straightPot(260.0f, 150.0f);
+    PowerAdvisor advisor, fresh;
+    const auto before = advisor.advise(table, shot.balls, shot.aim, 0.5f).samples;
+    const auto& kept = advisor.advise(moved, shot.balls, shot.aim, 0.5f);
+    const auto& direct = fresh.advise(moved, shot.balls, shot.aim, 0.5f);
+    CHECK(anyEntryMoved(before, direct.samples));
+    CHECK(sameAdvice(kept, direct));
+}
+
+TEST(power_advice_follows_what_the_live_learning_has_learned)
+{
+    // Straight onto the left rail and back into a struck ball cut about 45
+    // degrees towards the top-right pocket. Once the learning turns that
+    // rail's rebounds by 0.83 degrees the struck ball goes elsewhere, and the
+    // advice for the same aim and charge is worked out again.
+    const auto table = referenceTable();
+    const cv::Point2f way = unit({-1.0f, 1.0f});
+    const cv::Point2f object = table.pockets[topRight].center + way * 300.0f;
+    const cv::Point2f cue(300.0f, object.y + 2.0f * radius * way.y);
+    const std::vector<DetectedBall> balls{ball(cue, true), ball(object)};
+    const auto aim = aimAlong(cue, {-1.0f, 0.0f});
+    ReboundLearning learning;
+    PowerAdvisor advisor, fresh;
+    const auto before = advisor.advise(table, balls, aim, 0.9f, nullptr, 0.0f, &learning).samples;
+    const ReboundLearning::Contact contact{0, {1, 0}, 0.0, ReboundLearning::Spin::None};
+    for (int i = 0; i < 20; ++i)
+        learning.learn(contact, 1.0);
+    const auto& kept = advisor.advise(table, balls, aim, 0.9f, nullptr, 0.0f, &learning);
+    const auto& direct = fresh.advise(table, balls, aim, 0.9f, nullptr, 0.0f, &learning);
+    CHECK(anyEntryMoved(before, direct.samples));
+    CHECK(sameAdvice(kept, direct));
 }
 
 TEST(power_advice_without_a_struck_ball_is_not_valid)
