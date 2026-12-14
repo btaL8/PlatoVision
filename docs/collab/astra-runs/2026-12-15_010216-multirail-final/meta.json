@@ -1,0 +1,45 @@
+{
+  "task": "multirail-final",
+  "model": "gpt-6.3-astra",
+  "effort": "high",
+  "resume": "01a27655-2b7f-71d3-bbad-2a587c5a1895",
+  "git_head": "fa77733",
+  "git_dirty": true,
+  "ok": true,
+  "started": "2026-12-15_010216",
+  "exit_code": 0,
+  "thread_id": "01a27655-2b7f-71d3-bbad-2a587c5a1895",
+  "usage": {
+    "input_tokens": 3790022,
+    "cached_input_tokens": 3548969,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 32134,
+    "reasoning_output_tokens": 12227
+  },
+  "commands": [],
+  "error": null,
+  "rollout": "C:\\Users\\User\\.codex\\sessions\\2026\\12\\14\\rollout-2026-12-14T23-53-43-01a27655-2b7f-71d3-bbad-2a587c5a1895.jsonl",
+  "quota": {
+    "plan": "plus",
+    "five_hour_percent": [
+      23.0,
+      23.0
+    ],
+    "weekly_percent": [
+      18.0,
+      18.0
+    ]
+  },
+  "verified": {
+    "models": [
+      "gpt-6.3-astra"
+    ],
+    "effort": [
+      "high"
+    ],
+    "sandbox": [
+      "read-only"
+    ]
+  },
+  "seconds": 90.7
+}

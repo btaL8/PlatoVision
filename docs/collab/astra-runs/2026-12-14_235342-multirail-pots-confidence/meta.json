@@ -1,0 +1,47 @@
+{
+  "task": "multirail-pots-confidence",
+  "model": "gpt-6.3-astra",
+  "effort": "max",
+  "resume": null,
+  "git_head": "058cc4a",
+  "git_dirty": true,
+  "ok": true,
+  "started": "2026-12-14_235342",
+  "exit_code": 0,
+  "thread_id": "01a27655-2b7f-71d3-bbad-2a587c5a1895",
+  "usage": {
+    "input_tokens": 3649541,
+    "cached_input_tokens": 3537321,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 28395,
+    "reasoning_output_tokens": 10165
+  },
+  "commands": [
+    "\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -NoProfile -Command '$folder = '\"'C:\\\\Users\\\\User\\\\PlatoVision-data\\\\work-2026-12-15\\\\astra'\nforeach (\"'$part in '\"'turning_points','rail_exits','path_miss','pot_verdicts','contacts') {\n    Write-Output \\\"FILE=\"'$part\"\n    Get-Content -LiteralPath (Join-Path $folder ($part + '\"'.csv')) -Encoding UTF8\n}\""
+  ],
+  "error": null,
+  "rollout": "C:\\Users\\User\\.codex\\sessions\\2026\\12\\14\\rollout-2026-12-14T23-53-43-01a27655-2b7f-71d3-bbad-2a587c5a1895.jsonl",
+  "quota": {
+    "plan": "plus",
+    "five_hour_percent": [
+      3.0,
+      21.0
+    ],
+    "weekly_percent": [
+      15.0,
+      18.0
+    ]
+  },
+  "verified": {
+    "models": [
+      "gpt-6.3-astra"
+    ],
+    "effort": [
+      "max"
+    ],
+    "sandbox": [
+      "read-only"
+    ]
+  },
+  "seconds": 671.3
+}
