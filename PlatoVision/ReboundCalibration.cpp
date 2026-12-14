@@ -848,45 +848,44 @@ namespace ReboundCalibration
 
     namespace
     {
-        // The cue ball against a cushion, fitted (least squares, soft L1) to
-        // 683 owner rebounds of 242 strokes on rails 1-5: قيم-0026 to قيم-0036
-        // and the side/top spin clips. Each match held out in turn, the share
-        // of rebounds off by a degree or more fell from 19% (the laws before
-        // it) to 6%, on every rail order; fitted on 0026-0036 alone it took
-        // the 0001-0025 spin clips from 24% to 10%. No center-spin bias by
-        // rail or power (about -0.1 degrees).
-        constexpr float CUE_RESTITUTION = 0.9494f;
-        constexpr float CUE_FRICTION = 0.1915f;
-        // The rubbing that stops the slide changes the spin's surface speed
-        // this many times as much as it changes the ball's own speed along
-        // the rail (a solid ball would give 2.5).
-        constexpr float CUE_SPIN_COUPLING = 1.702f;
-        // Surface speed at a full dial, in units of the ball's speed; the
-        // sign makes a right dial (positive) turn the ball to its right.
-        constexpr float CUE_SPIN_PER_DIAL = -1.3772f;
+        // The cue ball against a cushion, before it meets a ball. Fitted
+        // (Huber loss on the exit angle, 0.06 degrees) to every clean rail of
+        // the owner strokes of قيم-0001..0038 (458 rails of 287 strokes), each
+        // rail from the incoming direction the tracker saw there and the spin
+        // the earlier rails left. Fitted on one half of the matches it took
+        // the other half's mean exit error on rails 1-4 from 0.10, 0.11,
+        // 0.22, 0.08 to 0.04, 0.05, 0.04, 0.04 degrees (0001-0019 -> 0020-0038)
+        // and from 0.11, 0.16, 0.23, 0.26 to 0.06, 0.06, 0.04, 0.20
+        // (0020-0038 -> 0001-0019); both halves gave the same constants
+        // within 0.004. Suggested by GPT-6.3 Astra (2026-12-15).
+        constexpr float CUE_RESTITUTION = 0.94659f;
+        constexpr float CUE_FRICTION = 0.19471f;
+        // Where the rubbing stops the slide, it changes the speed of the
+        // ball's surface this many times as much as the ball's own speed
+        // along the rail: this sets the exit (a solid ball would give 2.5).
+        // Without side spin a gripping rail keeps 0.6761 of the slope; 127
+        // center-spin first rails within 25 degrees of the normal kept 0.6768
+        // (0.6761-0.6773).
+        constexpr float CUE_GRIP_COUPLING = 1.77776f;
+        // ... and the spin the ball carries on to the next rail changes this
+        // many times as much. With one coupling for both, third rails came
+        // off 0.24 degrees from the ball (median).
+        constexpr float CUE_SPIN_COUPLING = 1.60717f;
+        // The dial reads this with no spin set (median of 195 strokes,
+        // 0.0086-0.0109); a full dial reads +0.601 to the right and -0.579 to
+        // the left, so spin is measured from here.
+        constexpr float CUE_DIAL_CENTER = 0.0091f;
+        // Surface speed at a full dial (0.5915 from the center), in units of
+        // the ball's speed: 0.8078. The sign makes a right dial (positive)
+        // turn the ball to its right.
+        constexpr float CUE_SPIN_PER_DIAL = -0.80784f / 0.5915f;
         // The dial eases out of its center noise over this much travel, as in
         // applySideSpin.
         constexpr float CUE_SPIN_EASE = 0.055f;
-        // Where the rubbing stops the slide, a ball without side spin from the
-        // dial (and a struck ball) leaves with this coupling instead: 127
-        // center-spin first rails met within 25 degrees of the normal, owner
-        // strokes of قيم-0001..0038, kept 0.6768 of the slope (0.6761-0.6773,
-        // every charge and rail), against 0.6635 from the fit above, which
-        // was carried by the spin strokes. tan(out) = C / (1 + C) / e tan(in).
-        // Sliding rebounds and spin strokes keep the fit above.
-        constexpr float CUE_STICK_COUPLING_CENTERED = 1.798f;
-        // That grip was measured up to slide / into = tan(25 degrees); it eases
-        // back to the fit above by the end of the fitted grip, slide / into =
-        // friction (1 + coupling) (27.36 degrees without spin), so the grip
-        // ends where it did and the spin the ball carries on does not jump.
-        constexpr float MEASURED_GRIP_END = 0.4663077f;
-        constexpr float FITTED_GRIP_END = CUE_FRICTION * (1.0f + CUE_SPIN_COUPLING);
 
         // The unit direction out of the rail; `speed` becomes the speed out
         // as a share of the speed in.
-        // `stickCoupling`: the coupling where the rubbing stops the slide.
-        cv::Point2f rubAgainstCushion(cv::Point2f incoming, cv::Point2f normal, float& spin, float& speed,
-            float stickCoupling)
+        cv::Point2f rubAgainstCushion(cv::Point2f incoming, cv::Point2f normal, float& spin, float& speed)
         {
             const cv::Point2f tangent(normal.y, -normal.x);
             const float along = incoming.dot(tangent);
@@ -896,22 +895,18 @@ namespace ReboundCalibration
                 return incoming;
             const float slide = along + spin;
             const float limit = CUE_FRICTION * into;
-            const float ease = std::clamp((std::abs(slide) / into - MEASURED_GRIP_END) /
-                (FITTED_GRIP_END - MEASURED_GRIP_END), 0.0f, 1.0f);
-            const float grip = stickCoupling + (CUE_SPIN_COUPLING - stickCoupling) * ease;
-            const bool stops = std::abs(slide) / (1.0f + grip) < limit;
-            const float coupling = stops ? grip : CUE_SPIN_COUPLING;
-            const float rub = stops ? -slide / (1.0f + grip) : -std::copysign(limit, slide);
+            const bool stops = std::abs(slide) / (1.0f + CUE_GRIP_COUPLING) < limit;
+            const float rub = stops ? -slide / (1.0f + CUE_GRIP_COUPLING) : -std::copysign(limit, slide);
             const cv::Point2f out = tangent * (along + rub) + normal * (CUE_RESTITUTION * into);
             speed = static_cast<float>(cv::norm(out));
-            spin = (spin + coupling * rub) / speed;
+            spin = (spin + CUE_SPIN_COUPLING * rub) / speed;
             return out * (1.0f / speed);
         }
     }
 
     CueRebound cueRebound(cv::Point2f incoming, cv::Point2f normal, float sideSpin, ReboundState& state)
     {
-        const float dial = std::isfinite(sideSpin) ? std::clamp(sideSpin, -1.0f, 1.0f) : 0.0f;
+        const float dial = std::isfinite(sideSpin) ? std::clamp(sideSpin - CUE_DIAL_CENTER, -1.0f, 1.0f) : 0.0f;
         const float weight = std::clamp(
             (std::abs(dial) - SIDE_SPIN_CENTER_NOISE) / CUE_SPIN_EASE, 0.0f, 1.0f);
         if (!state.cueSpin)
@@ -924,12 +919,9 @@ namespace ReboundCalibration
             return { incoming, incoming };
         const cv::Point2f in = incoming * (1.0f / length);
         float spin = *state.cueSpin, speed = 1.0f, speedWithoutSpin = 1.0f;
-        const float stickCoupling = CUE_STICK_COUPLING_CENTERED +
-            (CUE_SPIN_COUPLING - CUE_STICK_COUPLING_CENTERED) * weight;
-        const cv::Point2f direction = rubAgainstCushion(in, normal, spin, speed, stickCoupling);
+        const cv::Point2f direction = rubAgainstCushion(in, normal, spin, speed);
         state.cueSpin = spin;
-        const cv::Point2f withoutSpin = rubAgainstCushion(in, normal, state.cueSpinWithoutDial, speedWithoutSpin,
-            CUE_STICK_COUPLING_CENTERED);
+        const cv::Point2f withoutSpin = rubAgainstCushion(in, normal, state.cueSpinWithoutDial, speedWithoutSpin);
         return { direction, withoutSpin, speed };
     }
 

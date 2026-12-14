@@ -902,15 +902,15 @@ TEST(cue_rebound_without_spin_keeps_the_measured_first_rail_share)
 
 TEST(a_ball_without_dial_spin_slides_off_the_cushion_where_the_fit_put_it)
 {
-    // The grip measured within 25 degrees of the normal eases back to the
-    // fitted law by the end of the fitted grip (27.36 degrees), so past it a
-    // rebound slides as fitted: tan(out) = (tan(in) - 0.1915) / 0.9494.
+    // The cushion grips a ball without spin up to slide / into = friction
+    // (1 + grip coupling) = 0.5409 (28.41 degrees); past it the rebound
+    // slides as fitted: tan(out) = (tan(in) - 0.19471) / 0.94659.
     const cv::Point2f right(-1, 0);
-    for (const double degrees : { 27.6, 28.0, 35.0 })
+    for (const double degrees : { 28.6, 35.0, 45.0 })
     {
         const double out = -cueRebounds({ { right, arriving(right, degrees) } }, 0.0f)[0];
         const double expected =
-            std::atan((std::tan(degrees * CV_PI / 180.0) - 0.1915) / 0.9494) * 180.0 / CV_PI;
+            std::atan((std::tan(degrees * CV_PI / 180.0) - 0.19471) / 0.94659) * 180.0 / CV_PI;
         CHECK_NEAR(out, expected, 0.01);
     }
 }
@@ -990,10 +990,49 @@ TEST(cue_rebound_carries_the_spin_from_rail_to_rail)
     CHECK_NEAR(narrow[3], -29.17, 0.6);
 }
 
+TEST(cue_rebound_leaves_a_third_rail_as_measured_with_and_without_spin)
+{
+    // Each rail from the incoming direction the tracker saw there. Where the
+    // cushion grips, the spin the ball carries on to the next rail changes
+    // 1.61 times as much as its speed along the rail, while the exit is set
+    // by 1.78: with one coupling for both, third rails came off 0.24 degrees
+    // from where the ball went (median, 58 owner third rails of
+    // قيم-0001..0038), these two by 0.23 and 0.27.
+    // قيم-0025 (2026-12-07_22-26-08, 664.17 s): left, bottom, right, the dial
+    // at its center, charge 0.98.
+    const auto plain = cueRebounds({ { { 1, 0 }, { -0.736968f, 0.675928f } },
+        { { 0, -1 }, { 0.795258f, 0.606271f } }, { { -1, 0 }, { 0.762911f, -0.646504f } } }, 0.0091f);
+    CHECK_NEAR(plain[0], -37.32, 0.1);
+    CHECK_NEAR(plain[1], -49.72, 0.1);
+    CHECK_NEAR(plain[2], -39.61, 0.1);
+    // قيم-0023 (2026-12-07_21-44-56, 958.33 s): top, left, bottom, full left
+    // spin, charge 0.83.
+    const auto spun = cueRebounds({ { { 0, 1 }, { -0.053168f, -0.998586f } },
+        { { 1, 0 }, { -0.253524f, 0.967329f } }, { { 0, -1 }, { 0.252850f, 0.967505f } } }, -0.5803f);
+    CHECK_NEAR(spun[0], -14.69, 0.1);
+    CHECK_NEAR(spun[1], -75.35, 0.1);
+    CHECK_NEAR(spun[2], -22.74, 0.1);
+}
+
+TEST(the_full_left_and_right_dials_turn_a_gripping_rebound_alike)
+{
+    // A full dial reads +0.601 to the right and -0.579 to the left (owner
+    // strokes of قيم-0001..0038), and +0.009 with no spin set: both sides lie
+    // 0.59 from the dial's center. A rebound the cushion still grips, here
+    // with running spin at 45 degrees, depends on the spin's size, so the two
+    // sides come off as each other's mirror image.
+    const cv::Point2f left(1, 0), right(-1, 0);
+    const auto in = arriving(left, -45.0);
+    const double a = cueRebounds({ { left, in } }, 0.6009f)[0];
+    const double b = cueRebounds({ { right, { -in.x, in.y } } }, -0.5793f)[0];
+    CHECK_NEAR(a, -b, 0.1);
+}
+
 TEST(cue_rebound_mirrors_with_the_table)
 {
-    // The same stroke reflected left to right, with the spin reversed, comes
-    // off every rail at the reflected angle.
+    // The same stroke reflected left to right, with the dial reflected about
+    // its center (+0.0091, where it reads with no spin set), comes off every
+    // rail at the reflected angle.
     const auto reflect = [](cv::Point2f v) { return cv::Point2f(-v.x, v.y); };
     const std::vector<Rail> path{ { { -1, 0 }, arriving({ -1, 0 }, 37.0) }, { { 0, 1 }, { -0.6f, -0.8f } },
         { { 1, 0 }, { -0.7f, 0.714f } } };
@@ -1002,7 +1041,7 @@ TEST(cue_rebound_mirrors_with_the_table)
         mirrored.push_back({ reflect(rail.normal), reflect(rail.incoming) });
     for (const float dial : { 0.0f, 0.35f, -0.6f })
     {
-        const auto a = cueRebounds(path, dial), b = cueRebounds(mirrored, -dial);
+        const auto a = cueRebounds(path, dial), b = cueRebounds(mirrored, 2.0f * 0.0091f - dial);
         for (std::size_t i = 0; i < a.size(); ++i)
             CHECK_NEAR(a[i], -b[i], 1e-3);
     }
@@ -1106,9 +1145,9 @@ TEST(cue_rebound_keeps_the_speed_the_cushion_leaves)
     // return of the speed into it and its rubbing along it.
     const cv::Point2f right(-1, 0);
     ReboundCalibration::ReboundState state;
-    CHECK_NEAR(ReboundCalibration::cueRebound(arriving(right, 45.0), right, 0.0f, state).speedShare, 0.8818, 0.001);
+    CHECK_NEAR(ReboundCalibration::cueRebound(arriving(right, 45.0), right, 0.0f, state).speedShare, 0.8788, 0.001);
     ReboundCalibration::ReboundState straight;
-    CHECK_NEAR(ReboundCalibration::cueRebound(arriving(right, 0.0), right, 0.0f, straight).speedShare, 0.9494, 0.001);
+    CHECK_NEAR(ReboundCalibration::cueRebound(arriving(right, 0.0), right, 0.0f, straight).speedShare, 0.94659, 0.001);
 }
 
 TEST(a_rail_leaves_the_distance_of_the_speed_it_keeps)
