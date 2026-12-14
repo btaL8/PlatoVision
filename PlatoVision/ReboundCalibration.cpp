@@ -192,11 +192,16 @@ namespace ReboundCalibration
             // out in turn the medians moved by at most 0.9 px and the line
             // met the second rail 10.9 -> 8.2 px and the third 12.3 -> 9.3 px
             // from where the ball did (median). A faster ball turns deeper
-            // (about 3.6 px per 1000 px/s into the rail); not modelled yet.
-            const float left = x + 0.0467977f * w;
-            const float right = x + 0.9517806f * w;
-            const float top = y + 0.0182432f * h;
-            const float bottom = y + 0.9709897f * h;
+            // (about 3.6 px per 1000 px/s into the rail): contactDepth.
+            // Those tracks were of the logged motion center, 1.0 px left of
+            // and 3.25 px above the center of the ball's outline on moving
+            // frames at every speed; the line starts at the outline center
+            // (cueCenter), so the lines sit 1.0 px right and 3.25 px lower on
+            // the 697 x 1360 reference table.
+            const float left = x + 0.0482324f * w;
+            const float right = x + 0.9532153f * w;
+            const float top = y + 0.0206329f * h;
+            const float bottom = y + 0.9733794f * h;
             bounds.measured = {left, top, right - left, bottom - top};
         }
         return bounds;

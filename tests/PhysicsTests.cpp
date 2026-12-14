@@ -1163,17 +1163,20 @@ TEST(the_line_turns_where_a_ball_of_its_speed_turns)
     CHECK_NEAR(contact.y, near.y + glancing.y * (line + soft - near.x) / into, 0.05);
 }
 
-TEST(rail_lines_sit_where_the_cue_ball_turned)
+TEST(rail_lines_sit_where_the_center_of_the_cue_balls_outline_turned)
 {
     // The meeting points of the tracked lines into and out of 282 owner
-    // contacts on rails 1-3 (قيم-0026 to قيم-0036, every charge): the ball's
-    // center turned 5.5, 3.6 and 4.9 px inside the left, top and bottom lines
-    // drawn before and 0.8 px inside the right one.
+    // contacts on rails 1-3 (قيم-0026 to قيم-0036, every charge) put the
+    // lines at 222.67, 854.34, 662.81 and 1958.57. Those tracks were of the
+    // logged motion center, which sat 1.0 px left of and 3.25 px above the
+    // center of the ball's outline on 1600+ moving frames at every speed. The
+    // line and the motion now start at the outline center (cf5f940), so the
+    // lines are in that frame too.
     const auto lines = ReboundCalibration::contactBounds(cv::Rect(190, 638, 698, 1360)).measured;
-    CHECK_NEAR(lines.x, 222.67, 0.3);
-    CHECK_NEAR(lines.x + lines.width, 854.34, 0.3);
-    CHECK_NEAR(lines.y, 662.81, 0.3);
-    CHECK_NEAR(lines.y + lines.height, 1958.57, 0.3);
+    CHECK_NEAR(lines.x, 223.67, 0.3);
+    CHECK_NEAR(lines.x + lines.width, 855.34, 0.3);
+    CHECK_NEAR(lines.y, 666.06, 0.3);
+    CHECK_NEAR(lines.y + lines.height, 1961.82, 0.3);
 }
 
 TEST(engine_draws_the_cue_ball_off_a_rail_with_the_cue_rebound)
