@@ -150,6 +150,9 @@ class Motion:
     predicted_age: float
     outcome: str
     predicted: list = field(default_factory=list)
+    # Every row of the drawn line: `predicted`, and where the line bends and
+    # the cue ball's way on after the ball ("after").
+    drawn: list = field(default_factory=list)
     walls: list = field(default_factory=list)
     points: list = field(default_factory=list)
     # Whose turn the "دورك" badge settled in the second before the motion:
@@ -791,7 +794,10 @@ def parse_motions(text):
                                         number(f[5]), number(f[6]), number(f[7]), number(f[8]), f[9],
                                         number(f[10]), number(f[11]), f[12])
         elif kind == "predicted" and int(f[0]) in motions:
-            motions[int(f[0])].predicted.append((f[1], int(f[2]), f[3], int(f[4]), float(f[5]), float(f[6])))
+            row = (f[1], int(f[2]), f[3], int(f[4]), float(f[5]), float(f[6]))
+            motions[int(f[0])].drawn.append(row)
+            if f[1] != "after" and f[3] != "bend":
+                motions[int(f[0])].predicted.append(row)
         elif kind == "wall" and int(f[0]) in motions:
             motions[int(f[0])].walls.append((int(f[1]), int(f[2]), float(f[3]), float(f[4]), float(f[5])))
         elif kind == "point":

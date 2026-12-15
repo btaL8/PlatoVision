@@ -328,6 +328,21 @@ class AnalyseTests(unittest.TestCase):
         match_logs.archive(self.tree.data, self.tree.out)
         self.assertEqual(match_logs.analyse(self.tree.out)["changed"], [1])
 
+    def test_bends_and_the_way_on_after_the_ball_are_not_rails_of_the_line(self):
+        # The line is logged whole: where follow or draw bends it, and the cue
+        # ball's way on after the ball. Rails are still counted to the ball.
+        text = "plato-motions-v1\n" + "\n".join(motion(1, 4.9, 6.0, "saved 1")[:1] + [
+            "predicted,1,cue,0,start,-1,540.00,1000.00",
+            "predicted,1,cue,1,wall,1,700.00,960.00",
+            "predicted,1,cue,2,bend,-1,650.00,900.00",
+            "predicted,1,cue,3,ball,-1,600.00,700.00",
+            "predicted,1,after,0,start,-1,600.00,700.00",
+            "predicted,1,after,1,wall,0,300.00,700.00"])
+        m = match_logs.parse_motions(text)[0]
+        self.assertEqual([(p[0], p[2]) for p in m.predicted], [("cue", "start"), ("cue", "wall"), ("cue", "ball")])
+        self.assertEqual([(p[0], p[2]) for p in m.drawn], [("cue", "start"), ("cue", "wall"), ("cue", "bend"),
+                                                           ("cue", "ball"), ("after", "start"), ("after", "wall")])
+
     def test_wrong_wall_is_explicit_failure(self):
         # Drawn: right rail, then top. The ball went from the right rail to
         # the bottom one (y 1300, where another player's guide met it).

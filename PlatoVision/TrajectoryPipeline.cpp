@@ -787,6 +787,7 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     measuredCue.radius = TableGeometry::drawnBallRadius(stats.tableRect);
     const auto table = tableGeometry_.build(stats.tableRect, pockets, measuredCue.radius);
     stats.geometryValid = table.valid;
+    stats.gameSteps = table.valid && table.gameLines.width > 0.0f;
     clock.mark(PipelineStage::CueRefine);
     if (!table.valid)
     {

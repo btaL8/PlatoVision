@@ -57,6 +57,9 @@ struct LiveAnalysisStats
     float cueRadius = 0.0f;
     bool localCueTrack = false;
     bool geometryValid = false;
+    // The lines are played in the game's own steps (GameSimulation.h): neither
+    // the live learning nor a calibration profile changes them.
+    bool gameSteps = false;
     bool predictionValid = false;
     // The aim was computed in parallel with ball detection from the previous
     // frame's cue ball, which this frame matched exactly.
