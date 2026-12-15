@@ -14,7 +14,8 @@ enum class CollisionType
     Ball,
     Cushion,
     Pocket,
-    Rest
+    Rest,
+    Bend        // the path curves on here (follow, draw); nothing is met
 };
 
 struct PhysicsCollision

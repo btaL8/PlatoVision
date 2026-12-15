@@ -263,7 +263,10 @@ TEST(power_advice_follows_what_the_live_learning_has_learned)
     // degrees towards the top-right pocket. Once the learning turns that
     // rail's rebounds by 0.83 degrees the struck ball goes elsewhere, and the
     // advice for the same aim and charge is worked out again.
-    const auto table = referenceTable();
+    // (On a table whose game lines are unknown: the game's own laws are
+    // not bent by what was learned, see the next test.)
+    auto table = referenceTable();
+    table.gameLines = {};
     const cv::Point2f way = unit({-1.0f, 1.0f});
     const cv::Point2f object = table.pockets[topRight].center + way * 300.0f;
     const cv::Point2f cue(300.0f, object.y + 2.0f * radius * way.y);
@@ -279,6 +282,25 @@ TEST(power_advice_follows_what_the_live_learning_has_learned)
     const auto& direct = fresh.advise(table, balls, aim, 0.9f, nullptr, 0.0f, &learning);
     CHECK(anyEntryMoved(before, direct.samples));
     CHECK(sameAdvice(kept, direct));
+}
+
+TEST(learning_does_not_bend_the_games_own_laws)
+{
+    // The same stroke on the recorded table: the engine plays the game's own
+    // steps, and corrections learned against the older laws are left out.
+    const auto table = referenceTable();
+    const cv::Point2f cue(300.0f, 1500.0f);
+    const std::vector<DetectedBall> balls{ball(cue, true)};
+    const auto aim = aimAlong(cue, {-1.0f, 0.3f});
+    ReboundLearning learning;
+    const ReboundLearning::Contact contact{0, {1, 0}, 16.7, ReboundLearning::Spin::None};
+    for (int i = 0; i < 20; ++i)
+        learning.learn(contact, 2.0);
+    const auto plain = PhysicsEngine{}.predict(table, balls, aim, 0.9f, PredictionScope::CueAndObject);
+    const auto taught = PhysicsEngine{}.predict(table, balls, aim, 0.9f, PredictionScope::CueAndObject, nullptr, 0.0f, &learning);
+    CHECK(plain.cuePath.size() >= 2 && plain.cuePath.size() == taught.cuePath.size());
+    for (std::size_t i = 0; i < plain.cuePath.size(); ++i)
+        CHECK(plain.cuePath[i].end == taught.cuePath[i].end);
 }
 
 TEST(power_advice_keeps_the_profile_it_was_worked_out_with)

@@ -1,4 +1,5 @@
 #include "PhysicsEngine.h"
+#include "GameSimulation.h"
 #include "LiveLearning.h"
 #include "LivePhysicsCalibrator.h"
 #include "ReboundCalibration.h"
@@ -10,6 +11,9 @@
 namespace
 {
     constexpr float EPS = 0.001f;
+    // What the bar reads at full pull: 224 of 545 read strokes. The path
+    // drawn before the bar is pulled is this stroke's.
+    constexpr float USUAL_CHARGE = 0.9805f;
 
     float cross(
         const cv::Point2f& a,
@@ -163,6 +167,46 @@ namespace
     // rail are unchanged (December 15, 2026;
     // docs/collab/meetings/2026-12-15-rails-contact.md).
     constexpr float straightNoticeShift = 2.3f / 40.8f; // of the contact distance
+
+    // The game's own motion (GameSimulation) as drawn legs.
+    PhysicsResult simulated(const TableModel& table, const std::vector<DetectedBall>& balls, int cueIndex,
+        cv::Point2f direction, float charge, float sideSpin, float verticalSpin, int maxCushions)
+    {
+        const auto stroke = GameSimulation::play(
+            table, balls, cueIndex, direction, charge, sideSpin, verticalSpin, maxCushions);
+        PhysicsResult result;
+        const auto draw = [](const GameSimulation::BallPath& path, std::vector<TrajectorySegment>& legs)
+        {
+            cv::Point2f from = path.start;
+            for (const auto& event : path.events)
+            {
+                if (cv::norm(event.position - from) <= EPS && event.type != CollisionType::Cushion &&
+                    event.type != CollisionType::Ball)
+                    continue;
+                legs.push_back({from, event.position, event.type, event.normal});
+                from = event.position;
+            }
+        };
+        draw(stroke.cue, result.cuePath);
+        draw(stroke.object, result.objectPath);
+        for (const auto& event : stroke.cue.events)
+            if (event.type != CollisionType::Bend)
+            {
+                result.firstCollision = {event.type, event.position, event.normal,
+                    static_cast<float>(cv::norm(event.position - stroke.cue.start)), event.objectIndex,
+                    event.type != CollisionType::None && event.type != CollisionType::Rest};
+                break;
+            }
+        for (const auto& event : stroke.cue.events)
+            if (event.type == CollisionType::Ball)
+            {
+                result.ghostBall = event.position;
+                result.ghostBallValid = true;
+                break;
+            }
+        result.valid = !result.cuePath.empty();
+        return result;
+    }
 
     // `shift`: how far past the touch, along the cue's path, the line of
     // centers that sets the struck ball's direction is taken (at most half
@@ -369,6 +413,10 @@ PhysicsResult PhysicsEngine::predict(
 
     if (cv::norm(direction) <= EPS)
         return result;
+
+    if (scope == PredictionScope::CueAndObject)
+        if (const float charge = shotPower.value_or(USUAL_CHARGE); GameSimulation::covers(table, charge))
+            return simulated(table, balls, cueIndex, direction, charge, sideSpin, verticalSpin, MAX_CUSHION_CONTACTS);
 
     const cv::Rect2f& powerReferenceBounds = table.powerReferenceBounds.height > 0.0f
         ? table.powerReferenceBounds

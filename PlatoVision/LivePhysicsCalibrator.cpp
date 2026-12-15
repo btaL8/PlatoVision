@@ -890,6 +890,7 @@ namespace
         case CollisionType::Ball: return "ball";
         case CollisionType::Pocket: return "pocket";
         case CollisionType::Rest: return "rest";
+        case CollisionType::Bend: return "bend";
         default: return "end";
         }
     }

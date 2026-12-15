@@ -28,6 +28,18 @@ namespace
         return TableGeometry{}.build(referenceRect(), referencePockets(), radius, profile);
     }
 
+    // A felt the game's contact lines are not known on (another shape): the
+    // engine falls back to the continuous laws it used before the game's own
+    // steps were known (GameSimulation.h). The tests of those laws run here;
+    // GameSimulationTests.cpp tests the line drawn on the recorded table.
+    TableModel tableOfUnknownShape()
+    {
+        auto table = referenceTable();
+        table.gameLines = {};
+        table.gameScale = 0.0f;
+        return table;
+    }
+
     DetectedBall ball(cv::Point2f center, bool cue = false)
     {
         DetectedBall b;
@@ -176,7 +188,7 @@ TEST(perpendicular_shot_returns_along_the_same_line)
 // behind the contact plane.
 TEST(ball_against_a_rail_aimed_into_it_still_has_a_path)
 {
-    const auto table = referenceTable();
+    const auto table = tableOfUnknownShape();
     const float y = table.bounds.y + 0.5f * table.bounds.height + 140.0f;
     for (const float behind : {0.0f, 2.0f, -3.0f})
     {
@@ -220,7 +232,7 @@ TEST(line_from_a_ball_against_a_rail_holds_still_as_its_center_jitters)
     // aimed into the rail or away from it. (Aimed along the rail, or within a
     // few degrees of it, the contact point itself moves step / tan(angle):
     // the ball does the same.)
-    const auto table = referenceTable();
+    const auto table = tableOfUnknownShape();
     const float y = table.bounds.y + 0.5f * table.bounds.height + 140.0f;
     for (const float degrees : {10.0f, 35.0f, 60.0f, 75.0f, 120.0f, 160.0f})
     {
@@ -261,7 +273,7 @@ TEST(line_from_a_ball_against_a_rail_holds_still_as_its_center_jitters)
 
 TEST(full_ball_hit_transfers_all_motion_to_object_ball)
 {
-    const auto table = referenceTable();
+    const auto table = tableOfUnknownShape();
     const auto start = tableCenter(table);
     const auto target = start + cv::Point2f(0, 300);
     const auto result = PhysicsEngine{}.predict(table, {ball(start, true), ball(target)},
@@ -280,7 +292,7 @@ TEST(full_ball_hit_transfers_all_motion_to_object_ball)
 
 TEST(cut_shot_sends_cue_and_object_ball_at_right_angles)
 {
-    const auto table = referenceTable();
+    const auto table = tableOfUnknownShape();
     const auto start = tableCenter(table);
     const auto target = start + cv::Point2f(radius, 300);
     const auto result = PhysicsEngine{}.predict(table, {ball(start, true), ball(target)},
@@ -305,7 +317,7 @@ TEST(ball_contact_happens_one_drawn_diameter_apart)
     // but the game's balls touch when their centers are one drawn diameter
     // apart (touches with the cue's line 37.5 and 39.6 px from the struck
     // ball's center, on a felt where the diameter is 40.8).
-    const auto table = referenceTable();
+    const auto table = tableOfUnknownShape();
     const auto start = tableCenter(table);
     auto smallCue = ball(start, true);
     auto smallTarget = ball(start + cv::Point2f(1.8f * radius, 300));
@@ -328,7 +340,7 @@ TEST(struck_ball_straight_from_the_stroke_leaves_a_fixed_shift_past_the_touch)
     // Straight from the stroke, tracked first contacts left a little wider
     // than the touching geometry, by the same 2-4 px past the touch at every
     // speed. The overlay still draws the cue ball where the two balls touch.
-    const auto table = referenceTable();
+    const auto table = tableOfUnknownShape();
     const auto start = tableCenter(table);
     const auto target = start + cv::Point2f(radius, 300);
     for (const auto power : {std::optional<float>(0.5f), std::optional<float>(1.0f), std::optional<float>()})
@@ -359,7 +371,7 @@ TEST(struck_ball_after_a_rail_leaves_from_where_the_game_notices_the_touch)
     // (speed x 0.015 s, at most the whole overlap) sets the struck ball's
     // direction. The cue ball comes off the bottom rail into a ball 300 px
     // up the rebound, one radius off its line.
-    const auto table = referenceTable();
+    const auto table = tableOfUnknownShape();
     const auto start = tableCenter(table) + cv::Point2f(0, 200);
     const cv::Point2f down = cv::Point2f(0.15f, 1.0f) * (1.0f / std::sqrt(1.0f + 0.15f * 0.15f));
     const auto plain = PhysicsEngine{}.predict(table, {ball(start, true)}, aimAlong(start, down),
@@ -418,7 +430,7 @@ TEST(straight_contact_shift_is_the_same_on_either_side_and_in_every_direction)
 {
     // The struck ball on the left of the cue's line leaves as far to the left
     // as one on the right leaves to the right, whichever way the cue goes.
-    const auto table = referenceTable();
+    const auto table = tableOfUnknownShape();
     const auto start = tableCenter(table);
     for (const cv::Point2f along : {cv::Point2f(0, 1), cv::Point2f(0, -1), cv::Point2f(0.6f, 0.8f), cv::Point2f(-0.6f, -0.8f)})
         for (const float share : {0.3f, 1.0f, 1.6f})
@@ -451,7 +463,8 @@ TEST(straight_contact_shift_scales_with_the_table)
         const cv::Rect rect(cvRound(reference.x * scale), cvRound(reference.y * scale),
             cvRound(reference.width * scale), cvRound(reference.height * scale));
         const float scaled = radius * scale;
-        const auto table = TableGeometry{}.build(rect, referencePockets(rect), scaled);
+        auto table = TableGeometry{}.build(rect, referencePockets(rect), scaled);
+        table.gameLines = {};    // the continuous laws
         CHECK(table.valid);
         const auto start = tableCenter(table);
         auto cue = ball(start, true);
@@ -471,7 +484,7 @@ TEST(very_thin_straight_contact_still_draws_the_touch_and_sends_no_ball_back)
     // In a very thin cut half the overlap is shorter than the fixed shift, and
     // the line of centers would pass square to the cue's line. The struck ball
     // gets no speed there: no line is drawn for it, and none backwards.
-    const auto table = referenceTable();
+    const auto table = tableOfUnknownShape();
     const auto start = tableCenter(table);
     const float shift = 2.3f / 40.8f * 2.0f * radius;
     const auto graze = [&](float halfOverlap)
@@ -503,7 +516,7 @@ TEST(straight_contact_with_a_ball_all_but_touching_keeps_the_fixed_shift)
 {
     // The cue ball next to its target: the touch comes after a hair's
     // breadth, and the cut is still the one of the fixed shift.
-    const auto table = referenceTable();
+    const auto table = tableOfUnknownShape();
     const auto start = tableCenter(table);
     for (const float gap : {0.05f, 1.0f, 5.0f})
     {
@@ -556,7 +569,7 @@ TEST(aim_into_a_corner_pocket_ends_in_the_pocket)
 
 TEST(shot_power_limits_rolling_distance_with_cushion_loss)
 {
-    const auto table = referenceTable();
+    const auto table = tableOfUnknownShape();
     // Offset from the middle so the ball meets the rail rather than a side pocket.
     const auto start = tableCenter(table) + cv::Point2f(0, 250);
     // Weak enough that the ball stops before the far rail.
@@ -1305,7 +1318,7 @@ TEST(the_engine_turns_the_first_side_rail_by_the_dials_follow)
     // degrees, charge 0.70: with full follow the leg off the rail is 1.07
     // degrees wider than with the dial centered, with full draw 1.59
     // narrower; the leg into the rail is the same.
-    const auto table = referenceTable();
+    const auto table = tableOfUnknownShape();
     const cv::Point2f start = tableCenter(table) + cv::Point2f(0.0f, -150.0f);
     const float a = static_cast<float>(36.5 * CV_PI / 180.0);
     const auto aim = aimAlong(start, { std::cos(a), -std::sin(a) });
@@ -1382,7 +1395,7 @@ TEST(a_rail_leaves_the_distance_of_the_speed_it_keeps)
 
 TEST(the_line_spends_the_speed_each_rail_takes)
 {
-    const auto table = referenceTable();
+    const auto table = tableOfUnknownShape();
     const auto start = tableCenter(table) + cv::Point2f(0, 250);
     const cv::Point2f aim = cv::Point2f(1.0f, 0.8f) * (1.0f / std::hypot(1.0f, 0.8f));
     const float power = 0.9f;
@@ -1417,7 +1430,7 @@ TEST(a_faster_ball_turns_deeper_in_the_rail)
 
 TEST(the_line_turns_where_a_ball_of_its_speed_turns)
 {
-    const auto table = referenceTable();
+    const auto table = tableOfUnknownShape();
     const cv::Rect2f& bounds = table.powerReferenceBounds;
     const float line = table.bounds.x + table.bounds.width;
     const auto firstContact = [&](cv::Point2f start, cv::Point2f aim, float power)
@@ -1526,7 +1539,7 @@ TEST(invalid_input_produces_no_prediction)
 TEST(prediction_covers_four_cushions)
 {
     // A shallow diagonal without a power reading reaches every rail in turn.
-    const auto table = referenceTable();
+    const auto table = tableOfUnknownShape();
     const auto start = tableCenter(table) + cv::Point2f(40, 70);
     const auto aim = aimAlong(start, {0.31f, 1.0f});
     const auto countCushions = [](const PhysicsResult& result)
