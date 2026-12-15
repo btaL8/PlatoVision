@@ -120,7 +120,7 @@ bool GameSimulation::covers(const TableModel& table, std::optional<float> charge
 }
 
 GameSimulation::Stroke GameSimulation::play(const TableModel& table, const std::vector<DetectedBall>& balls,
-    int cueIndex, cv::Point2f direction, float charge, float sideSpin, float verticalSpin, int maxCushions)
+    int cueIndex, cv::Point2f direction, float charge, float sideSpin, float verticalSpin, int maxCushions, bool cueAfter)
 {
     Stroke stroke;
     const double scale = table.gameScale;
@@ -225,6 +225,8 @@ GameSimulation::Stroke GameSimulation::play(const TableModel& table, const std::
         cue.drawn = unit(cue.step);
         // The way on after the ball shows its next rail whatever came before.
         cue.cushions = (std::min)(cue.cushions, maxCushions - 1);
+        if (!cueAfter)
+            cue.moving = false, cue.done = true;
     };
     const auto enters = [&](const Ball& ball) -> std::optional<std::pair<double, int>>
     {

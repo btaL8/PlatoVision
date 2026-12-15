@@ -170,10 +170,10 @@ namespace
 
     // The game's own motion (GameSimulation) as drawn legs.
     PhysicsResult simulated(const TableModel& table, const std::vector<DetectedBall>& balls, int cueIndex,
-        cv::Point2f direction, float charge, float sideSpin, float verticalSpin, int maxCushions)
+        cv::Point2f direction, float charge, float sideSpin, float verticalSpin, int maxCushions, bool cueAfter)
     {
         const auto stroke = GameSimulation::play(
-            table, balls, cueIndex, direction, charge, sideSpin, verticalSpin, maxCushions);
+            table, balls, cueIndex, direction, charge, sideSpin, verticalSpin, maxCushions, cueAfter);
         PhysicsResult result;
         const auto draw = [](const GameSimulation::BallPath& path, std::vector<TrajectorySegment>& legs)
         {
@@ -384,6 +384,10 @@ PhysicsResult PhysicsEngine::predict(
     if (!table.valid || !aim.valid || balls.empty())
         return result;
 
+    const bool cueAfter = scope != PredictionScope::Object;
+    if (scope == PredictionScope::Object)
+        scope = PredictionScope::CueAndObject;
+
     // Four rebounds; the leg after the fourth is drawn to its next event.
     constexpr int MAX_CUSHION_CONTACTS = 4;
     const bool livePreview = scope == PredictionScope::CueBall ||
@@ -416,7 +420,8 @@ PhysicsResult PhysicsEngine::predict(
 
     if (scope == PredictionScope::CueAndObject)
         if (const float charge = shotPower.value_or(USUAL_CHARGE); GameSimulation::covers(table, charge))
-            return simulated(table, balls, cueIndex, direction, charge, sideSpin, verticalSpin, MAX_CUSHION_CONTACTS);
+            return simulated(table, balls, cueIndex, direction, charge, sideSpin, verticalSpin, MAX_CUSHION_CONTACTS,
+                cueAfter);
 
     const cv::Rect2f& powerReferenceBounds = table.powerReferenceBounds.height > 0.0f
         ? table.powerReferenceBounds

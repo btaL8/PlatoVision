@@ -81,7 +81,47 @@ std::optional<float> TrajectoryPipeline::readShotPower(const cv::Mat& frame, con
     if (yellowRows < 48 || redRows < 51 || markerStart < 0)
         return std::nullopt;
 
-    return static_cast<float>(markerStart) / (barRows - 1);
+    const float byRow = static_cast<float>(markerStart) / (barRows - 1);
+    // The bar's end, where a full pull always stops.
+    constexpr int fullRow = 301;
+    if (markerStart >= fullRow)
+        return byRow;
+
+    // Between the rows: where the column's blue rises half way from the bar's
+    // to the marker's, to a fraction of a pixel. Against the launch speeds of
+    // 98 tracked strokes the spread falls from 0.19 % to 0.15 % (median).
+    const auto blue = [&](int y)
+    {
+        const auto* pixels = frame.ptr<cv::Vec3b>(y);
+        int sum = 0;
+        for (int x = left; x <= right; ++x)
+            sum += pixels[x][0];
+        return static_cast<float>(sum) / (right - left + 1);
+    };
+    const int start = cvRound(topY + markerStart * scaleY);
+    const int above = cvRound(4.0f * scaleY), before = cvRound(2.0f * scaleY);
+    if (start - above < 0 || start + before >= frame.rows)
+        return byRow;
+    const float dark = (blue(start - above) + blue(start - above + 1) + blue(start - above + 2)) / 3.0f;
+    float bright = 0.0f;
+    for (int y = start; y <= start + before; ++y)
+        bright = (std::max)(bright, blue(y));
+    const float half = 0.5f * (dark + bright);
+    if (bright - dark < 40.0f)
+        return byRow;
+    for (int y = start + before; y > start - above; --y)
+    {
+        const float here = blue(y), previous = blue(y - 1);
+        if (here < half || previous >= half)
+            continue;
+        // The rows above read the marker this much after its half-bright
+        // edge (8819 recorded frames); the launch law was fitted on them.
+        constexpr float rowsAfterEdge = 0.68f;
+        const float edge = y - 1 + (half - previous) / (here - previous);
+        const float power = ((edge - topY) / scaleY + rowsAfterEdge) / (barRows - 1);
+        return std::abs(power - byRow) <= 2.0f / (barRows - 1) ? power : byRow;
+    }
+    return byRow;
 }
 
 namespace

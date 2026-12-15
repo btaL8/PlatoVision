@@ -57,8 +57,9 @@ namespace GameSimulation
 
     // Both balls' paths until each goes into a pocket, stops, meets another
     // ball or reaches one rail more than `maxCushions` (the cue ball, until
-    // it meets a ball, two rails more). `balls[cueIndex]` is struck
+    // it meets a ball, two rails more). Without `cueAfter` the cue ball is not
+    // followed past the ball it strikes. `balls[cueIndex]` is struck
     // along `direction` (a unit vector).
     Stroke play(const TableModel& table, const std::vector<DetectedBall>& balls, int cueIndex,
-        cv::Point2f direction, float charge, float sideSpin, float verticalSpin, int maxCushions);
+        cv::Point2f direction, float charge, float sideSpin, float verticalSpin, int maxCushions, bool cueAfter = true);
 }

@@ -51,7 +51,8 @@ enum class PredictionScope
     Full,
     CueCushions,
     CueBall,
-    CueAndObject
+    CueAndObject,
+    Object          // CueAndObject, with the cue ball's way only up to the ball it strikes
 };
 
 class ReboundLearning;
