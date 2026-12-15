@@ -56,7 +56,8 @@ namespace GameSimulation
     bool covers(const TableModel& table, std::optional<float> charge);
 
     // Both balls' paths until each goes into a pocket, stops, meets another
-    // ball or turns on `maxCushions` + 1 rails. `balls[cueIndex]` is struck
+    // ball or reaches one rail more than `maxCushions` (the cue ball, until
+    // it meets a ball, two rails more). `balls[cueIndex]` is struck
     // along `direction` (a unit vector).
     Stroke play(const TableModel& table, const std::vector<DetectedBall>& balls, int cueIndex,
         cv::Point2f direction, float charge, float sideSpin, float verticalSpin, int maxCushions);

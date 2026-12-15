@@ -213,6 +213,8 @@ GameSimulation::Stroke GameSimulation::play(const TableModel& table, const std::
         object.done = !object.moving;
         cue.step -= line * given;
         cue.drawn = unit(cue.step);
+        // The way on after the ball shows its next rail whatever came before.
+        cue.cushions = (std::min)(cue.cushions, maxCushions - 1);
     };
     const auto enters = [&](const Ball& ball) -> std::optional<std::pair<double, int>>
     {
@@ -222,6 +224,62 @@ GameSimulation::Stroke GameSimulation::play(const TableModel& table, const std::
                 if (!first || *share < first->first)
                     first = std::pair{*share, i};
         return first;
+    };
+
+    // The cloth's share of a step, and the push of follow or draw.
+    const auto slow = [&](Ball& ball, int step)
+    {
+        const double speed = cv::norm(ball.step);
+        const double keep = 1.0 - slowing(speed / scale);
+        ball.step *= keep;
+        ball.side *= keep;
+        if (ball.push == cv::Point2d{})
+        {
+            if (speed * keep < STOP_STEP * scale)
+                finish(ball, CollisionType::Rest, {}, -1, step);
+            return;
+        }
+        ball.step += ball.push * PUSH;
+        ball.push *= 1.0 - PUSH_FADE;
+        // The path bends: a point for every degree it has turned.
+        const cv::Point2d now = unit(ball.step);
+        if (cv::norm(ball.step) < STOP_STEP * scale)
+            finish(ball, CollisionType::Rest, {}, -1, step);
+        else if (now.dot(ball.drawn) < BEND_COSINE)
+        {
+            note(ball, CollisionType::Bend, {}, -1, step);
+            ball.drawn = now;
+        }
+    };
+    // How many steps neither moving ball can reach a rail line, a pocket or
+    // another ball in: an unpushed ball only slows.
+    const auto quietSteps = [&]
+    {
+        double least = MAX_STEPS;
+        for (const Ball* ball : {&cue, &object})
+        {
+            if (!ball->moving)
+                continue;
+            if (ball->push != cv::Point2d{})
+                return 0;
+            double room = (std::min)((std::min)(ball->at.x - left, right - ball->at.x),
+                (std::min)(ball->at.y - top, bottom - ball->at.y));
+            for (const auto& pocket : table.pockets)
+                room = (std::min)(room, cv::norm(cv::Point2d(pocket.center) - ball->at) - pocket.radius);
+            for (std::size_t i = 0; i < balls.size(); ++i)
+                if (static_cast<int>(i) != cueIndex && static_cast<int>(i) != struck && balls[i].radius > 0.0f)
+                {
+                    const cv::Point2d line = resting[i] - ball->at;
+                    const double reachable = room + TOUCH_STEP * scale;
+                    if (std::abs(line.x) < reachable && std::abs(line.y) < reachable)
+                        room = (std::min)(room, cv::norm(line) - TOUCH_STEP * scale);
+                }
+            least = (std::min)(least, room / cv::norm(ball->step));
+        }
+        if (struck >= 0 && (cue.moving || object.moving))
+            least = (std::min)(least, (cv::norm(object.at - cue.at) - TOUCH_STEP * scale) /
+                ((cue.moving ? cv::norm(cue.step) : 0.0) + (object.moving ? cv::norm(object.step) : 0.0)));
+        return static_cast<int>(std::floor((std::max)(0.0, least)));
     };
 
     for (int step = 1; step <= MAX_STEPS && (cue.moving || object.moving); ++step)
@@ -261,24 +319,7 @@ GameSimulation::Stroke GameSimulation::play(const TableModel& table, const std::
         {
             if (!ball->moving)
                 continue;
-            const double speed = cv::norm(ball->step) / scale;
-            const double keep = 1.0 - slowing(speed);
-            ball->step *= keep;
-            ball->side *= keep;
-            ball->step += ball->push * PUSH;
-            ball->push *= 1.0 - PUSH_FADE;
-            if (cv::norm(ball->step) < STOP_STEP * scale)
-                finish(*ball, CollisionType::Rest, {}, -1, step);
-            else if (ball->push != cv::Point2d{})
-            {
-                // The path bends: a point for every degree it has turned.
-                const cv::Point2d now = unit(ball->step);
-                if (now.dot(ball->drawn) < BEND_COSINE)
-                {
-                    note(*ball, CollisionType::Bend, {}, -1, step);
-                    ball->drawn = now;
-                }
-            }
+            slow(*ball, step);
         }
 
         // Balls closer than the contact distance at the step's end.
@@ -344,7 +385,7 @@ GameSimulation::Stroke GameSimulation::play(const TableModel& table, const std::
                     }
                     continue;
                 }
-                if (ball->cushions == maxCushions)
+                if (ball->cushions >= (struck < 0 ? maxCushions + 2 : maxCushions))
                 {
                     finish(*ball, CollisionType::None, {}, -1, step);
                     break;
@@ -354,6 +395,18 @@ GameSimulation::Stroke GameSimulation::play(const TableModel& table, const std::
                 rebound(*ball, line.normal);
                 ball->drawn = unit(ball->step);
             }
+        }
+
+        // Steps on which neither ball can reach anything only move them.
+        for (int quiet = quietSteps(); quiet > 0 && step < MAX_STEPS && (cue.moving || object.moving); --quiet)
+        {
+            ++step;
+            for (Ball* ball : {&cue, &object})
+                if (ball->moving)
+                {
+                    ball->at += ball->step;
+                    slow(*ball, step);
+                }
         }
     }
     return stroke;
