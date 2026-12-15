@@ -350,9 +350,8 @@ further.
 
 The engine now:
 - puts every ball contact at twice the drawn radius;
-- moves the cue center on along its path by its arriving speed times 0.015 s (fitted on contacts
-  that nearly all came off a rail; see "Straight from the stroke, or off a rail first"), at most
-  through the
+- moves the cue center on along its path by its arriving speed times 0.015 s (since December 15,
+  2026 only off a rail; see "Straight from the stroke, or off a rail first"), at most through the
   overlap, and sends the struck ball along the line of centers halfway along that run;
 - takes the arriving speed from what it already knows before the shot: the charge gives the roll
   distance (`shotTravelDistance`), and the cloth slowing (`travelAfterImpact`) turns the distance
@@ -446,17 +445,18 @@ How far past the touch the line of centers that sets the struck ball's direction
 Off a rail the run grows with the speed, as the 0.015 s rule says. Straight from the stroke it
 stays at 2-4 px at any speed.
 
-**Not adopted.** A candidate turned a straight contact a fixed 2.3 px past the touch (of a 40.8 px
-contact distance, so it scales with the felt) and left contacts off a rail on the 0.015 s rule. It
-is commit `aaab60d` on the local branch `straight-contact-kA`, not pushed. The 2.3 px was fitted by
+The engine now turns a straight contact a fixed 2.3 px past the touch (of a 40.8 px contact distance,
+so it scales with the felt), and leaves contacts off a rail on the 0.015 s rule. The 2.3 px was fitted by
 Astra on the straight contacts of 0001-0038. Only 0014's can be read there (2.33 and 1.95 px; 0008's
 are near-full hits, where a direction says almost nothing about the run), so the number is loosely
 pinned.
 
 It made the struck ball's line much better on most straight contacts. But it moved 6 strokes that
-were under 1 degree past it, one of them by 21 degrees (0039@2982.13, below). The owner's rule is
+were under 1 degree past it, one of them by 21 degrees (0039@2982.13, below). The owner's rule was
 that no change is adopted if it makes accurate cases worse, and Astra's final review rejected it on
-that rule. The engine on master still uses the 0.015 s rule for every contact.
+that rule. The owner then put overall accuracy, fewer large errors and more balls potted first, and
+accepted these losses, so it was adopted the same night. The tag `stable-2026-12-15` is the engine
+before it. The 6 strokes stay on the list of things to improve.
 
 Measured frame by frame (`fm/match.py` in the work folder): the angle of the struck ball's first
 leg, drawn against tracked, median in degrees, by charge. Better and worse count changes of more
@@ -517,7 +517,7 @@ missed):
 - 0039: 48.7% to 57.7%; 12 turned right, 5 turned wrong. Drawn into a pocket and went there: 19 of
   24 before, 27 of 32 after.
 
-The power advice uses the same engine. With the candidate, a straight contact's direction no longer
+The power advice uses the same engine. With the fixed run, a straight contact's direction no longer
 depends on the charge, so the advice could no longer pick an angle by power there (Astra). In 0040-0041 a charge inside the advised range put the ball
 into the advised pocket 20 of 24 times before and 28 of 33 after. In 0001-0038: 76 of 107, then 77
 of 108. In 0039: 11 of 14, then 20 of 24.
@@ -533,7 +533,7 @@ Tried and not kept:
   But 4 of 18 accurate legs were lost, and two strokes drawn into the pocket the ball went into
   were drawn out of it (pocket verdicts 79.4% to 79.1%).
 
-The live pipeline, replaying all of 0040 with the candidate, drew the same struck-ball lines on all
+The live pipeline, replaying all of 0040 with the new rule, drew the same struck-ball lines on all
 19 strokes (all of its contacts come off a rail). The full replay of 0041 was stopped before it
 finished.
 
@@ -554,7 +554,11 @@ Counts: in 0001-0038, 279 strokes have a struck ball's first leg tracked on at l
 371 a known struck-ball result (pockets). In 0039, 84 owner strokes, 78 with a struck-ball track, 68
 with a first leg on at least 4 points.
 
-What a next candidate needs: a new recording, since 0039 is now spent. Astra's shortest test is 16
+In a cut so thin that half the overlap is shorter than the run, the struck ball gets no speed and
+neither its line nor the cue ball's after the touch is drawn. That holds for both rules. Of the 454
+strokes drawn to a ball in 0001-0042, 10 have no struck-ball line (12 before this change, none lost).
+
+What a next rule needs: a new recording, since 0039 is now spent. Astra's shortest test is 16
 straight strokes over two sessions, at cuts of about 10, 35, 60 and 70 degrees and charges 0.40 and
 0.98, with the cut side swapped between the sessions. Neither the charge nor the cut is to be
 thresholded to rescue the strokes 0039 showed.
