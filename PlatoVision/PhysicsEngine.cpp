@@ -141,21 +141,39 @@ namespace
     // recordings, each recording held out in turn (0.013-0.015 s in every
     // fold): mean error of the struck ball's direction 5.28 -> 3.18 deg,
     // median 4.06 -> 2.68 (tools/tests/ball_contact_notice.py,
-    // tools/LivePhysicsCalibration.md, December 4, 2026).
+    // tools/LivePhysicsCalibration.md, December 4, 2026). Almost all of
+    // those contacts came off a rail first; this holds for those only.
     constexpr float noticeDelay = 0.015f;               // seconds
     // Without a charge reading the cue ball is taken to arrive at the median
     // speed of those contacts (held out 3.96 / 3.07 deg).
     constexpr float typicalArrivalSpeed = 0.70f;        // table heights per second
+    // A cue ball that reaches the ball straight from the stroke, with no
+    // rail first, is taken to turn a fixed distance past the touch at any
+    // speed (the line of centers that far along the cue's path): 2.3 px
+    // where touching balls are 40.8 px apart. This is an empirical
+    // approximation, fitted on MatchLogs 0001-0038, where only 0014 has
+    // straight contacts that can be read (0008's are near-full hits), so
+    // the number is loosely pinned. On 0041 (35 strokes with a tracked
+    // struck ball, 33 of them straight) the struck ball's first leg went
+    // from 4.62 to 1.14 deg (median; 22 better, 3 worse), and on 0039,
+    // used once as a final check, from 5.39 to 3.49 (31 better, 11
+    // worse). But 0039@2982.13, a fast straight contact, turned about
+    // 16.5 px past the touch, so the fixed run does not hold for every
+    // straight contact. Rail contacts are unchanged (December 15, 2026;
+    // docs/collab/meetings/2026-12-15-rails-contact.md).
+    constexpr float straightNoticeShift = 2.3f / 40.8f; // of the contact distance
 
+    // `shift`: how far past the touch, along the cue's path, the line of
+    // centers that sets the struck ball's direction is taken (at most half
+    // the overlap).
     cv::Point2f noticedContactNormal(
-        const PhysicsCollision& touch, cv::Point2f direction, float distance, float speed)
+        const PhysicsCollision& touch, cv::Point2f direction, float distance, float shift)
     {
         const cv::Point2f center = touch.position - touch.normal * distance;
         const float overlap = -2.0f * distance * touch.normal.dot(direction);
-        if (!(overlap > 0.0f) || !(speed > 0.0f))
+        if (!(overlap > 0.0f) || !(shift > 0.0f))
             return touch.normal;
-        const float run = (std::min)(speed * noticeDelay, overlap);
-        const auto normal = normalize(touch.position + direction * (0.5f * run) - center);
+        const auto normal = normalize(touch.position + direction * (std::min)(shift, 0.5f * overlap) - center);
         return normal == cv::Point2f{} ? touch.normal : normal;
     }
 
@@ -611,11 +629,12 @@ PhysicsResult PhysicsEngine::predict(
         result.ghostBallValid = true;
 
         // cueTravel now holds the distance the cue ball had left at the touch.
-        const float arrivalSpeed = cueTravel
-            ? ReboundCalibration::arrivalSpeed(*cueTravel, powerReferenceBounds)
-            : typicalArrivalSpeed * ReboundCalibration::tableHeight(powerReferenceBounds);
-        const cv::Point2f objectDirection = -noticedContactNormal(collision, incomingDirection,
-            contactDistance(table, cueBall.radius, target.radius), arrivalSpeed);
+        const float distance = contactDistance(table, cueBall.radius, target.radius);
+        const float shift = cueCushionContacts == 0 ? straightNoticeShift * distance
+            : 0.5f * noticeDelay * (cueTravel
+                ? ReboundCalibration::arrivalSpeed(*cueTravel, powerReferenceBounds)
+                : typicalArrivalSpeed * ReboundCalibration::tableHeight(powerReferenceBounds));
+        const cv::Point2f objectDirection = -noticedContactNormal(collision, incomingDirection, distance, shift);
 
         float transfer = incomingDirection.dot(
             objectDirection
