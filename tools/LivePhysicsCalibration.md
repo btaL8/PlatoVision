@@ -350,7 +350,9 @@ further.
 
 The engine now:
 - puts every ball contact at twice the drawn radius;
-- moves the cue center on along its path by its arriving speed times 0.015 s, at most through the
+- moves the cue center on along its path by its arriving speed times 0.015 s (fitted on contacts
+  that nearly all came off a rail; see "Straight from the stroke, or off a rail first"), at most
+  through the
   overlap, and sends the struck ball along the line of centers halfway along that run;
 - takes the arriving speed from what it already knows before the shot: the charge gives the roll
   distance (`shotTravelDistance`), and the cloth slowing (`travelAfterImpact`) turns the distance
@@ -422,6 +424,146 @@ Not fixed or not measured:
 - Some slow shots left narrower than the touch geometry allows (23-34-30 shot 34: as if the centers
   were 46.0 px apart, at 0.45 table heights/s). Friction throw could do this. It is not modeled.
 - The cue ball's path after the contact was not re-measured. No follow or draw shots were recorded.
+
+## Straight from the stroke, or off a rail first (December 15, 2026)
+
+The engine's 0.015 s rule above was fitted on contacts that, as it turned out, nearly all came off a
+rail first. In the owner's strokes of MatchLogs 0001-0038, 266 of 272 tracked first contacts came
+off a rail. In 0040 all 16 did. In 0041, 38 of 39 came straight from the stroke, and that match
+looked like a much shorter delay (3.75 ms best fit). Within 0014, which has both kinds, its straight
+contacts fitted 0.8-2.1 ms and its rail contacts about 10.5 ms. The kind of contact, not the
+session, splits them.
+
+How far past the touch the line of centers that sets the struck ball's direction lies, in pixels
+(contacts with a cut of 15-75 degrees; median, with the count in brackets):
+
+| Contact | below 0.6 px/ms | 0.6-1.0 | 1.0-1.5 | 1.5-2.2 | 2.2 and above | Fit |
+|---|---|---|---|---|---|---|
+| Off a rail, 0001-0038 | 4.6 [37] | 7.7 [67] | 7.1 [34] | 16.0 [9] | 13.2 [1] | 2.4 px + 5.7 ms x speed |
+| Off a rail, 0040 | | 8.9 [4] | | 14.9 [1] | | |
+| Straight, 0041 | 0.3 [1] | 2.6 [5] | 3.9 [5] | 3.1 [13] | 3.5 [2] | 2.2 px + 0.55 ms x speed |
+
+Off a rail the run grows with the speed, as the 0.015 s rule says. Straight from the stroke it
+stays at 2-4 px at any speed.
+
+**Not adopted.** A candidate turned a straight contact a fixed 2.3 px past the touch (of a 40.8 px
+contact distance, so it scales with the felt) and left contacts off a rail on the 0.015 s rule. It
+is commit `aaab60d` on the local branch `straight-contact-kA`, not pushed. The 2.3 px was fitted by
+Astra on the straight contacts of 0001-0038. Only 0014's can be read there (2.33 and 1.95 px; 0008's
+are near-full hits, where a direction says almost nothing about the run), so the number is loosely
+pinned.
+
+It made the struck ball's line much better on most straight contacts. But it moved 6 strokes that
+were under 1 degree past it, one of them by 21 degrees (0039@2982.13, below). The owner's rule is
+that no change is adopted if it makes accurate cases worse, and Astra's final review rejected it on
+that rule. The engine on master still uses the 0.015 s rule for every contact.
+
+Measured frame by frame (`fm/match.py` in the work folder): the angle of the struck ball's first
+leg, drawn against tracked, median in degrees, by charge. Better and worse count changes of more
+than 0.5 degrees. "Accurate" means under 1 degree.
+
+| Strokes | Charge | n | Before | After | Better / worse | Accurate kept |
+|---|---|---|---|---|---|---|
+| 0001-0038 | all | 279 | 3.80 | 3.70 | 5 / 0 | 49/50 |
+| | below 0.5 | 19 | 3.19 | 3.19 | 1 / 0 | 6/6 |
+| | 0.5-0.8 | 136 | 3.51 | 3.51 | 2 / 0 | 15/16 |
+| | 0.8 and above | 124 | 4.71 | 4.49 | 2 / 0 | 28/28 |
+| 0041 (held out) | all | 35 | 4.62 | 1.14 | 22 / 3 | 6/8 |
+| | below 0.5 | 11 | 0.81 | 0.94 | 3 / 2 | 5/6 |
+| | 0.5-0.8 | 13 | 4.07 | 1.75 | 9 / 1 | 1/2 |
+| | 0.8 and above | 11 | 13.83 | 1.14 | 10 / 0 | 0/0 |
+| 0040 | all | 15 | 6.66 | 6.66 | 0 / 0 | 3/3 |
+| 0039 (never fitted on; second opening) | all | 68 | 5.39 | 3.49 | 31 / 11 | 5/8 |
+| | below 0.5 | 15 | 3.99 | 3.87 | 4 / 6 | 1/1 |
+| | 0.5-0.8 | 26 | 5.32 | 3.48 | 12 / 3 | 1/2 |
+| | 0.8 and above | 27 | 8.14 | 2.35 | 15 / 2 | 3/5 |
+
+P90 went from 15.28 to 4.88 degrees in 0041 and from 14.50 to 10.29 in 0039. Strokes under 1 degree
+went from 8 to 17 in 0041, from 8 to 14 in 0039 and from 50 to 51 in 0001-0038, and fell in no match
+and no charge band. Six accurate strokes were lost on the way, and 22 were gained.
+
+By contact kind and the cut at the touch (struck ball's first leg, median in degrees):
+
+| Strokes | Contact | Cut | n | Before | After | Better / worse |
+|---|---|---|---|---|---|---|
+| 0041 | straight | below 15 | 13 | 1.62 | 0.62 | 6 / 1 |
+| | straight | 15-45 | 15 | 4.62 | 0.43 | 11 / 2 |
+| | straight | 45-75 | 5 | 10.80 | 2.59 | 5 / 0 |
+| 0039 | straight | below 15 | 22 | 4.78 | 3.76 | 11 / 7 |
+| | straight | 15-45 | 17 | 5.80 | 2.20 | 13 / 3 |
+| | straight | 45-75 | 8 | 9.45 | 5.32 | 7 / 1 |
+| 0039 | off a rail | all | 21 | unchanged | | 0 / 0 |
+
+No match has a straight contact with a cut above 75 degrees at the touch. Straight contacts with side
+spin (side above 0.3): 9 strokes in 0039 and 0041, all 9 better (0041 17.36 to 1.14, 0039 18.05 to
+5.32). The accurate strokes that moved past 1 degree:
+- 0014@876.70: 0.87 to 1.16;
+- 0041@609.50: 0.39 to 1.76, still drawn into the side pocket it went into;
+- 0041@1175.25: 0.48 to 4.88, on only 4 tracked points.
+- 0039@2953.36 (charge 0.52): 0.22 to 1.98; 0039@1673.58 (charge 0.98, draw): 0.79 to 2.35;
+- 0039@2982.13 (charge 0.98, cut 61 degrees at the touch): 0.53 to 21.55. This straight contact
+  turned about 16.5 px past the touch, as the 0.015 s rule says for that speed (2.2 px/ms), not
+  2.3 px. So a fixed run is right for most straight contacts but not all; what sets the run is
+  still open.
+
+8 of 0039's 11 worse strokes had a charge under 0.55.
+
+Pocket verdicts (the struck ball's drawn path ends in the pocket it went into, or misses and it
+missed):
+- 0041: 48.8% to 69.8% right; 11 verdicts turned right, 2 turned wrong. Drawn into a pocket and
+  went there: 17 of 18 before, 27 of 29 after.
+- 0001-0038: 79.0% both before and after (one verdict turned right, one wrong).
+- 0040: unchanged.
+- 0039: 48.7% to 57.7%; 12 turned right, 5 turned wrong. Drawn into a pocket and went there: 19 of
+  24 before, 27 of 32 after.
+
+The power advice uses the same engine. With the candidate, a straight contact's direction no longer
+depends on the charge, so the advice could no longer pick an angle by power there (Astra). In 0040-0041 a charge inside the advised range put the ball
+into the advised pocket 20 of 24 times before and 28 of 33 after. In 0001-0038: 76 of 107, then 77
+of 108. In 0039: 11 of 14, then 20 of 24.
+
+Tried and not kept:
+- **A live learner of the delay per session, one for each kind of contact.** In simulation it
+  helped, but on whole paths 0001-0038 got 27 strokes better and 42 worse, and lost 6 of 50 accurate
+  ones. 0041's slow strokes went from 0.81 to 1.30 degrees: a delay can't give a fixed run.
+- **The fitted line 2.4 px + 5.7 ms x speed for contacts off a rail.** 74 better and 62 worse, with
+  15 of 50 accurate strokes lost in 0001-0038.
+- **The cue ball's rail depth for the struck ball's rails as well.** Its legs after a rail moved
+  less off the tracked path (0001-0038: 57 better, 26 worse; fresh strong strokes 6.3 to 3.5 px).
+  But 4 of 18 accurate legs were lost, and two strokes drawn into the pocket the ball went into
+  were drawn out of it (pocket verdicts 79.4% to 79.1%).
+
+The live pipeline, replaying all of 0040 with the candidate, drew the same struck-ball lines on all
+19 strokes (all of its contacts come off a rail). The full replay of 0041 was stopped before it
+finished.
+
+Timing: 680 strokes, each one prediction plus the power advice (40 predictions), took 0.405 s
+before and 0.394 s after (median of six alternating runs, measured while replays ran). In
+`pipeline_benchmark` (600 frames of 0041 from 1860 s, two alternating runs of each build, while
+replays ran) the prediction stage went from 0.624 to 0.576 ms mean (P99 1.651 to 1.573) and the
+whole frame from 26.3 to 24.9 ms mean (P99 46.9 to 42.9). The digest changed (38664a41abace43a to
+cf9e837dee125e7a), as it must when straight contacts are drawn differently.
+
+What is left on the cue ball's side is where it turns at a rail, not the angle it leaves at. In
+0040-0042 (92 strokes) the legs after rails 1-3 are 0.04-0.06 degrees off and 3-5 px to the side.
+That is enough to miss a ball: in 0042@881.24 the real ball turned 5.7 px earlier at rail 1 and
+4.0 px deeper at rail 2 than drawn, so the next leg lay 11 px to the side. The line passed the 8-ball
+at 44.3 px (touching is 40.8), and the cue ball hit it.
+
+Counts: in 0001-0038, 279 strokes have a struck ball's first leg tracked on at least 4 points and
+371 a known struck-ball result (pockets). In 0039, 84 owner strokes, 78 with a struck-ball track, 68
+with a first leg on at least 4 points.
+
+What a next candidate needs: a new recording, since 0039 is now spent. Astra's shortest test is 16
+straight strokes over two sessions, at cuts of about 10, 35, 60 and 70 degrees and charges 0.40 and
+0.98, with the cut side swapped between the sessions. Neither the charge nor the cut is to be
+thresholded to rescue the strokes 0039 showed.
+
+Not measured:
+- straight contacts with a cut above 75 degrees at the touch, and what makes a fast straight
+  contact like 0039@2982.13 turn far past the touch;
+- straight contacts with side spin beyond the 9 above;
+- the live preview on the phone.
 
 ## Nothing drawn for minutes (December 4, 2026)
 

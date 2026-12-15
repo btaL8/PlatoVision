@@ -1,0 +1,47 @@
+{
+  "task": "rails-contact-final",
+  "model": "gpt-6.3-astra",
+  "effort": "high",
+  "resume": "01a27a66-0e2d-7af2-ba29-7067adb3c5e1",
+  "git_head": "ecc5c6d",
+  "git_dirty": true,
+  "ok": true,
+  "started": "2026-12-15_202142",
+  "exit_code": 0,
+  "thread_id": "01a27a66-0e2d-7af2-ba29-7067adb3c5e1",
+  "usage": {
+    "input_tokens": 6271800,
+    "cached_input_tokens": 5851638,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 64192,
+    "reasoning_output_tokens": 14565
+  },
+  "commands": [
+    "\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command '$i=0; Get-Content -LiteralPath '\"'docs/collab/SHARED-MEMORY.md' -Encoding utf8 | ForEach-Object { \"'$i++; if ($i -le 5 -or $_ -match '\"'دقيقة|تراجع|التماس|مباشر|اعتماد|الضربات الصحيحة|الضبط|ضبطه|الأداء|المستشار|0041|اختبار مستقل|التغطية|الزمن|تضر|ضرر|الرفع|دون خسارة|معيار') { '{0} {1}' -f \"'$i,$_ } }'"
+  ],
+  "error": null,
+  "rollout": "C:\\Users\\User\\.codex\\sessions\\2026\\12\\15\\rollout-2026-12-15T18-50-38-01a27a66-0e2d-7af2-ba29-7067adb3c5e1.jsonl",
+  "quota": {
+    "plan": "plus",
+    "five_hour_percent": [
+      88.0,
+      98.0
+    ],
+    "weekly_percent": [
+      40.0,
+      42.0
+    ]
+  },
+  "verified": {
+    "models": [
+      "gpt-6.3-astra"
+    ],
+    "effort": [
+      "high"
+    ],
+    "sandbox": [
+      "read-only"
+    ]
+  },
+  "seconds": 64.8
+}

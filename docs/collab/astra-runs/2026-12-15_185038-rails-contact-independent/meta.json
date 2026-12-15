@@ -1,0 +1,52 @@
+{
+  "task": "rails-contact-independent",
+  "model": "gpt-6.3-astra",
+  "effort": "max",
+  "resume": null,
+  "git_head": "ecc5c6d",
+  "git_dirty": true,
+  "ok": true,
+  "started": "2026-12-15_185038",
+  "exit_code": 0,
+  "thread_id": "01a27a66-0e2d-7af2-ba29-7067adb3c5e1",
+  "usage": {
+    "input_tokens": 5794513,
+    "cached_input_tokens": 5602303,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 62048,
+    "reasoning_output_tokens": 14162
+  },
+  "commands": [
+    "\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command '$files = @('\"'AGENTS.md','docs/collab/SHARED-MEMORY.md','C:/Users/User/PlatoVision-data/evaluation-archive-2026-12-14/README.md')\nforeach (\"'$file in $files) { $line = 0; Write-Output $file; Get-Content -LiteralPath $file -Encoding utf8 | ForEach-Object { $line++; if ($_ -notmatch '\"'0039') { '{0} {1}' -f \"'$line,$_ } } }'",
+    "\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command '$base = '\"'C:/Users/User/PlatoVision-data/work-2026-12-15/astra-rails'\nforeach (\"'$item in @('\"'contacts.csv','rails.csv','framematch_fresh.txt','contacts_summary.txt')) { Write-Output ('===FILE===' + \"'$item); Get-Content -LiteralPath (Join-Path $base $item) -Encoding utf8 }\nWrite-Output '\"'===CODE==='\nforeach (\"'$file in @('\"'PhysicsEngine.cpp','ReboundCalibration.cpp','PowerAdvisor.h','PowerAdvisor.cpp')) { Write-Output \"'$file; $i=0; Get-Content -LiteralPath ('\"'PlatoVision/' + \"'$file) -Encoding utf8 | ForEach-Object { $i++; if (($file -eq '\"'PhysicsEngine.cpp' -and ((\"'$i -ge 137 -and $i -le 182) -or ($i -ge 546 -and $i -le 665) -or $_ -match '\"'contactDistance|contactDepth|cueRebound|arrivalSpeed|[pP]ocket.*[mM]argin')) -or (\"'$file -eq '\"'ReboundCalibration.cpp' -and (\"'$_ -match '\"'contactDepth|cueRebound|adjustDirection|[sS]pin.*[Cc]oupl|0.80784|0.94659|1.77776|0.19471|1.60717|0.0091|[sS]pin.*[dD]ial|ease|0.055|0.5915' -or (\"'$i -ge 801 -and $i -le 832))) -or ($file -match '\"'PowerAdvisor' -and \"'$_ -match '\"'margin|[rR]oom|[sS]ample|confident|[rR]ange|[Pp]ocket.*[Ii]ndex|[rR]ail|[bB]ank|[sS]tep|24.5|1.0f|[bB]est')) { '{0} {1}' -f \"'$i,$_ } } }'",
+    "\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command 'foreach ($file in @('\"'PhysicsEngine.cpp','ReboundCalibration.cpp','PowerAdvisor.cpp')) { Write-Output \"'$file; $i=0; Get-Content -LiteralPath ('\"'PlatoVision/' + \"'$file) -Encoding utf8 | ForEach-Object { $i++; if (($file -eq '\"'PhysicsEngine.cpp' -and ((\"'$i -ge 129 -and $i -le 136) -or ($i -ge 419 -and $i -le 460) -or ($i -ge 507 -and $i -le 548) -or ($_ -match '\"'Cushion.*[Mm]ax|max.*[Bb]ounce|bounce <'))) -or (\"'$file -eq '\"'ReboundCalibration.cpp' -and ((\"'$i -ge 891 -and $i -le 956) -or ($i -ge 777 -and $i -le 800) -or ($_ -match '\"'0.0482|0.9532|0.02063|0.97337|SIDE_SPIN_CENTER_NOISE|28.41|0.674')) ) -or (\"'$file -eq '\"'PowerAdvisor.cpp' -and ((\"'$i -ge 86 -and $i -le 116) -or ($i -ge 149 -and $i -le 180)))) { '\"'{0} {1}' -f \"'$i,$_ } } }'",
+    "\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command '$base='\"'C:/Users/User/PlatoVision-data/evaluation-archive-2026-12-14/scratchpad'\nforeach(\"'$file in @('\"'pk/strokes.json','pk/diag.json','fix/o_centre.csv')) { \"'$path = Join-Path $base $file; Write-Output $file; $fileInfo = Get-Item -LiteralPath $path; Write-Output $fileInfo.Length; $head = [System.IO.File]::OpenText($path); try { $buffer = New-Object char[] 1100; $size = $head.ReadBlock($buffer,0,1100); Write-Output ([string]::new($buffer,0,$size)) } finally { $head.Close() } }\nforeach($file in @('\"'rails/extract.py','rails/whatif.py','fix/evalpk.py')) { Write-Output \"'$file; $i = 0; Get-Content -LiteralPath (Join-Path $base $file) -Encoding utf8 | ForEach-Object { $i++; if ($_ -match '\"'load\\\\(|loads\\\\(|scored|shot\\\\[|stroke\\\\[|rail|target|object|pocket|kink|leg|observed|angle|o_centre|diag\\\\[|owner' -and \"'$_ -notmatch '\"'0039') { '{0} {1}' -f \"'$i,$_ } } }'",
+    "\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command '$base='\"'C:/Users/User/PlatoVision-data/evaluation-archive-2026-12-14/scratchpad'\nforeach(\"'$file in @('\"'pk/rebounds.json','rails/whatif.py','fix/evalpk.py')) { \"'$path = Join-Path $base $file; Write-Output $file; if ($file -match '\"'json') { \"'$head = [System.IO.File]::OpenText($path); try { $buffer = New-Object char[] 1150; $size = $head.ReadBlock($buffer,0,1150); Write-Output ([string]::new($buffer,0,$size)) } finally { $head.Close() } } else { Get-Content -LiteralPath $path -Encoding utf8 | Select-Object -First 36 } }\nWrite-Output '\"'===archive==='\n\"'$pk = Get-Content -LiteralPath (Join-Path $base '\"'pk/strokes.json') -Raw -Encoding utf8 | ConvertFrom-Json\n\"'$diag = Get-Content -LiteralPath (Join-Path $base '\"'pk/diag.json') -Raw -Encoding utf8 | ConvertFrom-Json\n\"'$rebs = Get-Content -LiteralPath (Join-Path $base '\"'pk/rebounds.json') -Raw -Encoding utf8 | ConvertFrom-Json\nforeach (\"'$d in $diag) { $s = $pk.($d.key); if ([int]$s.match -ge 1 -and [int]$s.match -le 38) { ConvertTo-Json -Compress -Depth 5 -InputObject @($d.key,$s.match,$d.power,$d.sx,$d.sy,$d.cue_rails,$d.pred_pocket,$d.outcome,$d.real_pocket,$d.found,$d.arrival,$d.obj_err,$d.model_err,$d.pred_model,$d.obj_legs,$s.radius,$s.cue[-2],$s.cue[-1]) } }\nWrite-Output '\"'===bank==='\nforeach (\"'$rb in $rebs) { $s = $pk.($rb.key); if ([int]$s.match -ge 1 -and [int]$s.match -le 38) { ConvertTo-Json -Compress -Depth 6 -InputObject $rb } }\nWrite-Output '\"'===old==='\nGet-Content -LiteralPath (Join-Path \"'$base '\"'fix/o_centre.csv') -Encoding utf8\"",
+    "\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command 'foreach($name in @('\"'PhysicsEngine.cpp','ReboundCalibration.cpp')) { \"'$i=0; Write-Output $name; Get-Content -LiteralPath ('\"'PlatoVision/'+\"'$name) -Encoding utf8 | ForEach-Object { $i++; if (($name -eq '\"'PhysicsEngine.cpp' -and ((\"'$_ -match '\"'MAX_CUSHION_CONTACTS|[a-zA-Z]Travel\\\\(|rem[a-z]+Travel|[cC]ushionSpeed') -or (\"'$i -ge 473 -and $i -le 505))) -or ($name -eq '\"'ReboundCalibration.cpp' -and ((\"'$i -ge 682 -and $i -le 741) -or ($i -ge 187 -and $i -le 208) -or ($_ -match '\"'2.54538|0.24253|REFERENCE.*([Pp]ower|[Hh]eight)|0.717|0.041f')))) { '{0} {1}' -f \"'$i,$_ } } }'"
+  ],
+  "error": null,
+  "rollout": "C:\\Users\\User\\.codex\\sessions\\2026\\12\\15\\rollout-2026-12-15T18-50-38-01a27a66-0e2d-7af2-ba29-7067adb3c5e1.jsonl",
+  "quota": {
+    "plan": "plus",
+    "five_hour_percent": [
+      34.0,
+      64.0
+    ],
+    "weekly_percent": [
+      31.0,
+      36.0
+    ]
+  },
+  "verified": {
+    "models": [
+      "gpt-6.3-astra"
+    ],
+    "effort": [
+      "max"
+    ],
+    "sandbox": [
+      "read-only"
+    ]
+  },
+  "seconds": 1487.8
+}
