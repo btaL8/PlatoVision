@@ -114,9 +114,9 @@ std::optional<float> TrajectoryPipeline::readShotPower(const cv::Mat& frame, con
         const float here = blue(y), previous = blue(y - 1);
         if (here < half || previous >= half)
             continue;
-        // The rows above read the marker this much after its half-bright
-        // edge (8819 recorded frames); the launch law was fitted on them.
-        constexpr float rowsAfterEdge = 0.68f;
+        // Where the bar reads as the launch law takes it: 113 strokes'
+        // tracked speeds, and the struck ball of 194 (flat within 0.15 row).
+        constexpr float rowsAfterEdge = 0.37f;
         const float edge = y - 1 + (half - previous) / (here - previous);
         const float power = ((edge - topY) / scaleY + rowsAfterEdge) / (barRows - 1);
         return std::abs(power - byRow) <= 2.0f / (barRows - 1) ? power : byRow;
