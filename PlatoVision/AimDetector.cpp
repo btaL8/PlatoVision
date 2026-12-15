@@ -108,7 +108,10 @@ namespace
         return true;
     }
 
-    DetectedAim aimFromRailSideShaft(const cv::Mat& frame, cv::Point2f center, float radius)
+    // `aimHint`, when given, limits the look to 6 degrees either side of the
+    // line behind the ball along it, in half-degree steps.
+    DetectedAim aimFromRailSideShaft(const cv::Mat& frame, cv::Point2f center, float radius,
+        std::optional<cv::Point2f> aimHint = std::nullopt)
     {
         // The native guide can be shorter than a ball diameter at a cushion.
         // Look behind the ball, including outside the felt, for a narrow shaft.
@@ -130,9 +133,11 @@ namespace
         };
 
         std::vector<cv::Point2f> best, run;
-        for (int deg = 0; deg < 360; ++deg)
+        const double hinted = aimHint ? std::atan2(-aimHint->y, -aimHint->x) : 0.0;
+        const int looks = aimHint ? 25 : 360;
+        for (int look = 0; look < looks; ++look)
         {
-            const double a = deg * CV_PI / 180.0;
+            const double a = aimHint ? hinted + (look - 12) * 0.5 * CV_PI / 180.0 : look * CV_PI / 180.0;
             const cv::Point2f back(static_cast<float>(std::cos(a)), static_cast<float>(std::sin(a)));
             const cv::Point2f across(-back.y, back.x);
             run.clear();
@@ -335,6 +340,62 @@ namespace
         return tested > 0 && supported >= 0.70f * tested;
     }
 
+    // The game's guide runs only ahead of the cue ball. While the ball is
+    // placed (ball in hand) it draws a line through the ball across the table
+    // (قيم-0042, 324 s), which read as a guide flipping between 0 and 180
+    // degrees. Its line, through `linePoint`, passed 0.19 radii from the
+    // ball's center. A line found 1.3-6 radii behind the ball on at least 60%
+    // of the samples is that line, not an aim.
+    bool continuesBehindBall(const cv::Mat& bgr, const cv::Mat& mask, const cv::Point2f& center,
+        const cv::Point2f& linePoint, const cv::Point2f& direction, float radius)
+    {
+        const cv::Point2f across(-direction.y, direction.x);
+        const cv::Point2f abreast = linePoint - direction * (linePoint - center).dot(direction);
+        // The table's line is 3 px wide: 0.3 radii to either side of it is
+        // the felt a radius out. The see-through stick behind the ball on the
+        // opponent's turn (قيم-0040, 318.8 s) is a band 10-12 px wide with a
+        // dark edge, so it is not the line.
+        const auto hairline = [&](const cv::Point2f& p)
+        {
+            for (const float side : {-1.0f, 1.0f})
+            {
+                const cv::Point inner = p + across * (side * 0.3f * radius), outer = p + across * (side * radius);
+                if (inner.x < 0 || inner.y < 0 || inner.x >= bgr.cols || inner.y >= bgr.rows ||
+                    outer.x < 0 || outer.y < 0 || outer.x >= bgr.cols || outer.y >= bgr.rows)
+                    return false;
+                const auto& a = bgr.at<cv::Vec3b>(inner);
+                const auto& b = bgr.at<cv::Vec3b>(outer);
+                if (std::abs(a[0] - b[0]) + std::abs(a[1] - b[1]) + std::abs(a[2] - b[2]) >= 45)
+                    return false;
+            }
+            return true;
+        };
+        int tested = 0, marked = 0;
+        for (float distance = 1.3f * radius; distance <= 6.0f * radius; distance += 1.0f)
+        {
+            const cv::Point2f base = abreast - direction * distance;
+            bool found = false, inside = false;
+            for (const float side : {-1.5f, -0.75f, 0.0f, 0.75f, 1.5f})
+            {
+                const cv::Point2f p = base + across * side;
+                const int x = cvRound(p.x), y = cvRound(p.y);
+                if (x < 0 || y < 0 || x >= mask.cols || y >= mask.rows)
+                    continue;
+                inside = true;
+                if (mask.ptr<uchar>(y)[x] != 0 && hairline(p))
+                {
+                    found = true;
+                    break;
+                }
+            }
+            if (!inside)
+                continue;
+            ++tested;
+            marked += found ? 1 : 0;
+        }
+        return tested >= 10 && marked >= 0.6f * tested;
+    }
+
     cv::Mat faintGuideMask(const cv::Mat& bgr, float radius, const std::atomic<bool>* stop = nullptr)
     {
         cv::Mat neutral(bgr.size(), CV_8UC1);
@@ -423,7 +484,8 @@ namespace
             const float score = alignment * 0.50f + proximity * 0.25f + lengthScore * 0.25f;
             if (score <= bestScore ||
                 (faint && !hasFeltContrast(bgr, a, direction, length, ballRadius)) ||
-                looksLikeCueShaft(bgr, a, direction, length, ballRadius))
+                looksLikeCueShaft(bgr, a, direction, length, ballRadius) ||
+                continuesBehindBall(bgr, mask, localCenter, a, direction, ballRadius))
                 continue;
 
             bestScore = score;
@@ -830,6 +892,47 @@ bool AimDetector::isStickArtifact(const cv::Mat& bgr, const CueStickAxis& stick,
     return false;
 }
 
+bool AimDetector::isCueEdgeArtifact(const cv::Mat& bgr, cv::Point2f cueCenter, cv::Point2f ballCenter, float radius)
+{
+    if (bgr.empty() || bgr.type() != CV_8UC3 || radius <= 0.0f)
+        return false;
+    const cv::Point2f offset = ballCenter - cueCenter;
+    const float distance = static_cast<float>(cv::norm(offset));
+    if (distance >= 2.0f * radius || distance < 0.3f * radius)
+        return false;
+    const cv::Point2f out = offset * (1.0f / distance);
+    auto color = [&](cv::Point2f p)
+    {
+        const int x = cvRound(p.x), y = cvRound(p.y);
+        return cv::Vec3i(bgr.at<cv::Vec3b>(y, x));
+    };
+    // Points 0.45 and 0.75 radii from the center, away from the cue ball and
+    // up to 60 degrees either side, each against the felt 2.2 radii out the
+    // same way, beyond a real ball read up to 0.4 radii too near.
+    int tested = 0, felt = 0;
+    for (const float degrees : {-60.0f, -30.0f, 0.0f, 30.0f, 60.0f})
+    {
+        const float a = degrees * static_cast<float>(CV_PI / 180.0);
+        const cv::Point2f way(out.x * std::cos(a) - out.y * std::sin(a), out.x * std::sin(a) + out.y * std::cos(a));
+        const cv::Point2f reference = ballCenter + way * (2.2f * radius);
+        for (const float reach : {0.45f, 0.75f})
+        {
+            const cv::Point2f p = ballCenter + way * (reach * radius);
+            if (cv::norm(p - cueCenter) < 1.1f * radius)
+                continue;
+            const float here = feltness(bgr, p), there = feltness(bgr, reference);
+            if (here <= -255.0f || there <= -255.0f)
+                continue;
+            ++tested;
+            if (here < 25.0f || there < 25.0f)
+                continue;
+            const auto difference = color(p) - color(reference);
+            felt += std::abs(difference[0]) + std::abs(difference[1]) + std::abs(difference[2]) < 60 ? 1 : 0;
+        }
+    }
+    return tested >= 4 && 10 * felt >= 6 * tested;
+}
+
 void AimDetector::guideColorMask(const cv::Mat& bgr, cv::Mat& mask)
 {
     CV_Assert(bgr.type() == CV_8UC3);
@@ -900,7 +1003,57 @@ DetectedAim AimDetector::detect(
         const float minSpan = guideLength < 8.0f * ballRadius ? 6.0f : 12.0f;
         const auto stick = measureCueStick(frame, aim.start, ballRadius, aim.direction, minSpan);
         if (!stick.valid)
+        {
+            // A guide under 15 radii can be read several degrees off: on
+            // قيم-0040 (333-340 s) a 5.6-radius guide to a ring at the rail
+            // read -162.3 deg while the stick, 25 radii long, and the ring's
+            // center lay at -166.7. Each look for the stick covers about 3
+            // degrees, so it is looked for 5 degrees either side; a stick at
+            // least 12 radii long found there sets the aim alone, as on the
+            // ring.
+            if (guideLength >= 15.0f * ballRadius)
+                return aim;
+            for (const float degrees : {-5.0f, 5.0f})
+            {
+                const float a = degrees * static_cast<float>(CV_PI / 180.0);
+                const cv::Point2f hint(aim.direction.x * std::cos(a) - aim.direction.y * std::sin(a),
+                    aim.direction.x * std::sin(a) + aim.direction.y * std::cos(a));
+                const auto turned = measureCueStick(frame, aim.start, ballRadius, hint, 12.0f);
+                if (!turned.valid)
+                    continue;
+                aim.direction = turned.direction;
+                aim.end = aim.start + turned.direction * guideLength;
+                aim.angle = static_cast<float>(std::atan2(turned.direction.y, turned.direction.x) * 180.0 / CV_PI);
+                aim.stick = turned;
+                return aim;
+            }
+            // قيم-0041 (602-604 s): the stick behind a ball 3 radii from the
+            // rail lay over the rail and the frame, not the felt, and the
+            // 9-radius guide alone jumped 1-4 degrees. The rail-side shaft
+            // search, limited to the guide's line, reads it there, to about
+            // half a degree (0.26-0.79 off the launch on three strokes where
+            // the guide was within 0.4), so it only overrules a guide more
+            // than a degree away. A guide under 8 radii read 10-140 degrees
+            // off the stick on قيم-0041 (908.7 s, 1851-1855 s), so the stick
+            // is looked for all round it. Where the stick lies on felt it is
+            // then measured along that line.
+            const bool shortGuide = guideLength < 8.0f * ballRadius;
+            const float drawnRadius = TableGeometry::drawnBallRadius(tableRect);
+            const auto shaft = shortGuide ? aimFromRailSideShaft(frame, aim.start, drawnRadius)
+                : aimFromRailSideShaft(frame, aim.start, drawnRadius, aim.direction);
+            if (shaft.valid && shaft.direction.dot(aim.direction) < std::cos(1.0 * CV_PI / 180.0))
+            {
+                const auto measured = measureCueStick(frame, aim.start, ballRadius, shaft.direction,
+                    shortGuide ? 6.0f : 12.0f);
+                const cv::Point2f way = measured.valid ? measured.direction : shaft.direction;
+                aim.direction = way;
+                aim.end = aim.start + way * guideLength;
+                aim.angle = static_cast<float>(std::atan2(way.y, way.x) * 180.0 / CV_PI);
+                if (measured.valid)
+                    aim.stick = measured;
+            }
             return aim;
+        }
         const float guideWeight = guideLength * guideLength;
         const float stickWeight = 4.0f * stick.span * stick.span;
         auto combined = aim.direction * guideWeight + stick.direction * stickWeight;
@@ -998,17 +1151,37 @@ DetectedAim AimDetector::detect(
         if (result.stick.valid)
             return result;
     }
-    const float edgeDistance = (std::min)({localCenter.x, localCenter.y,
-        bgr.cols - localCenter.x, bgr.rows - localCenter.y});
     // The stick's reach is counted in the radius the balls are drawn at: the
     // circle fit reads 17.2-22.3 px on a 20.4 px ball, and at full charge the
     // stick's wood starts 15.75 drawn radii out (MatchLogs قيم-0013). Its
     // line does not depend on the cue center, so it is kept over the ring's.
-    if (edgeDistance <= 6.0f * ballRadius)
+    // Away from the rails too: on قيم-0041 (1558-1563 s) the guide was too
+    // short to read and the ring joined to its lines, and with the stick in
+    // plain view in mid-table no line was drawn for five seconds. On felt the
+    // stick is then measured along the line found.
+    // Within 6 radii of a rail the shaft is kept over the ring, as before;
+    // elsewhere a valid ring is only refined by a shaft within 10 degrees of
+    // it, about the most the cue center turns the ring's direction.
+    const float edgeDistance = (std::min)({localCenter.x, localCenter.y,
+        bgr.cols - localCenter.x, bgr.rows - localCenter.y});
+    auto shaft = aimFromRailSideShaft(frame, cueBallCenter, TableGeometry::drawnBallRadius(tableRect));
+    if (shaft.valid && result.valid && edgeDistance > 6.0f * ballRadius &&
+        shaft.direction.dot(result.direction) < std::cos(10.0 * CV_PI / 180.0))
+        return result;
+    if (shaft.valid)
     {
-        const auto shaft = aimFromRailSideShaft(frame, cueBallCenter, TableGeometry::drawnBallRadius(tableRect));
-        if (shaft.valid)
-            return shaft;
+        if (frame.type() == CV_8UC3)
+        {
+            const auto measured = measureCueStick(frame, shaft.start, ballRadius, shaft.direction, 6.0f);
+            if (measured.valid)
+            {
+                shaft.direction = measured.direction;
+                shaft.end = shaft.start + measured.direction * ballRadius;
+                shaft.angle = static_cast<float>(std::atan2(measured.direction.y, measured.direction.x) * 180.0 / CV_PI);
+                shaft.stick = measured;
+            }
+        }
+        return shaft;
     }
     return result;
 }

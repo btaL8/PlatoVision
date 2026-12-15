@@ -502,6 +502,186 @@ TEST(cue_stick_steadies_a_short_skewed_guide)
     CHECK(angleBetween(aim.direction, scene.aim) > 0.4);
 }
 
+// قيم-0040, 333-340 s: a cue ball near a corner, a guide 5.6 radii long to a
+// ring at the rail, and the stick 25 radii long behind the ball. The guide
+// alone read -162.3 deg; the stick and the ring's center both lay at -166.7.
+// The stick was looked for only within 3 degrees of the guide, so frames
+// swapped between the two readings and the line shook by 4.4 degrees.
+TEST(cue_stick_sets_the_aim_when_a_short_guide_is_more_than_three_degrees_off)
+{
+    for (const float error : {-4.5f, 4.5f, -7.0f})
+    {
+        const cv::Point2f cue(540.4f, 1500.7f);
+        const auto scene = renderScene(cue, 17.0f, {300, 1900}, true, {5.6f, error, true});
+        const auto aim = AimDetector{}.detect(scene.frame, referenceRect(), cue, scene.radius);
+        CHECK(aim.valid);
+        CHECK(aim.stick.valid);
+        CHECK_NEAR(angleBetween(aim.direction, scene.aim), 0.0, 0.08);
+    }
+}
+
+namespace
+{
+    // A wooden stick as the game draws it, 0.6 radii wide, from 2 to 32 radii
+    // behind the ball, and the cue ball drawn again on top.
+    void drawWoodenStick(cv::Mat& frame, cv::Point2f cue, cv::Point2f aim, float r)
+    {
+        const auto fixed = [](cv::Point2f p) { return cv::Point(cvRound(p.x * 16), cvRound(p.y * 16)); };
+        const cv::Point2f across(-aim.y, aim.x);
+        const cv::Point2f nearEnd = cue - aim * (2.0f * r), farEnd = cue - aim * (32.0f * r);
+        const std::vector<cv::Point> outline{fixed(nearEnd + across * (0.3f * r)),
+            fixed(farEnd + across * (0.3f * r)), fixed(farEnd - across * (0.3f * r)),
+            fixed(nearEnd - across * (0.3f * r))};
+        cv::fillConvexPoly(frame, outline, cv::Scalar(52, 96, 160), cv::LINE_AA, 4);
+        cv::circle(frame, fixed(cue), cvRound(r * 16), cv::Scalar(245, 245, 245), cv::FILLED, cv::LINE_AA, 4);
+    }
+}
+
+// قيم-0041, 908.7-909.0 s and 1851-1855 s: a guide of 4-5 radii read 10-140
+// degrees off the stick on many frames, while the stick, 30 radii long on the
+// felt, was found on the others. Looked for only near the guide, the stick
+// was missed and the line jumped.
+TEST(stick_sets_the_aim_when_a_short_guide_points_far_off)
+{
+    const auto rect = referenceRect();
+    const cv::Point2f cue(540.4f, 1400.3f);
+    for (const float error : {-12.0f, 12.0f, 140.0f})
+    {
+        auto scene = renderScene(cue, 35.0f, {300, 1900}, true, {5.0f, error, false});
+        drawWoodenStick(scene.frame, cue, scene.aim, scene.radius);
+        const auto aim = AimDetector{}.detect(scene.frame, rect, cue, scene.radius);
+        CHECK(aim.valid);
+        CHECK_NEAR(angleBetween(aim.direction, scene.aim), 0.0, 0.3);
+    }
+}
+
+// قيم-0041, 1558-1563 s: the cue ball in mid-table, the guide too short to
+// read and the ring joined to its lines, the stick in plain view: no line was
+// drawn for five seconds. The stick alone gives the aim, as it does at a rail.
+TEST(stick_alone_gives_the_aim_in_mid_table)
+{
+    const auto rect = referenceRect();
+    const cv::Point2f cue(540.4f, 1400.3f);
+    for (const float degrees : {35.0f, -100.0f, 170.0f})
+    {
+        auto scene = renderScene(cue, degrees, {300, 1900}, false);
+        drawWoodenStick(scene.frame, cue, scene.aim, scene.radius);
+        const auto aim = AimDetector{}.detect(scene.frame, rect, cue, scene.radius);
+        CHECK(aim.valid);
+        if (aim.valid)
+            CHECK_NEAR(angleBetween(aim.direction, scene.aim), 0.0, 0.3);
+    }
+}
+
+// قيم-0041, 602-604 s: the cue ball 3 radii from the left rail, a guide 9
+// radii long to a ring, and a long clear stick behind the ball lying over the
+// rail and the frame, not the felt. The felt-bounded stick search found under
+// 6 radii of it, so the guide alone set the aim and the line jumped 1-4
+// degrees every few frames.
+TEST(stick_over_the_rail_sets_the_aim_of_a_mid_length_guide)
+{
+    const auto rect = referenceRect();
+    const float r = 0.028f * rect.width;
+    const cv::Point2f cue(static_cast<float>(rect.x) + 3.0f * r, 1500.3f);
+    for (const float error : {-2.5f, 2.5f})
+    {
+        auto scene = renderScene(cue, 60.0f, {700, 1900}, true, {9.0f, error, false});
+        const auto fixed = [](cv::Point2f p) { return cv::Point(cvRound(p.x * 16), cvRound(p.y * 16)); };
+        const cv::Point2f across(-scene.aim.y, scene.aim.x);
+        const cv::Point2f nearEnd = cue - scene.aim * (2.0f * r), farEnd = cue - scene.aim * (32.0f * r);
+        const std::vector<cv::Point> outline{fixed(nearEnd + across * (0.3f * r)),
+            fixed(farEnd + across * (0.3f * r)), fixed(farEnd - across * (0.3f * r)),
+            fixed(nearEnd - across * (0.3f * r))};
+        cv::fillConvexPoly(scene.frame, outline, cv::Scalar(52, 96, 160), cv::LINE_AA, 4);
+        cv::circle(scene.frame, fixed(cue), cvRound(r * 16), cv::Scalar(245, 245, 245), cv::FILLED, cv::LINE_AA, 4);
+        const auto aim = AimDetector{}.detect(scene.frame, rect, cue, r);
+        CHECK(aim.valid);
+        CHECK_NEAR(angleBetween(aim.direction, scene.aim), 0.0, 0.3);
+    }
+    // The stick read there is good to about half a degree (0.26-0.79 deg off
+    // the launch on three قيم-0041 strokes where the guide was within 0.4), so
+    // it only overrules a guide more than a degree away.
+    for (const float error : {-0.6f, 0.6f})
+    {
+        auto scene = renderScene(cue, 60.0f, {700, 1900}, true, {9.0f, error, false});
+        const auto fixed = [](cv::Point2f p) { return cv::Point(cvRound(p.x * 16), cvRound(p.y * 16)); };
+        const cv::Point2f across(-scene.aim.y, scene.aim.x);
+        const cv::Point2f nearEnd = cue - scene.aim * (2.0f * r), farEnd = cue - scene.aim * (32.0f * r);
+        const std::vector<cv::Point> outline{fixed(nearEnd + across * (0.3f * r)),
+            fixed(farEnd + across * (0.3f * r)), fixed(farEnd - across * (0.3f * r)),
+            fixed(nearEnd - across * (0.3f * r))};
+        cv::fillConvexPoly(scene.frame, outline, cv::Scalar(52, 96, 160), cv::LINE_AA, 4);
+        cv::circle(scene.frame, fixed(cue), cvRound(r * 16), cv::Scalar(245, 245, 245), cv::FILLED, cv::LINE_AA, 4);
+        const auto aim = AimDetector{}.detect(scene.frame, rect, cue, r);
+        CHECK(aim.valid);
+        CHECK_NEAR(angleBetween(aim.direction, scene.aim), std::abs(error), 0.1);
+    }
+}
+
+// قيم-0042, 324.3-324.7 s: while the owner placed the cue ball (ball in hand)
+// the game drew a thin line through it across the whole table, with no stick
+// and no ring. It was read as a guide 15 radii long, and the drawn aim swapped
+// between 0 and 180 degrees seven times in 0.35 s. The game's guide only runs
+// ahead of the ball.
+TEST(a_line_through_the_cue_ball_on_both_sides_is_not_an_aim)
+{
+    // On the recording the line is felt-tinted, (96, 175, 101) on felt of
+    // (71, 161, 76), 3 px wide, and passes 3.9 px (0.19 radii) from the
+    // ball's center.
+    const cv::Point2f cue(540.4f, 1500.7f);
+    for (const float degrees : {90.0f, 63.0f})
+        for (const int look : {0, 1, 2})
+        {
+            auto scene = renderScene(cue, 0.0f, {300, 1900}, false);
+            const double a = degrees * CV_PI / 180.0;
+            const cv::Point2f way(static_cast<float>(std::sin(a)), static_cast<float>(std::cos(a)));
+            const cv::Point2f aside = look == 2 ? cv::Point2f(-way.y, way.x) * (0.19f * scene.radius) : cv::Point2f();
+            const cv::Point2f from = cue + aside - way * (12.0f * scene.radius), to = cue + aside + way * (12.0f * scene.radius);
+            const cv::Scalar colors[] = {cv::Scalar(175, 205, 175), cv::Scalar(235, 240, 235), cv::Scalar(65, 154, 55)};
+            cv::line(scene.frame, cv::Point(cvRound(from.x * 16), cvRound(from.y * 16)),
+                cv::Point(cvRound(to.x * 16), cvRound(to.y * 16)), colors[look], look + 1, cv::LINE_AA, 4);
+            cv::circle(scene.frame, cv::Point(cvRound(cue.x * 16), cvRound(cue.y * 16)), cvRound(scene.radius * 16),
+                cv::Scalar(245, 245, 245), cv::FILLED, cv::LINE_AA, 4);
+            const auto aim = AimDetector{}.detect(scene.frame, referenceRect(), cue, scene.radius);
+            CHECK(!aim.valid);
+        }
+}
+
+// On the opponent's turn (قيم-0040, 318.8-321.0 s and 349.7 s) the game draws
+// the guide faint and the stick see-through: a band 10-12 px wide behind the
+// ball, (165, 195, 125) on felt of (80, 170, 72), with a dark edge of
+// (50, 125, 45). Unlike the 3 px table line it is not felt 0.3 radii either
+// side of its middle, so it is no reason to drop the guide in front.
+TEST(see_through_stick_behind_the_ball_keeps_the_faint_guide)
+{
+    const cv::Point2f cue(540.4f, 1500.7f);
+    const auto fixed = [](cv::Point2f p) { return cv::Point(cvRound(p.x * 16), cvRound(p.y * 16)); };
+    for (const float degrees : {100.0f, 63.0f, -150.0f})
+        for (const float length : {7.7f, 12.8f})
+        {
+            auto scene = renderScene(cue, degrees, {300, 1900}, false);
+            const float r = scene.radius;
+            const cv::Point2f aim = scene.aim, across(-aim.y, aim.x);
+            cv::line(scene.frame, fixed(cue + aim * (1.3f * r)), fixed(cue + aim * (length * r)),
+                cv::Scalar(142, 197, 147), 3, cv::LINE_AA, 4);
+            const cv::Point2f nearEnd = cue - aim * (2.0f * r), farEnd = cue - aim * (30.0f * r);
+            const auto band = [&](float from, float to, const cv::Scalar& color)
+            {
+                const std::vector<cv::Point> outline{fixed(nearEnd + across * (from * r)),
+                    fixed(farEnd + across * (from * r)), fixed(farEnd + across * (to * r)),
+                    fixed(nearEnd + across * (to * r))};
+                cv::fillConvexPoly(scene.frame, outline, color, cv::LINE_AA, 4);
+            };
+            band(-0.3f, 0.15f, cv::Scalar(125, 195, 165));
+            band(0.15f, 0.3f, cv::Scalar(45, 125, 50));
+            cv::circle(scene.frame, fixed(cue), cvRound(r * 16), cv::Scalar(245, 245, 245), cv::FILLED, cv::LINE_AA, 4);
+            const auto detected = AimDetector{}.detect(scene.frame, referenceRect(), cue, r);
+            CHECK(detected.valid);
+            if (detected.valid)
+                CHECK_NEAR(angleBetween(detected.direction, aim), 0.0, 1.0);
+        }
+}
+
 // The owner's 1v1 match 13 of December 6-7 (MatchLogs قيم-0013, 620-628 s):
 // the cue ball rested against a rail, no guide was drawn, and while the
 // owner charged the shot the wooden stick drew back until its tip was about
@@ -643,6 +823,37 @@ TEST(a_rail_side_shaft_is_kept_over_an_unsteadied_ring_direction)
     }
 }
 
+// Away from the rails a valid ring is only overruled by a wooden shaft
+// within 10 degrees of it, about the most the cue center turns the ring's
+// direction (3-6 degrees, above). The search for wood all round the ball,
+// added for 0041 (1558-1563 s), found the stick where no ring or guide was
+// read; it is not to replace a ring by something far off its line.
+TEST(a_shaft_far_off_a_mid_table_ring_does_not_replace_it)
+{
+    const auto rect = referenceRect();
+    const float r = 0.028f * rect.width;
+    const auto fixed = [](cv::Point2f p) { return cv::Point(cvRound(p.x * 16), cvRound(p.y * 16)); };
+    const cv::Point2f cue(540.4f, 1500.3f);
+    for (const float degrees : {55.0f, 128.0f, -100.0f})
+        for (const float off : {40.0f, 4.0f})
+        {
+            auto scene = renderScene(cue, degrees, {300, 900}, false);
+            const double a = (degrees + off) * CV_PI / 180.0;
+            const cv::Point2f shaft(static_cast<float>(std::sin(a)), static_cast<float>(std::cos(a)));
+            const cv::Point2f across(-shaft.y, shaft.x);
+            const cv::Point2f nearEnd = cue - shaft * (14.0f * r), farEnd = cue - shaft * (40.0f * r);
+            const std::vector<cv::Point> outline{fixed(nearEnd + across * (0.18f * r)),
+                fixed(farEnd + across * (0.18f * r)), fixed(farEnd - across * (0.18f * r)),
+                fixed(nearEnd - across * (0.18f * r))};
+            cv::fillConvexPoly(scene.frame, outline, cv::Scalar(52, 96, 160), cv::LINE_AA, 4);
+            drawGhostRing(scene.frame, cue + scene.aim * (2.0f * r), r);
+            const auto aim = AimDetector{}.detect(scene.frame, rect, cue, r);
+            CHECK(aim.valid);
+            if (aim.valid)
+                CHECK_NEAR(angleBetween(aim.direction, off > 10.0f ? scene.aim : shaft), 0.0, 1.0);
+        }
+}
+
 // A ball touching the cue ball is not a ghost ring: no aim without a guide.
 TEST(a_ball_touching_the_cue_ball_gives_no_aim)
 {
@@ -674,6 +885,46 @@ TEST(pipeline_draws_the_rail_path_from_a_ghost_ring)
     CHECK(!stats.prediction.cuePath.empty());
     if (!stats.prediction.cuePath.empty())
         CHECK(stats.prediction.cuePath.front().endType == CollisionType::Cushion);
+}
+
+// قيم-0040, 114.98 s: where the guide leaves the cue ball, its edge and the
+// guide were read as a ball 1.61 radii from the cue center, 0.73 radii off
+// the aim; the line met it at distance zero and bent to -99 degrees for a
+// frame. Its part outside the cue ball is felt. A real ball touching the cue
+// ball, read as near as 1.6 radii, shows its own color there.
+TEST(a_ball_sunk_into_the_cue_ball_over_felt_is_no_ball)
+{
+    const cv::Point2f cue(540.4f, 1500.7f);
+    const auto scene = renderScene(cue, 156.6f - 90.0f, {300, 1900});
+    const float r = scene.radius;
+    const cv::Point2f across(-scene.aim.y, scene.aim.x);
+    for (const float side : {-1.0f, 1.0f})
+    {
+        const cv::Point2f fake = cue + scene.aim * (1.44f * r) + across * (side * 0.73f * r);
+        CHECK(AimDetector::isCueEdgeArtifact(scene.frame, cue, fake, r));
+        // قيم-0041, 1557.75-1558.11 s: one nearer touching, 30 degrees off
+        // the aim, bent the drawn path 60 degrees at the cue ball on 3 frames.
+        const cv::Point2f touching = cue + (scene.aim * 0.87f + across * (side * 0.5f)) * (1.95f * r);
+        CHECK(AimDetector::isCueEdgeArtifact(scene.frame, cue, touching, r));
+    }
+    // Real balls touching the cue ball, ahead and beside the aim, read up to
+    // 0.4 radii too near: red, dark green, black and a white-banded stripe.
+    for (const auto& color : {cv::Scalar(30, 30, 200), cv::Scalar(20, 90, 40), cv::Scalar(15, 15, 15),
+             cv::Scalar(235, 235, 235)})
+        for (const float degrees : {0.0f, 27.0f, -60.0f})
+        {
+            auto real = renderScene(cue, 156.6f - 90.0f, {300, 1900});
+            const double a = degrees * CV_PI / 180.0;
+            const cv::Point2f way(scene.aim.x * static_cast<float>(std::cos(a)) - scene.aim.y * static_cast<float>(std::sin(a)),
+                scene.aim.x * static_cast<float>(std::sin(a)) + scene.aim.y * static_cast<float>(std::cos(a)));
+            const cv::Point2f ball = cue + way * (2.0f * r);
+            cv::circle(real.frame, cv::Point(cvRound(ball.x * 16), cvRound(ball.y * 16)), cvRound(r * 16), color,
+                cv::FILLED, cv::LINE_AA, 4);
+            for (const float read : {1.6f, 1.8f, 1.95f})
+                CHECK(!AimDetector::isCueEdgeArtifact(real.frame, cue, cue + way * (read * r), r));
+        }
+    // Two radii or more out it does not overlap the cue ball.
+    CHECK(!AimDetector::isCueEdgeArtifact(scene.frame, cue, cue + scene.aim * (2.0f * r) + across * (0.7f * r), r));
 }
 
 // The stick's tip and its rail crossing were read as balls; a real ball

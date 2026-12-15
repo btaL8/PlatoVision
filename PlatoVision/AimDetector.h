@@ -66,6 +66,12 @@ public:
     static bool isStickArtifact(const cv::Mat& bgr, const CueStickAxis& stick,
         cv::Point2f cueCenter, cv::Point2f ballCenter, float radius, const cv::Rect2f& contactBounds);
 
+    // True when a detected ball at `ballCenter` sinks into the cue ball (its
+    // center nearer than 2 radii to the cue center) and its part outside
+    // the cue ball is felt: the cue ball's edge and the guide leaving it read
+    // as a ball. A real ball touching the cue ball shows its own color there.
+    static bool isCueEdgeArtifact(const cv::Mat& bgr, cv::Point2f cueCenter, cv::Point2f ballCenter, float radius);
+
     // 255 where an 8-bit BGR pixel is bright and nearly grey: OpenCV's HSV
     // value at least 170 and saturation at most 65, the guide's colors. One
     // pass with a table instead of a full HSV conversion and a range test;

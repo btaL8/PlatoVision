@@ -850,12 +850,14 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
         return stats;
     }
 
-    // The stick's tip and its crossing of the rail can be read as balls.
+    // The stick's tip and its crossing of the rail can be read as balls, and
+    // so can the cue ball's edge where the guide leaves it (قيم-0040, 114.98 s).
     std::erase_if(balls, [&](const DetectedBall& ball)
     {
         return isRailGuideRing(frame, table.bounds, aim, ball) || (!ball.isCueBall &&
-            AimDetector::isStickArtifact(frame, aim.stick, aim.start, ball.center, refinedCue.radius,
-                table.bounds));
+            (AimDetector::isStickArtifact(frame, aim.stick, aim.start, ball.center, refinedCue.radius,
+                table.bounds) ||
+             AimDetector::isCueEdgeArtifact(frame, aim.start, ball.center, refinedCue.radius)));
     });
     clock.mark(PipelineStage::Aim);
     if (!calibration_ || !mediaTime)
