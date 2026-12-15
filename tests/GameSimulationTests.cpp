@@ -168,6 +168,29 @@ TEST(game_ball_resting_on_a_rail_and_aimed_into_it_leaves_into_the_table)
         }
 }
 
+// How wide the pockets take a ball, from balls tracked over the rails' lines
+// beside them: where one crosses the line, from the pocket's center, the
+// nearest its way passes that center, and whether it went in.
+TEST(game_pocket_mouths_are_as_wide_as_the_tracked_balls_found_them)
+{
+    struct Crossing { cv::Point2f at, way; bool in; };
+    const std::vector<Crossing> crossings{
+        {{226.4f, 701.9f}, {-0.39f, -0.92f}, true},     // 58 px down the left rail from the top left pocket
+        {{851.0f, 700.8f}, {0.44f, -0.90f}, true},      // 56 px
+        {{226.4f, 711.0f}, {-0.16f, -0.987f}, true},    // 67 px, steep along the rail
+        {{851.0f, 716.0f}, {0.67f, -0.74f}, false},     // 72 px
+        {{226.4f, 1281.0f}, {-0.966f, 0.26f}, true},    // the side pocket, 35 px before its center
+        {{226.4f, 1362.2f}, {-0.997f, 0.08f}, false},   // 46 px after it
+        {{851.0f, 1356.3f}, {1.0f, 0.0f}, false}};      // 40 px after it, square on
+    for (const auto& c : crossings)
+    {
+        const cv::Point2f way = c.way * (1.0f / static_cast<float>(cv::norm(c.way)));
+        const auto r = strike(recordedTable(), {ballAt(c.at.x - way.x * 150.0f, c.at.y - way.y * 150.0f, true)}, way, 0.4f, 0.0105f, 0.0f);
+        CHECK(!r.cuePath.empty());
+        CHECK((r.cuePath.front().endType == CollisionType::Pocket) == c.in);
+    }
+}
+
 TEST(game_path_is_drawn_whole_past_the_rail_line)
 {
     const auto table = recordedTable();

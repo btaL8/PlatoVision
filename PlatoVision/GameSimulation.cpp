@@ -26,6 +26,11 @@ namespace
     // Follow and draw push the ball along the stroke's line at every step, on
     // the same line after a rail: the path bends. From 15 strokes only.
     constexpr double PUSH = 0.0026, PUSH_FADE = 0.022;
+    // A pocket takes a ball that crosses a rail's line this near the pocket's
+    // center, along the rail, on a way passing this near that center (864
+    // tracked crossings, 214 of them beside a pocket).
+    constexpr double CORNER_MOUTH = 60.0, CORNER_REACH = 52.0;
+    constexpr double SIDE_MOUTH = 39.0, SIDE_REACH = 41.0;
     constexpr double STOP_STEP = 0.104;
     constexpr double RESTS_BEHIND = 6.0;
     constexpr double EPS = 1e-9;
@@ -62,7 +67,7 @@ namespace
     {
         cv::Point2d normal;
         double offset;      // at . normal on the line
-        std::vector<std::pair<double, double>> spans;   // along the line, where there is a cushion
+        std::vector<std::pair<double, double>> mouths;  // along the line, where a pocket opens it
     };
 
     // The cushion rubs the ball along itself until its surface stops sliding
@@ -122,15 +127,25 @@ GameSimulation::Stroke GameSimulation::play(const TableModel& table, const std::
     const auto& field = table.gameLines;
     const double left = field.x, right = field.x + field.width, top = field.y, bottom = field.y + field.height;
     std::array<Line, 4> lines{{{{1, 0}, left, {}}, {{-1, 0}, -right, {}}, {{0, 1}, top, {}}, {{0, -1}, -bottom, {}}}};
-    for (const auto& cushion : table.cushions)
-        for (auto& line : lines)
-            if (line.normal.dot(cv::Point2d(cushion.normal)) > 0.99)
-            {
-                const bool upright = line.normal.x != 0.0;
-                const double a = upright ? cushion.start.y : cushion.start.x;
-                const double b = upright ? cushion.end.y : cushion.end.x;
-                line.spans.emplace_back((std::min)(a, b), (std::max)(a, b));
-            }
+    // The side pockets are the two nearest the table's middle.
+    const double middle = 0.5 * (top + bottom), height = bottom - top;
+    const auto isSide = [&](const DetectedPocket& pocket) { return std::abs(pocket.center.y - middle) < 0.25 * height; };
+    for (auto& line : lines)
+    {
+        const bool upright = line.normal.x != 0.0;
+        for (const auto& pocket : table.pockets)
+        {
+            const double mouth = (isSide(pocket) ? SIDE_MOUTH : CORNER_MOUTH) * scale;
+            if (std::abs(cv::Point2d(pocket.center).dot(line.normal) - line.offset) < 2.0 * TOUCH_STEP * scale)
+                line.mouths.emplace_back((upright ? pocket.center.y : pocket.center.x) - mouth,
+                    (upright ? pocket.center.y : pocket.center.x) + mouth);
+        }
+    }
+    const auto onCushion = [](const Line& line, double along)
+    {
+        return std::none_of(line.mouths.begin(), line.mouths.end(),
+            [&](const auto& mouth) { return along > mouth.first && along < mouth.second; });
+    };
 
     // A ball can rest a little behind a line; one read further behind a
     // cushion is put there.
@@ -141,13 +156,8 @@ GameSimulation::Stroke GameSimulation::play(const TableModel& table, const std::
         {
             const double behind = line.offset - at.dot(line.normal) - RESTS_BEHIND * scale;
             const double along = line.normal.x != 0.0 ? at.y : at.x;
-            if (behind > 0.0 && behind <= 0.5 * TOUCH_STEP * scale)
-                for (const auto& [from, to] : line.spans)
-                    if (along >= from && along <= to)
-                    {
-                        at += line.normal * behind;
-                        break;
-                    }
+            if (behind > 0.0 && behind <= 0.5 * TOUCH_STEP * scale && onCushion(line, along))
+                at += line.normal * behind;
         }
         return at;
     };
@@ -369,21 +379,25 @@ GameSimulation::Stroke GameSimulation::play(const TableModel& table, const std::
                 if (behind <= 0.0 || ball->step.dot(line.normal) >= 0.0)
                     continue;
                 const double along = line.normal.x != 0.0 ? ball->at.y : ball->at.x;
-                const bool cushion = std::any_of(line.spans.begin(), line.spans.end(),
-                    [&](const auto& span) { return along >= span.first && along <= span.second; });
-                if (!cushion)
+                if (!onCushion(line, along))
                 {
-                    // A pocket's mouth: on into the pocket, or the path ends
+                    // A pocket's mouth: into the pocket, or the path ends
                     // there. What the jaws do with the ball is not known.
                     const cv::Point2d on = unit(ball->step) * (4.0 * TOUCH_STEP * scale);
-                    const bool falls = std::any_of(table.pockets.begin(), table.pockets.end(),
-                        [&](const auto& pocket) { return reach(ball->at, on, pocket.center, pocket.radius).has_value(); });
-                    if (!falls)
+                    int into = -1;
+                    for (int i = 0; i < static_cast<int>(table.pockets.size()) && into < 0; ++i)
+                        if (reach(ball->at, on, table.pockets[i].center, (isSide(table.pockets[i]) ? SIDE_REACH : CORNER_REACH) * scale))
+                            into = i;
+                    if (into >= 0)
                     {
-                        finish(*ball, CollisionType::None, {}, -1, step);
-                        break;
+                        // Drawn on to the pocket, or to the nearest its way passes.
+                        const cv::Point2d center(table.pockets[into].center);
+                        const auto share = reach(ball->at, on, center, table.pockets[into].radius);
+                        const double nearest = (std::max)(0.0, (center - ball->at).dot(on) / on.dot(on));
+                        ball->at += on * (share ? *share : nearest);
                     }
-                    continue;
+                    finish(*ball, into >= 0 ? CollisionType::Pocket : CollisionType::None, {}, into, step);
+                    break;
                 }
                 if (ball->cushions >= (struck < 0 ? maxCushions + 2 : maxCushions))
                 {
