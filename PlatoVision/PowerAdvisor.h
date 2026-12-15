@@ -64,6 +64,11 @@ struct PowerAdvice
     float low = 0.0f, high = 0.0f; // the charges around `best` that still mostly go in
     bool adjustAim = false;       // no charge puts the struck ball in a pocket
     bool lowConfidence = false;   // the best charge is not a confident entry
+    // The share of slightly different aims, charges and ball positions, as far
+    // off as the readings are, that send the struck ball within 3 degrees of
+    // the drawn line. Of 283 owner strokes the line was over 10 degrees off in
+    // 12 of 61 under 0.8 and in 12 of 222 above.
+    float steady = 1.0f;
 };
 
 // Compares the charges of the bar on the same aim and spin. The game turns a

@@ -267,6 +267,32 @@ TEST(power_advice_tells_a_safe_entry_from_one_that_hangs_on_the_last_tenth_of_a_
     CHECK(between && least < 0.2f && most > 0.95f);
 }
 
+TEST(power_advice_tells_a_line_that_holds_from_one_the_next_step_turns)
+{
+    const auto table = referenceTable();
+    PowerAdvisor advisor;
+    // Near and straight: every slip of the readings keeps the line.
+    const auto near = straightPot(260.0f, 150.0f);
+    CHECK(advisor.advise(table, near.balls, near.aim, 0.5f).steady >= 0.95f);
+    // After a rail the share is what playing the slipped readings gives, also
+    // where no charge puts the ball into a pocket.
+    float least = 1.0f;
+    bool withoutPocket = false;
+    for (float y = 1000.0f; y <= 1500.0f; y += 2.5f)
+    {
+        const auto shot = bankPot(y);
+        PowerAdvisor fresh;
+        const auto& advice = fresh.advise(table, shot.balls, shot.aim, 0.6f);
+        if (!advice.valid)
+            continue;
+        CHECK(advice.steady >= 0.0f && advice.steady <= 1.0f);
+        least = (std::min)(least, advice.steady);
+        withoutPocket = withoutPocket || advice.adjustAim;
+    }
+    CHECK(least < 0.8f);
+    CHECK(withoutPocket);
+}
+
 TEST(power_advice_after_a_rail_holds_when_the_aim_and_the_charge_slip)
 {
     const auto table = referenceTable();

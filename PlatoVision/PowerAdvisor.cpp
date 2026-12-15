@@ -32,12 +32,18 @@ namespace
     // what a slip of either does.
     constexpr std::array<float, 5> sampleSlips{0.0f, 1.28f, -0.52f, 0.52f, -1.28f};
     constexpr int reachOfChance = 2;    // samples on either side of a charge
+    constexpr double sameLineDegrees = 3.0;
 
     cv::Point2f turned(cv::Point2f way, double degrees)
     {
         const double a = degrees / degreesPerRadian;
         return {static_cast<float>(way.x * std::cos(a) - way.y * std::sin(a)),
             static_cast<float>(way.x * std::sin(a) + way.y * std::cos(a))};
+    }
+
+    double degreesBetween(cv::Point2f a, cv::Point2f b)
+    {
+        return std::abs(std::atan2(static_cast<double>(a.x) * b.y - static_cast<double>(a.y) * b.x, a.dot(b))) * degreesPerRadian;
     }
 
     float length(const TrajectorySegment& leg)
@@ -244,14 +250,9 @@ const PowerAdvice& PowerAdvisor::advise(
             if (counts[i] > 0 && (pocket < 0 || counts[i] > counts[pocket]))
                 pocket = i;
     }
-    if (pocket < 0)
-    {
-        advice_.adjustAim = true;
-        advice_.current = held;
-        return advice_;
-    }
     advice_.pocket = pocket;
-    advice_.current = held.entered ? held : entryOf(now, pocket);
+    advice_.current = held.entered || pocket < 0 ? held : entryOf(now, pocket);
+    advice_.steady = 1.0f;
     if (gameSteps && !now.objectPath.empty())
     {
         // The charge now held, with every reading a little off.
@@ -260,7 +261,8 @@ const PowerAdvice& PowerAdvisor::advise(
                 const auto from = now.objectPath.front().start;
                 return (a.isCueBall ? 1e9 : cv::norm(a.center - from)) < (b.isCueBall ? 1e9 : cv::norm(b.center - from));
             }) - balls.begin());
-        int in = held.entered;
+        const cv::Point2f drawn = now.objectPath.front().end - now.objectPath.front().start;
+        int in = held.entered, along = 1;
         auto placed = balls;
         for (const auto& slip : slips)
             for (const float side : {1.0f, -1.0f})
@@ -270,10 +272,22 @@ const PowerAdvice& PowerAdvisor::advise(
                 auto charge = current;
                 if (charge && *charge < 0.975f)
                     *charge += side * slip.charge * chargeSlip;
-                const auto entry = pocketEntry(predictAt(charge, side * slip.aim * aimSlip, placed), table);
+                const auto slipped = predictAt(charge, side * slip.aim * aimSlip, placed);
+                const auto entry = pocketEntry(slipped, table);
                 in += entry.entered && entry.pocket == pocket;
+                along += !slipped.objectPath.empty() &&
+                    cv::norm(slipped.objectPath.front().start - placed[struck].center) < table.ballRadius &&
+                    degreesBetween(drawn, slipped.objectPath.front().end - slipped.objectPath.front().start) <= sameLineDegrees;
             }
-        advice_.current.chance = static_cast<float>(in) / (1 + 2 * slips.size());
+        const float plays = static_cast<float>(1 + 2 * slips.size());
+        advice_.steady = along / plays;
+        if (pocket >= 0)
+            advice_.current.chance = in / plays;
+    }
+    if (pocket < 0)
+    {
+        advice_.adjustAim = true;
+        return advice_;
     }
 
     auto& samples = advice_.samples;

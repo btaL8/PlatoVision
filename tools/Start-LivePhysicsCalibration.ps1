@@ -9,7 +9,20 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location -LiteralPath $root
 try {
-    $pythonPath = (Get-Command $Python -CommandType Application).Source
+    # With two Pythons on the PATH, Get-Command returns both: take the first
+    # that has the packages, or the first one for the error message below.
+    $pythons = @(Get-Command $Python -CommandType Application | ForEach-Object Source)
+    $pythonPath = $pythons[0]
+    if ($pythons.Count -gt 1) {
+        $hasPackages = "import importlib.util as u, sys; sys.exit(any(u.find_spec(m) is None for m in ('numpy', 'scipy', 'sklearn')))"
+        foreach ($candidate in $pythons) {
+            & $candidate -c $hasPackages
+            if ($LASTEXITCODE -eq 0) {
+                $pythonPath = $candidate
+                break
+            }
+        }
+    }
     $enginePath = (Resolve-Path -LiteralPath $Engine).Path
     $scriptPath = Join-Path $PSScriptRoot "live_physics_calibration.py"
     $matchLogs = Join-Path $PSScriptRoot "match_logs.py"
@@ -134,6 +147,15 @@ try {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     & $archive
     Write-Host ("Match folders: {0:N0} s" -f $clock.Elapsed.TotalSeconds)
+
+    # Where each new match's lines and balls parted, and why. Measures only:
+    # it changes no profile, law or learning.
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    & $pythonPath -I (Join-Path $PSScriptRoot "shot_diagnosis.py") --out (Join-Path $root "MatchLogs") --engine $enginePath
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "The diagnosis failed ($LASTEXITCODE); the match folders are complete."
+    }
+    Write-Host ("Diagnosis: {0:N0} s" -f $clock.Elapsed.TotalSeconds)
     if ($engineResult -ne 0) {
         exit $engineResult
     }

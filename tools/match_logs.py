@@ -639,6 +639,13 @@ def pick_replay(sessions, recording):
     return min(candidates, key=lambda s: (LOCATIONS.index(s.location), -int(s.id.split("-")[0])))
 
 
+def late_tracks(n, out, data, info):
+    """The balls' paths were exported after the match was archived without them."""
+    folder = out / f"{PREFIX}{n:04d}"
+    return (folder.is_dir() and not (folder / TRACKS / "tracks.csv").exists() and
+            (data / "tracks" / f"{Path(info['recording']).stem}.csv").exists())
+
+
 def archive(data, out, recordings=None, engine=None):
     """Build the folders of every match not archived yet; returns their paths."""
     data, out = Path(data), Path(out)
@@ -658,11 +665,13 @@ def archive(data, out, recordings=None, engine=None):
             coverage_text = coverage(engine, data)
         return coverage_text
 
-    # A match archived while its recording waited for a replay is rebuilt in
-    # place once the replay exists.
+    # A match archived while its recording waited for a replay, or for the
+    # balls' paths, is rebuilt in place once they exist.
     for n, info in sorted(known.items()):
         live_info = info.get("live")
-        if info.get("replay") or not live_info or not info.get("recording"):
+        if not live_info or not info.get("recording"):
+            continue
+        if info.get("replay") and not late_tracks(n, out, data, info):
             continue
         live = next((s for s in sessions if s.id == live_info["session"]), None)
         replay = pick_replay(sessions, info["recording"])

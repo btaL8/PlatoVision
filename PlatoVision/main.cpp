@@ -25,6 +25,7 @@
 #include "LivePhysicsCalibrator.h"
 #include "ShotCoverage.h"
 #include "StreamRecorder.h"
+#include "StrokePredictions.h"
 #include "VideoReplay.h"
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -174,6 +175,8 @@ static void drawLivePanel(cv::Mat& half, const LiveLearningView& view, bool game
             rows.push_back({"Pot chance " + percent(advice.current.chance)
                 + (advice.best ? "  best charge " + percent(*advice.best) : std::string()),
                 advice.current.chance >= PowerAdvisor::confidentChance ? green : amber});
+        if (!view.moving && advice.valid)
+            rows.push_back({"Line holds " + percent(advice.steady), advice.steady >= 0.8f ? green : amber});
         rows.push_back({"Lines: the game's own steps", grey});
     }
     else
@@ -966,6 +969,7 @@ static void printUsage()
         "  PlatoVision --validate-trajectories predicted.csv observed.csv"
         " [max_endpoint_error_px max_direction_error_deg]\n"
         "  PlatoVision --analyze-cue-replays replay.csv [--live-profile path]\n"
+        "  PlatoVision --predict-strokes <in.csv> <out.csv>\n"
         "  PlatoVision --replay <recording.mp4> <directory> [--show] [--no-learning]\n"
         "                                      analyze every frame of a recorded game into <directory>/sessions\n"
         "                                      and learn its rebounds as live play does; --no-learning draws\n"
@@ -1014,6 +1018,14 @@ int main(int argc, char* argv[])
             std::cout << coverage.table();
             return 0;
         }
+        printUsage();
+        return 2;
+    }
+
+    if (command == "--predict-strokes")
+    {
+        if (argc == 4)
+            return predictStrokes(argv[2], argv[3]);
         printUsage();
         return 2;
     }

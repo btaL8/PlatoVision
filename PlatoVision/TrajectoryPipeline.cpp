@@ -952,7 +952,11 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     // On recorded games a guide of 15 radii or more is read to 0.1 degree at
     // the 90th percentile, like the stick; shorter guides alone drift more.
     stats.aimSteady = aim.stick.valid || cv::norm(aim.end - aim.start) >= 15.0f * refinedCue.radius;
-    stats.predictionValid = drawPrediction(frame, stats.tableRect, predictionTable, prediction, stats.aimSteady);
+    // Once faint, the struck ball's line turns full only when it clearly holds.
+    struckHolds_ = !stats.powerAdvice.valid || stats.powerAdvice.steady >= (struckHolds_ ? 0.8f : 0.9f);
+    stats.struckHolds = struckHolds_;
+    stats.predictionValid = drawPrediction(frame, stats.tableRect, predictionTable, prediction, stats.aimSteady,
+        struckHolds_);
     if (stats.predictionValid && stats.powerAdvice.valid)
         drawPowerAdvice(frame, stats.tableRect, predictionTable, stats.powerAdvice);
     clock.mark(PipelineStage::Drawing);
@@ -1016,12 +1020,13 @@ bool TrajectoryPipeline::drawPrediction(
     const cv::Rect& tableRect,
     const TableModel& table,
     const PhysicsResult& prediction,
-    bool steadyAim)
+    bool steadyAim,
+    bool struckHolds)
 {
     if (!prediction.valid)
         return false;
 
-    const bool targetDrawn = drawPath(frame, tableRect, table, prediction.objectPath, true, steadyAim);
+    const bool targetDrawn = drawPath(frame, tableRect, table, prediction.objectPath, true, steadyAim && struckHolds);
     const bool cueDrawn = drawPath(frame, tableRect, table, prediction.cuePath, false, steadyAim);
     // Mark the pocket a drawn path ends in: green when the target goes in,
     // red when the cue ball would follow it (a scratch).
@@ -1219,8 +1224,9 @@ bool TrajectoryPipeline::drawPath(
     std::size_t legIndex = 0;
     for (const auto& leg : legs)
     {
-        // An unsteady aim draws at 60%, so the player can tell at a glance
-        // that the reading is less sure.
+        // An unsteady aim, and a struck ball the smallest slip would turn
+        // (PowerAdvice::steady), draw at 60%, so the player can tell at a
+        // glance that the line is less sure.
         const int full = opacity[(std::min)(legIndex, opacity.size() - 1)];
         const int alpha = steadyAim ? full : full * 3 / 5;
         strokes.emplace_back(&leg, alpha);

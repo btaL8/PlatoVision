@@ -263,6 +263,16 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(info["replay"]["session"], "1800000000000008-8")
         self.assertEqual(match_logs.archive(self.tree.data, self.tree.out), [])
 
+    def test_tracks_finished_after_the_archive_are_added_to_the_match(self):
+        self.test_late_replay_completes_match()
+        tracks = self.tree.data / "tracks"
+        tracks.mkdir()
+        (tracks / "r7.csv").write_text("kind,values...\nshot,1,5.0,190,638,698,1360,20.4\n", encoding="utf-8")
+        made = match_logs.archive(self.tree.data, self.tree.out)
+        self.assertEqual([p.name for p in made], ["قيم-0001"])
+        self.assertTrue((made[0] / "مسارات" / "tracks.csv").exists())
+        self.assertEqual(match_logs.archive(self.tree.data, self.tree.out), [])
+
 
 class AnalyseTests(unittest.TestCase):
     def setUp(self):
