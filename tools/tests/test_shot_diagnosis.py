@@ -1,6 +1,8 @@
 """The automatic diagnosis of a match (tools/shot_diagnosis.py), on made-up strokes whose fault is known."""
+import json
 import math
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -104,6 +106,21 @@ class Measure(unittest.TestCase):
     def test_a_carried_cue_ball_is_not_a_stroke(self):
         self.assertFalse(sd.launched({"cue_to_hit": along((300, 1500), (330, 1500), n=12)}))
         self.assertTrue(sd.launched({"cue_to_hit": along((300, 1500), (700, 1100), n=12)}))
+
+
+class Runs(unittest.TestCase):
+    def test_a_match_is_diagnosed_again_only_by_another_engine(self):
+        with tempfile.TemporaryDirectory() as folder:
+            match = Path(folder) / "قيم-0001"
+            match.mkdir()
+            (match / "match.json").write_text(json.dumps({"match": 1, "name": "قيم-0001", "status": "complete"}),
+                                              encoding="utf-8")
+            exe = Path(folder) / "replay_predict.exe"
+            exe.write_bytes(b"one")
+            self.assertEqual(len(sd.run(folder, sd.Engine(exe))[0]), 1)
+            self.assertEqual(len(sd.run(folder, sd.Engine(exe))[0]), 0)
+            exe.write_bytes(b"another")
+            self.assertEqual(len(sd.run(folder, sd.Engine(exe))[0]), 1)
 
 
 class Classes(unittest.TestCase):

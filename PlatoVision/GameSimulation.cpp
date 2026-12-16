@@ -294,11 +294,15 @@ GameSimulation::Stroke GameSimulation::play(const TableModel& table, const std::
         return static_cast<int>(std::floor((std::max)(0.0, least)));
     };
 
+    // The step of a straight touch: the struck ball starts with the next one,
+    // as it does after a touch found at a step's end.
+    int touchedOn = 0;
+    const auto waits = [&](const Ball* ball, int step) { return !ball->moving || (ball == &object && step == touchedOn); };
     for (int step = 1; step <= MAX_STEPS && (cue.moving || object.moving); ++step)
     {
         for (Ball* ball : {&cue, &object})
         {
-            if (!ball->moving)
+            if (waits(ball, step))
                 continue;
             const auto pocket = enters(*ball);
             if (ball == &cue && stroke.straight && struck < 0)
@@ -314,6 +318,7 @@ GameSimulation::Stroke GameSimulation::play(const TableModel& table, const std::
                 {
                     cue.at += cue.step * first->first;
                     strike(first->second, step);
+                    touchedOn = step;
                     cue.at += cue.step * (1.0 - first->first);
                     continue;
                 }
@@ -329,7 +334,7 @@ GameSimulation::Stroke GameSimulation::play(const TableModel& table, const std::
 
         for (Ball* ball : {&cue, &object})
         {
-            if (!ball->moving)
+            if (waits(ball, step))
                 continue;
             slow(*ball, step);
         }
@@ -373,7 +378,7 @@ GameSimulation::Stroke GameSimulation::play(const TableModel& table, const std::
 
         for (Ball* ball : {&cue, &object})
         {
-            if (!ball->moving)
+            if (waits(ball, step))
                 continue;
             for (const auto& line : lines)
             {

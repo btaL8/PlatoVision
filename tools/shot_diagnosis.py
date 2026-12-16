@@ -9,8 +9,10 @@ For every owner stroke («دورك» badge settled) of the matches in MatchLogs:
 - what happened: every ball's track (track_export).
 The first point where a ball leaves its line is found frame by frame, with its size and place. Its cause is
 looked for by playing the stroke again with the aim and the charge a little off: a change as small as the
-readings' own error that puts the line on the balls says the stroke stood on the edge of a step of the game; a
-larger one names the aim or the charge; none means the laws or the contact.
+readings' own error that puts the line on the balls says the stroke was sensitive (most often on the edge of a
+step of the game, which this does not prove); a larger one names the aim or the charge; none means the laws or
+the contact. The balls stand where the tracks saw them at rest before the stroke, not where the live detector
+did; a ball lost within 110 px of a pocket counts as potted.
 
 This only measures. It writes to MatchLogs/تشخيص and never to a profile, a law or the live learning. Match 39
 is held out of the totals (kept for a final check, 2026-12-14). Only the standard library is needed.
@@ -46,7 +48,7 @@ KINDS = {0: "start", 1: "ball", 2: "wall", 3: "pocket", 4: "rest", 5: "bend"}
 CUTS = ("كاملة <15°", "متوسطة 15-45°", "رفيعة 45-65°", "رفيعة جدًا >65°", ml.UNKNOWN)
 CAUSES = {
     "ok": "مطابقة",
-    "edge": "على حدّ خطوة: فرق ضمن دقة القراءة",
+    "edge": "ضربة حساسة: فرق ضمن دقة القراءة يقلبها",
     "aim": "قراءة اتجاه العصا",
     "charge": "قراءة الشحن",
     "rail": "ارتداد البيضاء",
@@ -717,7 +719,7 @@ def stamp(engine):
 
 
 def run(out, engine, only=None, everything=False):
-    """Diagnose the matches not diagnosed yet (all of them with `everything`); returns the folders' names."""
+    """Diagnose the matches new, changed or last played by another engine (all of them with `everything`)."""
     out = Path(out)
     folder = out / FOLDER
     folder.mkdir(parents=True, exist_ok=True)
@@ -728,7 +730,7 @@ def run(out, engine, only=None, everything=False):
             continue
         if target.exists() and not everything and not only:
             old = json.loads(target.read_text(encoding="utf-8"))
-            if old.get("hash") == entry["hash"] and old.get("format") == FORMAT:
+            if (old.get("hash"), old.get("format"), old.get("engine")) == (entry["hash"], FORMAT, stamp(engine)):
                 continue
         result = diagnose(entry, engine)
         result.update(hash=entry["hash"], engine=stamp(engine))

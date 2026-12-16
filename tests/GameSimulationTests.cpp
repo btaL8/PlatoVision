@@ -137,6 +137,19 @@ TEST(game_straight_contacts_leave_as_tracked)
     CHECK_NEAR(degreesApart({0.7636f, 0.6457f}, r.objectPath.front().end - r.objectPath.front().start), 0.0, 1.5);
 }
 
+TEST(game_struck_ball_starts_with_the_step_after_the_touch)
+{
+    // 46 straight strokes: the struck ball is 0.2 steps behind the next step's
+    // start, 1.2 behind the step of the touch itself.
+    const auto table = recordedTable();
+    const std::vector<DetectedBall> balls{ballAt(500.0f, 1000.0f, true), ballAt(840.0f, 1000.0f)};
+    const auto stroke = GameSimulation::play(table, balls, 0, {1.0f, 0.0f}, 0.9805f, 0.0f, 0.0f, 4);
+    CHECK(!stroke.cue.events.empty() && !stroke.object.events.empty());
+    CHECK(stroke.cue.events.front().type == CollisionType::Ball);
+    CHECK(stroke.object.events.front().type == CollisionType::Cushion);
+    CHECK(stroke.object.events.front().step == stroke.cue.events.front().step + 1);
+}
+
 TEST(game_ball_turns_within_one_step_past_the_line)
 {
     const auto table = recordedTable();
