@@ -3,6 +3,7 @@
 #include "PhysicsEngine.h"
 #include "PowerAdvisor.h"
 #include "MotionTracker.h"
+#include "PreciseAim.h"
 #include "SpinIndicator.h"
 #include "TurnIndicator.h"
 
@@ -214,6 +215,25 @@ private:
         std::optional<float> power;
     };
     std::optional<SteadyAim> steadyAim_;
+    // Resting balls' centers as PreciseAim::ballCenter reads them, by the spot
+    // the ball detector finds each at. A resting ball is read again only once
+    // a second, and at most three are read on one frame.
+    struct PlacedBall
+    {
+        cv::Point2f found;
+        std::optional<cv::Point2f> center;
+        Clock::time_point read, seen;
+        bool cueBall = false;
+        int reads = 0;                  // readings `center` is the mean of
+        bool tried = false;             // its rim has been looked at
+    };
+    PlacedBall placeBall(const cv::Mat& frame, cv::Point2f found, float radius, bool cueBall,
+        Clock::time_point time, std::span<const PreciseAim::CoveredArc> covered, int& readsLeft);
+    std::vector<PlacedBall> placedBalls_;
+    PreciseAim::AimHold aimHold_;
+    void readPrecisely(const cv::Mat& frame, const DetectedAim& detected, DetectedAim& aim,
+        std::vector<DetectedBall>& balls, DetectedBall& cue, const TableModel& table, Clock::time_point time,
+        bool charged);
     std::chrono::microseconds lastTrackTime_{}, lastFullTime_{};
     std::optional<Sample> previous_;
     SpinIndicatorHistory previewDial_;

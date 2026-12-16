@@ -16,7 +16,7 @@ phone ──scrcpy (H.264)──► tcp://127.0.0.1:27184 ──► capture thre
 |---|---|
 | Stream decode, threads, CLI | `PlatoVision/main.cpp` |
 | Per-frame pipeline and rendering | `TrajectoryPipeline.*` |
-| Detection | `BallDetector.*`, `PocketDetector.*`, `AimDetector.*`, `TrajectoryPrecision.*` (sub-pixel cue center) |
+| Detection | `BallDetector.*`, `PocketDetector.*`, `AimDetector.*`, `TrajectoryPrecision.*` (sub-pixel cue center), `PreciseAim.*` (aim and ball centers from the game's own drawing) |
 | Table and physics | `TableGeometry.*`, `PhysicsEngine.*`, `ReboundCalibration.*` (measured rebound corrections) |
 | Timed motion and cushion contacts | `MotionTracker.*` |
 | Live calibration | `LivePhysicsCalibrator.*`, `tools/live_physics_calibration.py` ([guide](tools/LivePhysicsCalibration.md)) |

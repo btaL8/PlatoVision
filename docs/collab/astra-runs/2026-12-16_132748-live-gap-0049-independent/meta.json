@@ -1,0 +1,51 @@
+{
+  "task": "live-gap-0049-independent",
+  "model": "gpt-6.3-astra",
+  "effort": "max",
+  "resume": null,
+  "git_head": "acc6a2a",
+  "git_dirty": true,
+  "ok": true,
+  "started": "2026-12-16_132748",
+  "exit_code": 0,
+  "thread_id": "01a27e64-dc5f-7fd3-a948-5b4c28f821e5",
+  "usage": {
+    "input_tokens": 4034575,
+    "cached_input_tokens": 3869952,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 28478,
+    "reasoning_output_tokens": 7602
+  },
+  "commands": [
+    "\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command '$paths = @('\"'AGENTS.md','docs/collab/SHARED-MEMORY.md','C:/Users/User/PlatoVision-data/evaluation-archive-2026-12-14/README.md','PlatoVision/AimDetector.cpp','PlatoVision/TrajectoryPipeline.cpp','PlatoVision/GameSimulation.cpp','tools/shot_diagnosis.py','C:/Users/User/PlatoVision-data/work-2026-12-16b/astra/strokes.csv','C:/Users/User/PlatoVision-data/work-2026-12-16b/astra/readings.csv','C:/Users/User/PlatoVision-data/work-2026-12-16b/astra/tracks.csv')\nforeach (\"'$p in $paths) { $item = Get-Item -LiteralPath $p; \"$p $($item.Length)\" }\nforeach ($p in $paths[0..2]) { $n=0; Get-Content -LiteralPath $p -Encoding UTF8 | ForEach-Object { $n++; if ($_ -notmatch '\"'0039') { \\\"\"'$n $_\" } } }'",
+    "\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command '$n=0; Get-Content -LiteralPath '\"'docs/collab/SHARED-MEMORY.md' -Encoding UTF8 | ForEach-Object { \"'$n++; if ($n -ge 66 -and $n -lt 270 -and $_ -notmatch '\"'0039' -and \"'$_.Length -gt 0) { \"$n $_\" } }'",
+    "\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command '$files = @('\"'PlatoVision/GameSimulation.cpp','tools/shot_diagnosis.py','PlatoVision/TrajectoryPipeline.cpp','PlatoVision/AimDetector.cpp','C:/Users/User/PlatoVision-data/work-2026-12-16b/astra/strokes.csv','C:/Users/User/PlatoVision-data/work-2026-12-16b/astra/readings.csv','C:/Users/User/PlatoVision-data/work-2026-12-16b/astra/tracks.csv')\nforeach (\"'$f in $files) {\n'\"'--=file=--'\nif (\"'$f -like '\"'*TrajectoryPipeline.cpp') { \"'$t=Get-Content -LiteralPath $f -TotalCount 900 -Encoding UTF8; $t[0..124]; $t[819..899] }\nelseif ($f -like '\"'*AimDetector.cpp') { Select-String -LiteralPath \"'$f -Pattern '\"'\"'^[a-zA-Z_].*'\"\\\\(' -Encoding UTF8 | ForEach-Object { \\\"\"'$($_.LineNumber) $($_.Line)\" } }\nelse { Get-Content -LiteralPath $f -Encoding UTF8 -Raw } }'",
+    "\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command '$a=Get-Content -LiteralPath '\"'PlatoVision/AimDetector.cpp' -Encoding UTF8; \"'$n=0; foreach($line in $a){$n++; if($n -le 714 -and $line -match '\"'(detectGuide\\\\(|\"'^'\"\\\\s{1,6}(void|float|double|bool|int|cv::\\\\w+|[A-Za-z]+)\\\\s+\\\\w+\\\\()'){\\\"\"'$n $line\"} }; '\"'--=file=--'; \"'$a[714..847]; $a[957..($a.Length-1)]'",
+    "\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command \"(Get-Content -LiteralPath 'PlatoVision/AimDetector.cpp' -Encoding UTF8 -TotalCount 683)[433..682]\""
+  ],
+  "error": null,
+  "rollout": "C:\\Users\\User\\.codex\\sessions\\2026\\12\\16\\rollout-2026-12-16T13-27-49-01a27e64-dc5f-7fd3-a948-5b4c28f821e5.jsonl",
+  "quota": {
+    "plan": "plus",
+    "five_hour_percent": [
+      13.0,
+      35.0
+    ],
+    "weekly_percent": [
+      53.0,
+      56.0
+    ]
+  },
+  "verified": {
+    "models": [
+      "gpt-6.3-astra"
+    ],
+    "effort": [
+      "max"
+    ],
+    "sandbox": [
+      "read-only"
+    ]
+  },
+  "seconds": 739.0
+}

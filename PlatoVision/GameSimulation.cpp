@@ -20,8 +20,10 @@ namespace
     constexpr double DIAL_ZERO = 0.0105;
     constexpr double DIAL_NOISE = 0.025, DIAL_EASE = 0.055;
     constexpr double BALL_RESTITUTION = 0.992;
-    constexpr double TOUCH_SWEPT = 39.112;       // centers at the touch, straight from the stroke
-    constexpr double TOUCH_STEP = 39.16;         // centers closer than this at a step's end
+    // Centers at the touch. The game's own ring stands this far from the ball
+    // aimed at (47 strokes), and the struck balls of 53 straight strokes leave
+    // closest to their tracks at 38.8-38.96.
+    constexpr double TOUCH = 38.957;
     constexpr double STRAIGHT_GAIN = 0.00771;    // a stroke whose first event is a ball starts this much faster
     // Follow and draw push the ball along the stroke's line at every step, on
     // the same line after a rail: the path bends. From 15 strokes only.
@@ -136,7 +138,7 @@ GameSimulation::Stroke GameSimulation::play(const TableModel& table, const std::
         for (const auto& pocket : table.pockets)
         {
             const double mouth = (isSide(pocket) ? SIDE_MOUTH : CORNER_MOUTH) * scale;
-            if (std::abs(cv::Point2d(pocket.center).dot(line.normal) - line.offset) < 2.0 * TOUCH_STEP * scale)
+            if (std::abs(cv::Point2d(pocket.center).dot(line.normal) - line.offset) < 2.0 * TOUCH * scale)
                 line.mouths.emplace_back((upright ? pocket.center.y : pocket.center.x) - mouth,
                     (upright ? pocket.center.y : pocket.center.x) + mouth);
         }
@@ -156,7 +158,7 @@ GameSimulation::Stroke GameSimulation::play(const TableModel& table, const std::
         {
             const double behind = line.offset - at.dot(line.normal) - RESTS_BEHIND * scale;
             const double along = line.normal.x != 0.0 ? at.y : at.x;
-            if (behind > 0.0 && behind <= 0.5 * TOUCH_STEP * scale && onCushion(line, along))
+            if (behind > 0.0 && behind <= 0.5 * TOUCH * scale && onCushion(line, along))
                 at += line.normal * behind;
         }
         return at;
@@ -182,7 +184,7 @@ GameSimulation::Stroke GameSimulation::play(const TableModel& table, const std::
     }
     for (std::size_t i = 0; i < balls.size(); ++i)
         if (static_cast<int>(i) != cueIndex && balls[i].radius > 0.0f)
-            if (const auto touch = reach(cue.at, way * (2.0 * (field.width + field.height)), resting[i], TOUCH_SWEPT * scale))
+            if (const auto touch = reach(cue.at, way * (2.0 * (field.width + field.height)), resting[i], TOUCH * scale))
                 stroke.straight = stroke.straight || *touch * 2.0 * (field.width + field.height) < toRail;
 
     const double launch = launchStep(charge) * scale * (stroke.straight ? 1.0 + STRAIGHT_GAIN : 1.0);
@@ -282,14 +284,14 @@ GameSimulation::Stroke GameSimulation::play(const TableModel& table, const std::
                 if (static_cast<int>(i) != cueIndex && static_cast<int>(i) != struck && balls[i].radius > 0.0f)
                 {
                     const cv::Point2d line = resting[i] - ball->at;
-                    const double reachable = room + TOUCH_STEP * scale;
+                    const double reachable = room + TOUCH * scale;
                     if (std::abs(line.x) < reachable && std::abs(line.y) < reachable)
-                        room = (std::min)(room, cv::norm(line) - TOUCH_STEP * scale);
+                        room = (std::min)(room, cv::norm(line) - TOUCH * scale);
                 }
             least = (std::min)(least, room / cv::norm(ball->step));
         }
         if (struck >= 0 && (cue.moving || object.moving))
-            least = (std::min)(least, (cv::norm(object.at - cue.at) - TOUCH_STEP * scale) /
+            least = (std::min)(least, (cv::norm(object.at - cue.at) - TOUCH * scale) /
                 ((cue.moving ? cv::norm(cue.step) : 0.0) + (object.moving ? cv::norm(object.step) : 0.0)));
         return static_cast<int>(std::floor((std::max)(0.0, least)));
     };
@@ -311,7 +313,7 @@ GameSimulation::Stroke GameSimulation::play(const TableModel& table, const std::
                 std::optional<std::pair<double, int>> first;
                 for (int i = 0; i < static_cast<int>(balls.size()); ++i)
                     if (i != cueIndex && balls[i].radius > 0.0f)
-                        if (const auto share = reach(cue.at, cue.step, resting[i], TOUCH_SWEPT * scale))
+                        if (const auto share = reach(cue.at, cue.step, resting[i], TOUCH * scale))
                             if (!first || *share < first->first)
                                 first = std::pair{*share, i};
                 if (first && (!pocket || first->first < pocket->first))
@@ -343,7 +345,7 @@ GameSimulation::Stroke GameSimulation::play(const TableModel& table, const std::
         if (cue.moving && struck < 0)
         {
             int nearest = -1;
-            double least = TOUCH_STEP * scale;
+            double least = TOUCH * scale;
             for (int i = 0; i < static_cast<int>(balls.size()); ++i)
                 if (i != cueIndex && balls[i].radius > 0.0f)
                 {
@@ -363,12 +365,12 @@ GameSimulation::Stroke GameSimulation::play(const TableModel& table, const std::
                     {
                         const cv::Point2d line = resting[i] - ball->at;
                         const double gap = cv::norm(line);
-                        if (gap < TOUCH_STEP * scale && line.dot(ball->step) > 0.0)
+                        if (gap < TOUCH * scale && line.dot(ball->step) > 0.0)
                             finish(*ball, CollisionType::Ball, -unit(line), i, step);
                     }
             // The two can meet again, off a rail.
             const cv::Point2d line = object.at - cue.at;
-            if (!cue.done && !object.done && cv::norm(line) < TOUCH_STEP * scale &&
+            if (!cue.done && !object.done && cv::norm(line) < TOUCH * scale &&
                 (cue.step - object.step).dot(line) > 0.0 && step > stroke.cue.events.back().step + 1)
             {
                 finish(cue, CollisionType::Ball, -unit(line), struck, step);
@@ -390,7 +392,7 @@ GameSimulation::Stroke GameSimulation::play(const TableModel& table, const std::
                 {
                     // A pocket's mouth: into the pocket, or the path ends
                     // there. What the jaws do with the ball is not known.
-                    const cv::Point2d on = unit(ball->step) * (4.0 * TOUCH_STEP * scale);
+                    const cv::Point2d on = unit(ball->step) * (4.0 * TOUCH * scale);
                     int into = -1;
                     for (int i = 0; i < static_cast<int>(table.pockets.size()) && into < 0; ++i)
                         if (reach(ball->at, on, table.pockets[i].center, (isSide(table.pockets[i]) ? SIDE_REACH : CORNER_REACH) * scale))

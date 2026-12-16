@@ -153,6 +153,7 @@
     <ClCompile Include="VideoReplay.cpp" />
     <ClCompile Include="TrajectoryPipeline.cpp" />
     <ClCompile Include="GameSimulation.cpp" />
+    <ClCompile Include="PreciseAim.cpp" />
     <ClCompile Include="StrokePredictions.cpp" />
     <ClCompile Include="PhysicsEngine.cpp" />
     <ClCompile Include="AimDetector.cpp" />
@@ -189,6 +190,7 @@
     <ClInclude Include="VideoReplay.h" />
     <ClInclude Include="TrajectoryPipeline.h" />
     <ClInclude Include="GameSimulation.h" />
+    <ClInclude Include="PreciseAim.h" />
     <ClInclude Include="StrokePredictions.h" />
     <ClInclude Include="PhysicsEngine.h" />
     <ClInclude Include="PocketDetector.h" />

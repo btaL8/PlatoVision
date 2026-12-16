@@ -750,15 +750,15 @@ def direction_deg(a, b):
     return math.degrees(math.atan2(b[1] - a[1], b[0] - a[0])) % 360.0
 
 
-def discover(out):
-    """Every match in `out`, from its folder, its ZIP or both (same content counts once)."""
+def discover(out, skip=()):
+    """Every match in `out`, from its folder, its ZIP or both (same content counts once); those to `skip` stay closed."""
     out = Path(out)
     found = {}
     if not out.is_dir():
         return found
     for path in sorted(out.iterdir()):
         n = match_number(path.name)
-        if n is None or path.name.startswith("."):
+        if n is None or n in skip or path.name.startswith("."):
             continue
         if path.is_dir() and (path / "match.json").exists():
             files, source = folder_files(path), "folder"

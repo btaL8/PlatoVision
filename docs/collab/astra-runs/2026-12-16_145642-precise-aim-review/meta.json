@@ -1,0 +1,47 @@
+{
+  "task": "precise-aim-review",
+  "model": "gpt-6.3-astra",
+  "effort": "max",
+  "resume": "01a27e64-dc5f-7fd3-a948-5b4c28f821e5",
+  "git_head": "acc6a2a",
+  "git_dirty": true,
+  "ok": true,
+  "started": "2026-12-16_145642",
+  "exit_code": 0,
+  "thread_id": "01a27e64-dc5f-7fd3-a948-5b4c28f821e5",
+  "usage": {
+    "input_tokens": 5387650,
+    "cached_input_tokens": 5165915,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 41469,
+    "reasoning_output_tokens": 13170
+  },
+  "commands": [
+    "\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command '$mem='\"'docs/collab/SHARED-MEMORY.md'\n\"'$meminfo=Get-Item -LiteralPath $mem\n\"$($meminfo.Length) bytes\"\n$n=0\nGet-Content -LiteralPath $mem -Encoding UTF8 | ForEach-Object { $n++; if ($_ -notmatch '\"'0039' -and (\"'$meminfo.Length -ne 33389 -or $n -le 4 -or ($n -ge 222 -and $n -le 241) -or $n -eq 256)) { \"$n $_\" } }\n$paths=@('\"'PlatoVision/PreciseAim.cpp','PlatoVision/PreciseAim.h','PlatoVision/TrajectoryPipeline.cpp','tools/shot_diagnosis.py','C:/Users/User/PlatoVision-data/work-2026-12-16b/astra2/results.txt','C:/Users/User/PlatoVision-data/work-2026-12-16b/astra2/engine.diff','C:/Users/User/PlatoVision-data/work-2026-12-16b/astra2/diagnosis.diff')\nforeach (\"'$p in $paths) {\n'\"'--filediv--'\nif (Test-Path -LiteralPath \"'$p) {\nif ($p -like '\"'*TrajectoryPipeline.cpp') { \"'$out=$false; $n=0; Get-Content -LiteralPath $p -Encoding UTF8 | ForEach-Object { $n++; if ($_ -match '\"'TrajectoryPipeline::(placeBall|readPrecisely)\\\\(') { \"'$out=$true }; if ($out){ \"$n $_\" }; if ($_ -match '\"'\"'^'\"\\\\}') { \"'$out=$false } } }\nelse {Get-Content -LiteralPath $p -Encoding UTF8 -Raw}\n}}'"
+  ],
+  "error": null,
+  "rollout": "C:\\Users\\User\\.codex\\sessions\\2026\\12\\16\\rollout-2026-12-16T13-27-49-01a27e64-dc5f-7fd3-a948-5b4c28f821e5.jsonl",
+  "quota": {
+    "plan": "plus",
+    "five_hour_percent": [
+      42.0,
+      48.0
+    ],
+    "weekly_percent": [
+      57.0,
+      58.0
+    ]
+  },
+  "verified": {
+    "models": [
+      "gpt-6.3-astra"
+    ],
+    "effort": [
+      "max"
+    ],
+    "sandbox": [
+      "read-only"
+    ]
+  },
+  "seconds": 360.3
+}
