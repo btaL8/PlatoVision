@@ -748,10 +748,10 @@ def main(argv=None):
     parser.add_argument("--engine", default=str(Path("x64") / "Release" / "PlatoVision.exe"))
     parser.add_argument("--matches", type=int, nargs="*")
     parser.add_argument("--all", action="store_true", help="also the matches already diagnosed")
-    args = parser.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
+    args = parser.parse_args(argv)
     engine = Engine(args.engine)
     if not engine.works:
         print(f"Warning: {args.engine} is missing; causes are named from the geometry alone.", file=sys.stderr)

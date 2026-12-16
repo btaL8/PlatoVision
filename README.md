@@ -117,3 +117,8 @@ recording. `shot_outcome_check` compares recorded games with the prediction at t
 shot: the object ball's direction after a ball contact, and where the cue ball stops on
 cushion-only shots. The `reference_shot_predictions` test fails
 if any of the recorded reference shots is predicted differently.
+
+`tools/shot_diagnosis.py` compares every owner stroke of the matches in `MatchLogs` with the line shown
+before it and with the line the current engine draws: where they first part, by how much and the likeliest
+cause. The launcher runs it after each recorded session; it writes to `MatchLogs/تشخيص` and only measures.
+`PlatoVision --predict-strokes <in.csv> <out.csv>` plays strokes through the live program's own engine.

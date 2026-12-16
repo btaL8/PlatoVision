@@ -1,6 +1,8 @@
 """The automatic diagnosis of a match (tools/shot_diagnosis.py), on made-up strokes whose fault is known."""
 import json
 import math
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -109,6 +111,11 @@ class Measure(unittest.TestCase):
 
 
 class Runs(unittest.TestCase):
+    def test_help_is_written_to_a_file_too(self):
+        got = subprocess.run([sys.executable, sd.__file__, "--help"], capture_output=True,
+                             env={**os.environ, "PYTHONIOENCODING": "cp1252"})
+        self.assertEqual(got.returncode, 0, got.stderr[-200:])
+
     def test_a_match_is_diagnosed_again_only_by_another_engine(self):
         with tempfile.TemporaryDirectory() as folder:
             match = Path(folder) / "قيم-0001"
