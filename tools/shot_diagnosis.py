@@ -10,9 +10,10 @@ For every owner stroke («دورك» badge settled) of the matches in MatchLogs:
 The first point where a ball leaves its line is found frame by frame, with its size and place. Its cause is
 looked for by playing the stroke again with the aim and the charge a little off: a change as small as the
 readings' own error that puts the line on the balls says the stroke was sensitive (most often on the edge of a
-step of the game, which this does not prove); a larger one names the aim or the charge; none means the laws or
-the contact. The balls stand where the tracks saw them at rest before the stroke, not where the live detector
-did; a ball lost within 110 px of a pocket counts as potted.
+step of the game, which this does not prove); a larger one names the aim or the charge; none leaves the balls'
+centers, the spin, the laws and the contact, which are not told apart. The struck ball stands where the line
+was drawn from, the others where the tracks saw them at rest before the stroke; a ball lost within 110 px of a
+pocket counts as potted, and one whose track was lost is not measured.
 
 This only measures. It writes to MatchLogs/تشخيص and never to a profile, a law or the live learning. Match 39
 is held out of the totals (kept for a final check, 2026-12-14). Only the standard library is needed.
@@ -32,7 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import match_logs as ml  # noqa: E402
 
 FOLDER = "تشخيص"
-FORMAT = "shot-diagnosis-v1"
+FORMAT = "shot-diagnosis-v2"
 HELD_OUT = {39}
 TOLERANCE = 6.0            # px off the line; a resting ball is read to 1 px, a fast one to 2-3
 STRUCK_TOLERANCE = 10.0    # the struck ball, half a ball's radius
@@ -54,7 +55,7 @@ CAUSES = {
     "rail": "ارتداد البيضاء",
     "before": "البيضاء قبل أي حدث",
     "small": "فرق زاوية صغير (≤2°) كبر مع المسافة",
-    "contact": "التصادم بين الكرتين",
+    "contact": "التصادم أو مراكز الكرات أو السبين (لا يفسّره الاتجاه ولا الشحن)",
     "struck_rail": "ارتداد الكرة المستهدفة",
     "travel": "مسافة التوقف",
     "pocket": "فم الجيب",
@@ -100,11 +101,11 @@ def walk(line, points):
 
 
 def first_deviation(walked, tolerance=TOLERANCE):
-    """The first of three readings in a row (or of the last ones) off the line by more than `tolerance`."""
+    """The first of three readings in a row (or of the last two) off the line by more than `tolerance`."""
     p = walked["points"]
     for i in range(len(p)):
         run = p[i:i + 3]
-        if len(run) >= min(3, len(p)) and len(run) >= 2 and all(q["pixels"] > tolerance for q in run):
+        if len(run) >= 2 and all(q["pixels"] > tolerance for q in run):
             return dict(p[i])
     return None
 
@@ -178,7 +179,7 @@ def cause_of(tried, first, same_ball, tracked):
         else:
             found["kind"] = "aim" if abs(best.aim_deg) / AIM_SIGMA >= abs(best.charge_percent) / CHARGE_SIGMA else "charge"
         return found
-    if not same_ball:
+    if same_ball is False:
         return {"kind": "other_ball"}
     if first["ball"] == "cue":
         return {"kind": "rail" if first["rails"] else "before", "rail": first["rails"]}
@@ -262,6 +263,37 @@ def came_near(cue, x, y, reach=2 * 20.4 + 12.0):
     return False
 
 
+def until_touch(cue, x, y):
+    """The cue ball's readings up to the one nearest the ball it struck, which stood at (x, y)."""
+    last = range(max(0, len(cue) - 4), len(cue))
+    nearest = min(last, key=lambda i: math.hypot(cue[i][1] - x, cue[i][2] - y), default=None)
+    return cue if nearest is None else cue[:nearest + 1]
+
+
+def at_drawn_touch(line, cue):
+    """The cue ball's reading nearest the end of its line, of those that had run about as far (None: it never had)."""
+    length = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(line, line[1:]))
+    # Between two readings a rail's corner is cut.
+    short = 100.0 + 40.0 * sum(p[2] == "wall" for p in line)
+    last, run, best = line[0][:2], 0.0, None
+    for i, (_, x, y) in enumerate(cue):
+        run, last = run + math.hypot(x - last[0], y - last[1]), (x, y)
+        off = math.hypot(x - line[-1][0], y - line[-1][1])
+        if length - short < run < length + 100.0 and (best is None or off < best[0]):
+            best = (off, i)
+    return None if best is None else best[1]
+
+
+def ran_past(line, cue):
+    """Did the cue ball, with these readings after it was at the drawn touch, run on as if no ball stood there?"""
+    (x0, y0), (x1, y1) = line[-2][:2], line[-1][:2]
+    n = math.hypot(x1 - x0, y1 - y0)
+    if n <= 0:
+        return False
+    ux, uy = (x1 - x0) / n, (y1 - y0) / n
+    return any((x - x1) * ux + (y - y1) * uy > 60.0 and abs((x - x1) * uy - (y - y1) * ux) < 20.0 for _, x, y in cue)
+
+
 def observed(tracks, ends, m):
     """The stroke's tracks: the cue ball to its first ball, the ball it struck and where that went."""
     shots, balls, positions = tracks
@@ -301,7 +333,7 @@ def observed(tracks, ends, m):
             near = math.hypot(last[1] - POCKETS[j][0], last[2] - POCKETS[j][1])
             out["hit"]["end"] = {"state": "pocket" if near < 110 else "lost", "pocket": j if near < 110 else None,
                                  "x": last[1], "y": last[2]}
-        out["cue_to_hit"] = [p for p in moving if p[0] <= still + 0.001]
+        out["cue_to_hit"] = until_touch([p for p in moving if p[0] <= still + 0.001], x, y)
         gap = [b[0] - a[0] for a, b in zip(out["cue_to_hit"], out["cue_to_hit"][1:])]
         out["tracked"] = len(out["cue_to_hit"]) >= 3 and max(gap, default=0.0) < 0.35
     else:
@@ -320,12 +352,20 @@ def measure(line, seen):
         to_ball.append(p)
         if p[2] == "ball":
             break
-    walked = walk(to_ball, seen["cue_to_hit"])
+    struck, way, after = line["struck"], seen["cue_to_hit"], []
+    if hit is None and struck:
+        touch = at_drawn_touch(to_ball, way)
+        if touch is not None:
+            way, after = way[:touch + 1], way[touch + 1:]
+    walked = walk(to_ball, way)
     r["cue_px"], r["cue_first"] = round(walked["worst"], 1), first_deviation(walked)
-    struck = line["struck"]
     if hit is None:
-        # Followed to the drawn ball, which no track shows moving: met as drawn, its way not measured.
-        r["same_ball"] = not struck or (r["cue_first"] is None and ended_before(walked, 60.0))
+        # No track shows a ball moving. Followed to the drawn one, it was met as drawn and its way not
+        # measured; run on over its place, it was missed; else which ball was struck is not known.
+        if not struck:
+            r["same_ball"] = True
+        elif r["cue_first"] is None:
+            r["same_ball"] = False if ran_past(to_ball, after) else True if ended_before(walked, 60.0) else None
         return r
     if not struck and ended_before(walked):
         # The guide is drawn over a limited number of rails: the ball was met beyond its end.
@@ -412,8 +452,9 @@ def stroke_row(key, line, m, seen, aim_deg=0.0, charge_percent=0.0):
         p = moved_charge(p, charge_percent)
     others = [(x, y) for x, y in seen["others"] if math.hypot(x - x0, y - y0) > 30.0]
     target = line["struck"][0] if line["struck"] else None
-    if seen["hit"]:
-        target = (seen["hit"]["x"], seen["hit"]["y"])
+    hit = seen["hit"]
+    if hit and (target is None or math.hypot(target[0] - hit["x"], target[1] - hit["y"]) > 12.0):
+        target = (hit["x"], hit["y"])
     if target is None:
         target = others[0] if others else (0.0, 0.0)
     rest = [o for o in others if math.hypot(o[0] - target[0], o[1] - target[1]) > 12.0]
@@ -451,7 +492,7 @@ def struck_error(r, seen):
 
 
 def is_wrong(r):
-    return (not r["same_ball"] or r["cue_first"] is not None or r["struck_first"] is not None or
+    return (r["same_ball"] is False or r["cue_first"] is not None or r["struck_first"] is not None or
             r["pocket_ok"] is False or (r["struck_deg"] is not None and abs(r["struck_deg"]) > GOOD_DEGREES))
 
 
@@ -524,7 +565,7 @@ def diagnose(entry, engine):
     for i, stroke in enumerate(result["strokes"]):
         judged = stroke["now"] or stroke["shown"]
         if not stroke["wrong"]:
-            stroke["cause"] = {"kind": "ok"}
+            stroke["cause"] = {"kind": "tracking" if judged["same_ball"] is None else "ok"}
             continue
         seen = found[i][4]
         if judged["cue_first"]:
@@ -552,8 +593,11 @@ def diagnose(entry, engine):
 # ---- reports ----
 
 def quantile(v, q):
-    v = sorted(v)
-    return v[min(len(v) - 1, int(q * len(v)))] if v else None
+    if not v:
+        return None
+    v, at = sorted(v), q * (len(v) - 1)
+    low = int(at)
+    return v[low] + (at - low) * (v[min(low + 1, len(v) - 1)] - v[low])
 
 
 def numbers(strokes, which):
@@ -563,7 +607,10 @@ def numbers(strokes, which):
     drawn_in = [r for r in pots if r["drawn_pocket"] >= 0]
     return {"strokes": len(rows), "measured": len(e), "median_deg": quantile(e, 0.5), "p90_deg": quantile(e, 0.9),
             "over_10deg": sum(v > 10 for v in e), "under_2deg": sum(v <= 2 for v in e),
-            "other_ball": sum(not r["same_ball"] for r in rows),
+            "other_ball": sum(r["same_ball"] is False for r in rows),
+            "not_measured": sum(r["same_ball"] is None for r in rows),
+            # The ball as drawn, or none, but no direction to compare.
+            "no_direction": sum(r["same_ball"] is True and r["struck_deg"] is None for r in rows),
             "cue_off": sum(r["cue_first"] is not None for r in rows),
             "pocket_verdicts": len(pots), "pocket_right": sum(r["pocket_ok"] for r in pots),
             "drawn_in": len(drawn_in), "drawn_in_right": sum(r["pocket_ok"] for r in drawn_in)}
@@ -573,6 +620,7 @@ def numbers_text(n):
     show = lambda v: ml.NOT_MEASURED if v is None else f"{v:.1f}°"  # noqa: E731
     return (f"{n['strokes']} ضربة؛ اتجاه الكرة المستهدفة: وسيط {show(n['median_deg'])}، p90 {show(n['p90_deg'])}، "
             f"≤2° {n['under_2deg']} من {n['measured']}، >10° {n['over_10deg']}؛ كرة أخرى {n['other_ball']}؛ "
+            f"غير مقاس {n['not_measured']}؛ الكرة صحيحة بلا اتجاه مقاس {n['no_direction']}؛ "
             f"حكم الجيب الصحيح {n['pocket_right']} من {n['pocket_verdicts']} (رُسم داخلًا {n['drawn_in']}، دخل {n['drawn_in_right']})")
 
 
@@ -645,7 +693,8 @@ td,th{border:1px solid #d7ddd8;padding:5px 8px;text-align:right;font-size:13.5px
 .stroke{background:#fff;border:1px solid #d7ddd8;padding:10px}.stroke p{margin:4px 0}.ok{color:#2b7a4b}.bad{color:#b3371f}
 .key span{margin-inline-end:16px}"""
 KEY = ('<p class="key"><span>أبيض/أصفر متصل: خط النسخة الحالية</span><span>متقطع: الخط المسجّل قبل الضربة</span>'
-       '<span>نقاط زرقاء: البيضاء فعليًا</span><span>نقاط حمراء: المستهدفة فعليًا</span><span>دائرة بنفسجية: أول انحراف</span></p>')
+       '<span>نقاط زرقاء: البيضاء فعليًا</span><span>نقاط حمراء: المستهدفة فعليًا</span><span>دائرة بنفسجية: أول انحراف</span>'
+       '<span>«النسخة الحالية» تُلعب على مواقع الكرات في المسارات، فلا يظهر فيها أثر كرة قرأها البرنامج خطأً وقتها</span></p>')
 
 
 def table(rows, head):
@@ -655,7 +704,7 @@ def table(rows, head):
 
 def severity(stroke):
     r = stroke["now"] or stroke["shown"]
-    return (stroke["wrong"], (r["pocket_ok"] is False) * 8 + (not r["same_ball"]) * 20 + min(30.0, abs(r["struck_deg"] or 0.0)))
+    return (stroke["wrong"], (r["pocket_ok"] is False) * 8 + (r["same_ball"] is False) * 20 + min(30.0, abs(r["struck_deg"] or 0.0)))
 
 
 def page(title, strokes, left_out, pictures=True):
@@ -695,6 +744,9 @@ def write_totals(folder):
     strokes, left = [], Counter()
     matches = []
     for path in sorted(folder.glob(f"{ml.PREFIX}*.json")):
+        number = path.stem[len(ml.PREFIX):]
+        if number.isdigit() and not counts_in_totals(int(number)):
+            continue
         result = json.loads(path.read_text(encoding="utf-8"))
         if result.get("format") != FORMAT or not counts_in_totals(result["match"]):
             continue
@@ -724,7 +776,9 @@ def run(out, engine, only=None, everything=False):
     folder = out / FOLDER
     folder.mkdir(parents=True, exist_ok=True)
     made = []
-    for n, entry in sorted(ml.discover(out).items()):
+    # The held-out match is opened only when asked for by its number.
+    skip = HELD_OUT - set(only or ())
+    for n, entry in sorted(ml.discover(out, skip).items()):
         target = folder / f"{entry['info']['name']}.json"
         if only and n not in only:
             continue

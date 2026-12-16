@@ -112,6 +112,12 @@ namespace
         return inside ? float(white) / float(inside) : 0.0f;
     }
 
+    // A ball's disk in the color of the dark: no white is left there.
+    void paintOut(cv::Mat& frame, cv::Point2f center, float radius)
+    {
+        cv::circle(frame, center, cvRound(1.05f * radius), {}, cv::FILLED);
+    }
+
     float speedOf(const Track& t)
     {
         const auto& s = t.samples;
@@ -140,6 +146,9 @@ int main(int argc, char** argv)
     std::vector<DetectedBall> resting;
     cv::Mat restingFrame, background;
     std::optional<cv::Point2f> restCue;
+    // A cue ball seen once away from its rest spot: the first frame of a
+    // stroke, or the ball put somewhere else. The next frame tells.
+    std::optional<std::pair<double, cv::Point2f>> away;
     std::vector<float> radii;
     std::optional<float> power;
     double powerTime = -1.0;
@@ -174,6 +183,7 @@ int main(int argc, char** argv)
         inShot = false;
         resting.clear();
         restCue.reset();
+        away.reset();
     };
 
     const auto frames = decodeRecording(argv[1], [&](cv::Mat& frame, std::chrono::microseconds media)
@@ -249,7 +259,11 @@ int main(int argc, char** argv)
             if (!cueMoved && restCue && whiteShare(frame, *restCue, radius) < 0.5f)
             {
                 const float reach = 7.0f * float(table.height) * float(now - restTime) + 1.5f * radius;
-                if (const auto white = detector.trackCue(frame, table, {*restCue, radius, 1.0f, true}, reach))
+                cv::Mat alone = frame.clone();
+                for (const auto& b : resting)
+                    if (!b.isCueBall)
+                        paintOut(alone, b.center, radius);
+                if (const auto white = detector.trackCue(alone, table, {*restCue, radius, 1.0f, true}, reach))
                     if (whiteShare(frame, white->center, radius) >= 0.8f && cv::norm(white->center - *restCue) > 0.5 * radius)
                     {
                         cueMoved = true;
@@ -261,6 +275,16 @@ int main(int argc, char** argv)
                 // The rest spot must hold the white ball, not the stick's tip.
                 if (!cueNow || cueMoving || whiteShare(frame, *cueNow, radius) < 0.8f)
                     return true;
+                // On a stroke's first frame the stick's tip can cover the rest
+                // spot, and the ball in flight was taken for a ball at rest:
+                // the track then began 50 px late (قيم-0049 at 6.91 s).
+                if (restCue && cv::norm(*cueNow - *restCue) > 0.5 * radius &&
+                    (!away || cv::norm(*cueNow - away->second) > 0.15 * radius))
+                {
+                    away = std::pair{now, *cueNow};
+                    return true;
+                }
+                away.reset();
                 // The still layout: the measured cue ball and every other
                 // detection that is not the stick read as a ball.
                 const auto bounds = ReboundCalibration::contactBounds(table).measured;
@@ -414,48 +438,79 @@ int main(int argc, char** argv)
             t.lastSeen = now;
             std::printf("pos,%d,%d,%.6f,%.3f,%.3f,%c\n", shotId, t.id, now, position.x, position.y, circle ? 'h' : 'b');
         };
-        // The launch frame: the measured cue ball.
+        // The launch frame: the measured cue ball, after the frame before it
+        // when that already saw the ball away from its rest spot.
         if (launch == now)
             for (int ti = 0; ti < int(tracks.size()); ++ti)
                 if (tracks[ti].cue && cueAtLaunch)
+                {
+                    if (away && now - away->first < 0.1 && cv::norm(*cueAtLaunch - away->second) > 0.5 * radius)
+                    {
+                        tracks[ti].samples.push_back(*away);
+                        std::printf("pos,%d,%d,%.6f,%.3f,%.3f,h\n", shotId, tracks[ti].id, away->first, away->second.x, away->second.y);
+                    }
                     record(ti, *cueAtLaunch, true);
+                }
 
+        // A striped ball at rest with its white side up is as white as the cue
+        // ball, and the search for the one white disk stopped on it: from the
+        // frame the search reached it the cue ball was lost (14 strokes of
+        // قيم-0048 and قيم-0049). Balls still at rest are painted out of it.
+        cv::Mat cueFrame = frame.clone();
+        for (const auto& t : tracks)
+            if (!t.cue && (t.samples.empty() || cv::norm(t.samples.back().second - t.rest) < 0.3 * radius))
+                paintOut(cueFrame, t.rest, radius);
+        const auto cueSeen = [&]
+        {
+            for (std::size_t ti = 0; ti < tracks.size(); ++ti)
+                if (tracks[ti].cue)
+                    return bool(seen[ti]);
+            return false;
+        };
+
+        // The cue ball first, near and then wide: nothing else may claim it.
+        const auto near = [&](const Track& t, bool wide)
+        {
+            // Near: where the motion puts it, allowing a full stop or
+            // reversal. Wide: anywhere the fastest shot could take it.
+            const double since = now - (t.samples.empty() ? launch : t.samples.back().first);
+            return std::pair{wide ? (t.samples.empty() ? t.rest : t.samples.back().second) : predict(t, now),
+                wide ? 1.5f * radius + fastest * float(since) : 1.5f * radius + speedOf(t) * float(since)};
+        };
+        for (const bool wide : {false, true})
+            for (int ti = 0; ti < int(tracks.size()); ++ti)
+            {
+                const auto& t = tracks[ti];
+                if (!t.cue || t.lost || seen[ti])
+                    continue;
+                const auto [center, gate] = near(t, wide);
+                if (const auto white = detector.trackCue(cueFrame, table, {center, radius, 1.0f, true}, gate))
+                    if (whiteShare(frame, white->center, radius) >= cueWhiteShare)
+                        // The rest position is the outline center (the
+                        // pipeline's measured cue); so is every sample.
+                        record(ti, TrajectoryPrecision::trackedCueCenter(frame, *white, radius), false);
+            }
         for (const bool wide : {false, true})
         {
             std::vector<Found> found;
             for (int ti = 0; ti < int(tracks.size()); ++ti)
             {
                 const auto& t = tracks[ti];
-                if (t.lost || seen[ti])
+                if (t.cue || t.lost || seen[ti])
                     continue;
-                const auto last = t.samples.empty() ? t.rest : t.samples.back().second;
-                const double since = now - (t.samples.empty() ? launch : t.samples.back().first);
-                // Near: where the motion puts it, allowing a full stop or
-                // reversal. Wide: anywhere the fastest shot could take it.
-                const auto center = wide ? last : predict(t, now);
-                const float gate = wide ? 1.5f * radius + fastest * float(since)
-                                        : 1.5f * radius + speedOf(t) * float(since);
-                if (t.cue)
-                {
-                    DetectedBall from{center, radius, 1.0f, true};
-                    if (const auto white = detector.trackCue(frame, table, from, gate))
-                        if (!isClaimed(white->center) && whiteShare(frame, white->center, radius) >= cueWhiteShare)
-                        {
-                            // The rest position is the outline center (the
-                            // pipeline's measured cue); so is every sample.
-                            const auto at = TrajectoryPrecision::trackedCueCenter(frame, *white, radius);
-                            found.push_back({ti, at, false, float(cv::norm(at - center))});
-                        }
-                    continue;
-                }
+                const auto [center, gate] = near(t, wide);
                 std::optional<Found> best;
                 for (const auto& c : candidates)
                 {
                     const float d = float(cv::norm(c.center - center));
                     if (d > gate || isClaimed(c.center))
                         continue;
+                    // A white candidate is the cue ball, its stick's ferrule or
+                    // a striped ball's white side: the last only where the
+                    // cue ball was found elsewhere, or where the ball lay white.
                     const auto color = meanColor(frame, c.center, radius);
-                    if (isWhite(color) || (wide && colorDistance(color, t.color) > 45.0f))
+                    if ((isWhite(color) && !cueSeen() && !(isWhite(t.color) && cv::norm(c.center - t.rest) < 0.3 * radius)) ||
+                        (wide && colorDistance(color, t.color) > 45.0f))
                         continue;
                     // A circle is the precise center; prefer it over a
                     // change blob at about the same place.
