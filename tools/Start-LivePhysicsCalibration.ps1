@@ -2,7 +2,9 @@ param(
     [string]$Python = "python.exe",
     [string]$Engine = "x64\Release\PlatoVision.exe",
     # Also save the phone video to recordings\<date>_<time>.mp4.
-    [switch]$Record
+    [switch]$Record,
+    # Show the helps on every turn, not only on your own.
+    [switch]$AllTurns
 )
 
 $ErrorActionPreference = "Stop"
@@ -64,6 +66,9 @@ try {
         if ($Record) {
             $recording = Join-Path "recordings" ("{0:yyyy-MM-dd_HH-mm-ss}.mp4" -f (Get-Date))
             $engineArguments += @("--record", $recording)
+        }
+        if ($AllTurns) {
+            $engineArguments += "--all-turns"
         }
         & $enginePath @engineArguments
         $engineResult = $LASTEXITCODE

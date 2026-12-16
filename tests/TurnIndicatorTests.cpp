@@ -431,3 +431,152 @@ TEST(live_learning_learns_only_from_the_owners_shots)
     CHECK(contactsLearned(TurnOwner::Other) == 0);
     CHECK(contactsLearned(TurnOwner::Unknown) == 0);
 }
+
+namespace
+{
+    // The badge of a 1v1 match and the opponent's ring, as read from recorded frames.
+    const TurnReading myBadge{TurnOwner::Mine, 13400, {628, 130, 195, 168}};
+    const TurnReading otherRing{TurnOwner::Other, 4200, {290, 130, 118, 118}};
+    const TurnReading noRing{};
+
+    // Frames every 25 ms, as live analysis gives them. The last answer.
+    bool feed(TurnGate& gate, double& time, int frames, const TurnReading& reading)
+    {
+        bool shown = false;
+        for (int i = 0; i < frames; ++i)
+            shown = gate.observe(time += 0.025, reading);
+        return shown;
+    }
+}
+
+TEST(help_shows_on_my_turn_only)
+{
+    TurnGate gate;
+    double time = 10.0;
+    CHECK(!gate.mine());
+    CHECK(!feed(gate, time, 40, noRing));
+    CHECK(!feed(gate, time, 40, otherRing));
+    CHECK(feed(gate, time, 40, myBadge));
+    CHECK(gate.mine());
+    CHECK(!feed(gate, time, 3, otherRing));
+    CHECK(!gate.mine());
+}
+
+TEST(help_stays_away_until_my_turn_is_sure)
+{
+    // قيم-0031 at 409.69 s: two frames of the badge while the turn passed.
+    TurnGate gate;
+    double time = 10.0;
+    feed(gate, time, 20, otherRing);
+    CHECK(!feed(gate, time, 2, myBadge));
+    CHECK(!feed(gate, time, 20, otherRing));
+    // And it comes within a fifth of a second once the badge stands.
+    CHECK(feed(gate, time, 8, myBadge));
+}
+
+TEST(help_goes_with_the_first_reading_without_my_badge)
+{
+    // The phone sends nothing while nothing moves: a help kept for one more
+    // reading could stay for as long as the other player thinks.
+    for (const auto& reading : {otherRing, noRing})
+    {
+        TurnGate gate;
+        double time = 10.0;
+        CHECK(feed(gate, time, 40, myBadge));
+        CHECK(!feed(gate, time, 1, reading));
+        CHECK(!gate.mine());
+        // And it has to settle again.
+        CHECK(!feed(gate, time, 2, myBadge));
+        CHECK(feed(gate, time, 8, myBadge));
+    }
+}
+
+TEST(help_hides_at_once_when_the_stream_stood_still_and_the_turn_passed)
+{
+    // The phone sends no frames while nothing moves: what stood before says
+    // nothing about the first frame after.
+    TurnGate gate;
+    double time = 10.0;
+    feed(gate, time, 40, myBadge);
+    time += 3.0;
+    CHECK(!feed(gate, time, 1, otherRing));
+    feed(gate, time, 40, myBadge);
+    time += 3.0;
+    CHECK(feed(gate, time, 1, myBadge));
+}
+
+TEST(a_phone_notice_over_the_ring_leaves_my_turn)
+{
+    // قيم-0040 at 421.8 s: a notice covered the ring for 2.2 s and left the
+    // badge's word under it, read as another player's ring.
+    TurnGate gate;
+    double time = 10.0;
+    feed(gate, time, 40, myBadge);
+    const TurnReading word{TurnOwner::Other, 9000, {628, 238, 195, 60}};
+    CHECK(feed(gate, time, 90, word));
+    CHECK(feed(gate, time, 10, myBadge));
+    CHECK(!feed(gate, time, 3, otherRing));
+    // The same part is nobody's turn where my badge was not seen before it.
+    TurnGate fresh;
+    CHECK(!feed(fresh, time, 90, word));
+    // Nor for longer than a notice stays.
+    TurnGate stuck;
+    CHECK(feed(stuck, time, 40, myBadge));
+    CHECK(!feed(stuck, time, 400, word));
+}
+
+TEST(a_clock_that_goes_back_starts_the_turn_anew)
+{
+    TurnGate gate;
+    double time = 10.0;
+    feed(gate, time, 40, myBadge);
+    time = 1.0;
+    CHECK(!feed(gate, time, 1, myBadge));
+    CHECK(feed(gate, time, 40, myBadge));
+}
+
+TEST(a_stream_that_stands_still_settles_and_ends_by_the_clock)
+{
+    // Three readings in 75 ms, then the phone sends nothing more.
+    TurnGate gate;
+    double time = 10.0;
+    feed(gate, time, 20, otherRing);
+    CHECK(!feed(gate, time, 4, myBadge));
+    CHECK(!gate.mineAfter(0.0) && !gate.mineAfter(0.05));
+    CHECK(gate.mineAfter(0.10));
+    // A whole badge stands as long as the picture does.
+    feed(gate, time, 10, myBadge);
+    CHECK(gate.mineAfter(0.0) && gate.mineAfter(60.0));
+    // The other's ring does not become mine by waiting, nor do two readings.
+    feed(gate, time, 1, otherRing);
+    CHECK(!gate.mineAfter(60.0));
+    feed(gate, time, 2, myBadge);
+    CHECK(!gate.mineAfter(60.0));
+    // A covered badge is believed as long as a notice stays.
+    feed(gate, time, 20, myBadge);
+    const TurnReading word{TurnOwner::Other, 4000, {628, 238, 195, 60}};
+    CHECK(feed(gate, time, 1, word));
+    CHECK(gate.mineAfter(4.0));
+    CHECK(!gate.mineAfter(5.0));
+}
+
+TEST(a_newer_frame_can_end_my_turn_and_not_begin_it)
+{
+    TurnGate gate;
+    double time = 10.0;
+    CHECK(feed(gate, time, 40, myBadge));
+    CHECK(gate.mineAt(time + 0.05, myBadge));
+    CHECK(!gate.mineAt(time + 0.05, otherRing));
+    CHECK(!gate.mineAt(time + 0.05, noRing));
+    CHECK(gate.mine());     // only asked
+    // One badge on the newest frame is not a turn...
+    TurnGate other;
+    feed(other, time, 2, myBadge);
+    CHECK(!other.mineAt(time + 1.0, myBadge));
+    // ...but a turn that settled while the picture stood still goes on when
+    // the next frame comes, without a blink until its analysis.
+    feed(other, time, 2, myBadge);
+    CHECK(!other.mine() && other.mineAfter(1.0));
+    CHECK(other.mineAt(time + 1.0, myBadge));
+    CHECK(!other.mineAt(time + 1.0, otherRing));
+}

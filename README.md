@@ -17,7 +17,9 @@ phone ──scrcpy (H.264)──► tcp://127.0.0.1:27184 ──► capture thre
 | Stream decode, threads, CLI | `PlatoVision/main.cpp` |
 | Per-frame pipeline and rendering | `TrajectoryPipeline.*` |
 | Detection | `BallDetector.*`, `PocketDetector.*`, `AimDetector.*`, `TrajectoryPrecision.*` (sub-pixel cue center), `PreciseAim.*` (aim and ball centers from the game's own drawing) |
-| Table and physics | `TableGeometry.*`, `PhysicsEngine.*`, `ReboundCalibration.*` (measured rebound corrections) |
+| Table and physics | `TableGeometry.*`, `PhysicsEngine.*`, `GameSimulation.*` (the game's own steps), `ReboundCalibration.*` (measured rebound corrections) |
+| Whose turn it is | `TurnIndicator.*` (the «دورك» badge, and when the helps may show) |
+| The live window | `LiveView.*` |
 | Timed motion and cushion contacts | `MotionTracker.*` |
 | Live calibration | `LivePhysicsCalibrator.*`, `tools/live_physics_calibration.py` ([guide](tools/LivePhysicsCalibration.md)) |
 | Offline validation | `TrajectoryValidator.*`, `TrajectoryErrorAnalyzer.*` |
@@ -65,6 +67,12 @@ PlatoVision --validate-trajectories predicted.csv observed.csv [max_endpoint_px 
 PlatoVision --analyze-cue-replays replay.csv [--live-profile path]
 PlatoVision --replay <recording.mp4> <directory> [--show]
 ```
+
+The live window shows its lines and values on your own turn only, in a game of two or of teams:
+while the bottom bar carries the «دورك» badge. On every other turn, and while the turn passes, both
+halves are the game's own picture. Analysis, recording and logs go on the same. Press **T** in the
+window to see the helps on every turn, and again to go back; `--all-turns` (or `-AllTurns` in
+`tools\Start-LivePhysicsCalibration.ps1`) starts that way.
 
 Add `--record <file.mp4>` to a live mode to save the phone video as received, without
 re-encoding and with the capture timestamps. `tools\Record-Game.ps1` records a game to
