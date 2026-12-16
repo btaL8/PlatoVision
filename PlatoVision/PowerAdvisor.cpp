@@ -17,11 +17,16 @@ namespace
     constexpr float spinReading = 0.15f;
 
     // How far the readings before a stroke are from the stroke played: the aim
-    // in degrees, the charge between the rows of the bar, a ball's center in
-    // pixels of the reference table (246 tracked strokes; one sigma).
+    // in degrees, a ball's center in pixels of the reference table (246
+    // tracked strokes; one sigma).
     constexpr double aimSlip = 0.045;
-    constexpr float chargeSlip = 0.0012f, ballSlip = 0.35f;
+    constexpr float ballSlip = 0.35f;
     constexpr float fingerSlip = 0.01f;     // how far off a charge is pulled; not measured
+    // The same for the line now drawn, since the aim and the balls are read
+    // from their rims. The charge also stands for what the launch differs at
+    // the same charge (0.2 %), so it slips at a full pull too.
+    constexpr double lineAimSlip = 0.035;
+    constexpr float lineChargeSlip = 0.0030f, lineBallSlip = 0.2f;
     // Six ways of being off, each played both ways, in sigmas: normal
     // quantiles, shuffled so that no two readings slip together.
     struct Slip { float aim, charge, x, y; };
@@ -32,7 +37,7 @@ namespace
     // what a slip of either does.
     constexpr std::array<float, 5> sampleSlips{0.0f, 1.28f, -0.52f, 0.52f, -1.28f};
     constexpr int reachOfChance = 2;    // samples on either side of a charge
-    constexpr double sameLineDegrees = 3.0;
+    constexpr double sameLineDegrees = 8.0;
 
     cv::Point2f turned(cv::Point2f way, double degrees)
     {
@@ -255,7 +260,8 @@ const PowerAdvice& PowerAdvisor::advise(
     advice_.steady = 1.0f;
     if (gameSteps && !now.objectPath.empty())
     {
-        // The charge now held, with every reading a little off.
+        // The charge now held, or the full pull the line is drawn for before
+        // the bar is pulled, with every reading a little off.
         const int struck = static_cast<int>(std::min_element(balls.begin(), balls.end(), [&](const auto& a, const auto& b)
             {
                 const auto from = now.objectPath.front().start;
@@ -268,11 +274,9 @@ const PowerAdvice& PowerAdvisor::advise(
             for (const float side : {1.0f, -1.0f})
             {
                 placed[struck].center = balls[struck].center +
-                    cv::Point2f(slip.x, slip.y) * (side * ballSlip * table.ballRadius / 20.4f);
-                auto charge = current;
-                if (charge && *charge < 0.975f)
-                    *charge += side * slip.charge * chargeSlip;
-                const auto slipped = predictAt(charge, side * slip.aim * aimSlip, placed);
+                    cv::Point2f(slip.x, slip.y) * (side * lineBallSlip * table.ballRadius / 20.4f);
+                const auto slipped = predictAt(current.value_or(fullCharge) + side * slip.charge * lineChargeSlip,
+                    side * slip.aim * lineAimSlip, placed);
                 const auto entry = pocketEntry(slipped, table);
                 in += entry.entered && entry.pocket == pocket;
                 along += !slipped.objectPath.empty() &&
