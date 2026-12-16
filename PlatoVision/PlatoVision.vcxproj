@@ -169,6 +169,7 @@
     <ClCompile Include="TableGeometry.cpp" />
     <ClCompile Include="TextOverlay.cpp" />
     <ClCompile Include="TurnIndicator.cpp" />
+    <ClCompile Include="LiveView.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="AimDetector.h" />
@@ -198,6 +199,7 @@
     <ClInclude Include="TableGeometry.h" />
     <ClInclude Include="TextOverlay.h" />
     <ClInclude Include="TurnIndicator.h" />
+    <ClInclude Include="LiveView.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

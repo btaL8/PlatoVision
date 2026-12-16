@@ -36,6 +36,9 @@
     <ClCompile Include="TurnIndicator.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="LiveView.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="AimDetector.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -114,6 +117,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="TurnIndicator.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="LiveView.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="SpeculativeWork.h">

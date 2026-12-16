@@ -14,7 +14,8 @@
 // teammate sits next to the owner on the same side.
 //
 // Read from every frame, before anything is drawn on it. Nothing here feeds
-// the aim or the drawn guide; only what is learned from a shot depends on it.
+// the aim or the drawn guide: what is learned from a shot depends on it, and
+// whether the window shows the helps at all (TurnGate).
 
 #include <opencv2/core.hpp>
 
@@ -65,4 +66,41 @@ public:
 
 private:
     std::deque<std::pair<double, TurnOwner>> readings_;
+};
+
+// Whether the helps are shown: on the device owner's own turn only. They come
+// once the badge stood for `settleSeconds` (قيم-0031 showed it for two frames
+// while the turn passed) and go with the first reading without it: the phone
+// sends nothing while nothing moves, so a help kept for one more reading could
+// stay. That costs no flicker: of 295,000 live frames of the owner's turn in 24
+// matches one stood alone without the badge, and all other gaps were windows of
+// the game's over the bar, a second and longer.
+class TurnGate
+{
+public:
+    static constexpr double settleSeconds = 0.15;
+    static constexpr int settleReadings = 3;
+    static constexpr double coveredSeconds = 5.0;
+
+    // One analyzed frame, in capture order. True while the turn is the owner's.
+    bool observe(double timestamp, const TurnReading& reading);
+    bool mine() const { return mine_; }
+    // The same with the stream standing still for `quiet` seconds since.
+    bool mineAfter(double quiet) const;
+    // The same on a newer frame not analyzed yet: it can end the turn, and
+    // begins none that had not settled before it.
+    bool mineAt(double timestamp, const TurnReading& reading) const;
+
+private:
+    // A phone notice over the ring leaves the badge's word where it stood
+    // (قيم-0040, 2.2 s), read as another player's ring.
+    bool coveredBadge(double timestamp, const TurnReading& reading) const;
+
+    bool mine_ = false;
+    bool started_ = false;
+    int seen_ = 0;              // readings in a row with the badge
+    double time_ = 0.0;         // the newest reading
+    double since_ = 0.0;        // the first of this row
+    double last_ = 0.0;         // the newest whole badge, and where it was
+    cv::Rect badge_{};
 };

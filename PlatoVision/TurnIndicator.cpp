@@ -181,3 +181,49 @@ TurnHistory::Verdict TurnHistory::verdict(double until) const
         verdict.owner = TurnOwner::Other;
     return verdict;
 }
+
+bool TurnGate::coveredBadge(double timestamp, const TurnReading& reading) const
+{
+    const int slack = (std::max)(4, badge_.width / 25);
+    return mine_ && reading.owner == TurnOwner::Other && timestamp - last_ <= coveredSeconds &&
+        reading.box.height < badge_.height && std::abs(reading.box.x - badge_.x) <= slack &&
+        std::abs(reading.box.br().x - badge_.br().x) <= slack && std::abs(reading.box.br().y - badge_.br().y) <= slack;
+}
+
+bool TurnGate::mineAfter(double quiet) const
+{
+    const double now = time_ + (std::max)(quiet, 0.0);
+    if (mine_)
+        return last_ == time_ || now - last_ <= coveredSeconds;
+    return seen_ >= settleReadings && now - since_ >= settleSeconds;
+}
+
+bool TurnGate::mineAt(double timestamp, const TurnReading& reading) const
+{
+    return mineAfter(timestamp - time_) && TurnGate(*this).observe(timestamp, reading);
+}
+
+bool TurnGate::observe(double timestamp, const TurnReading& reading)
+{
+    if (!std::isfinite(timestamp))
+        return mine_;
+    // A clock that went back belongs to another stream or replay.
+    if (started_ && timestamp < time_)
+        *this = {};
+    started_ = true;
+    time_ = timestamp;
+    if (reading.owner == TurnOwner::Mine)
+    {
+        badge_ = reading.box;
+        last_ = timestamp;
+        if (seen_++ == 0)
+            since_ = timestamp;
+        mine_ = mine_ || (seen_ >= settleReadings && timestamp - since_ >= settleSeconds);
+    }
+    else if (!coveredBadge(timestamp, reading))
+    {
+        seen_ = 0;
+        mine_ = false;
+    }
+    return mine_;
+}

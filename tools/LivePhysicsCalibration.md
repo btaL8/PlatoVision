@@ -33,6 +33,16 @@ Close PlatoVision with Esc or its window rather than Ctrl+C, so the recording is
 PlatoVision ends before that, the launcher imports the partial `.part.mp4` up to its last complete
 fragment.
 
+The helps (lines, values, charge advice) show on your own turn only, once the «دورك» badge stood for
+0.15 s, and go with the first frame without it. Press **T** for every turn, or start with
+`-AllTurns`. Nothing else depends on it: frames, shots and recordings of the other turns are kept
+as before.
+
+A struck ball's line drawn faint, with `Line holds` in amber, marks a sensitive stroke: readings off
+by no more than they usually are can send that ball more than 8 degrees another way. It is a warning: of 26 strokes drawn far off it
+marks 14, and of 218 drawn right it marks 22. Change the
+charge or the aim a little until the line is full.
+
 At start the console prints which tip positions and charges the recorded rebounds already cover,
 and each saved shot reports the condition it adds to and the next one needed. The order and how to
 take the shots are in [RecordingPlan.md](RecordingPlan.md).

@@ -64,10 +64,11 @@ struct PowerAdvice
     float low = 0.0f, high = 0.0f; // the charges around `best` that still mostly go in
     bool adjustAim = false;       // no charge puts the struck ball in a pocket
     bool lowConfidence = false;   // the best charge is not a confident entry
-    // The share of slightly different aims, charges and ball positions, as far
-    // off as the readings are, that send the struck ball within 3 degrees of
-    // the drawn line. Of 283 owner strokes the line was over 10 degrees off in
-    // 12 of 61 under 0.8 and in 12 of 222 above.
+    // The share of slightly different aims, charges and ball positions that
+    // send the struck ball within 8 degrees of the drawn line. Under
+    // PowerAdvisor::holds the stroke is sensitive: a launch a few tenths of a
+    // percent apart, which nothing on the screen shows, can turn the struck
+    // ball at another step and send it elsewhere.
     float steady = 1.0f;
 };
 
@@ -84,6 +85,12 @@ public:
     static constexpr float step = 0.0125f;        // compared charges: from 4 steps up, and the full pull
     static constexpr float fullCharge = 0.9805f;  // where the bar ends
     static constexpr float confidentChance = 0.6f;
+    // PowerAdvice::steady of a line that holds, and of one that holds again
+    // once it did not. A warning, not a verdict: of 301 owner strokes 14 of the
+    // 26 drawn over 10 degrees off or to another ball were under it, and 22 of
+    // the 218 within 2 degrees (13 and 24 to 26 on matches left out of the
+    // choice; with the sizes and bound before it 10 and 42).
+    static constexpr float holds = 0.80f, holdsAgain = 0.88f;
 
     const PowerAdvice& advise(
         const TableModel& table,

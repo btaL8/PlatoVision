@@ -74,6 +74,7 @@ struct LiveAnalysisStats
     // is read on every frame with a media time and never changes the aim or
     // the drawn guide.
     TurnOwner turn = TurnOwner::Unknown;
+    cv::Rect turnBox{};         // the badge or ring it was read from
     TimedCueMotion motion;
     // The detected aim and the drawn prediction, for offline checks.
     DetectedAim aim;

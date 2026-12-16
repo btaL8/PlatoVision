@@ -289,8 +289,25 @@ TEST(power_advice_tells_a_line_that_holds_from_one_the_next_step_turns)
         least = (std::min)(least, advice.steady);
         withoutPocket = withoutPocket || advice.adjustAim;
     }
-    CHECK(least < 0.8f);
+    CHECK(least < PowerAdvisor::holds);
     CHECK(withoutPocket);
+}
+
+// قيم-0048, stroke 15: full pull, two rails. A launch 0.3 % apart sends the
+// struck ball another way; the line drawn was 7 degrees off.
+// قيم-0015, 599.59 s: full pull, side spin, three rails, and nothing moves it.
+TEST(power_advice_marks_a_full_pull_that_hangs_on_one_step)
+{
+    const auto table = recordedTable();
+    PowerAdvisor advisor;
+    const cv::Point2f sensitive(578.82f, 876.68f), safe(234.28f, 791.89f);
+    CHECK(advisor.advise(table, {ball(sensitive, true), ball({843.3f, 1117.78f}), ball({429.8f, 1186.8f}),
+        ball({602.06f, 1001.55f}), ball({627.06f, 751.1f}), ball({374.02f, 1616.49f}), ball({675.3f, 703.57f}),
+        ball({230.67f, 974.43f}), ball({787.01f, 1370.42f})}, aimAlong(sensitive, {-0.823915f, -0.566714f}),
+        PowerAdvisor::fullCharge, nullptr, 0.0091f, nullptr, -0.0063f).steady < PowerAdvisor::holds);
+    CHECK(advisor.advise(table, {ball(safe, true), ball({515.89f, 907.38f})},
+        aimAlong(safe, {0.998381f, -0.056875f}), PowerAdvisor::fullCharge, nullptr, -0.5803f, nullptr, -0.0047f).steady
+        >= PowerAdvisor::holdsAgain);
 }
 
 TEST(power_advice_after_a_rail_holds_when_the_aim_and_the_charge_slip)

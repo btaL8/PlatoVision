@@ -9,13 +9,14 @@ namespace
 {
     // The felt of every recorded game, and the lines on it where the game
     // turns a ball's center: between the step ends of tracked cue balls that
-    // turned and those that went on (305 owner strokes). The felt is read a
+    // turned and those that went on, fitted with the constants of
+    // GameSimulation.cpp to centers read from the balls' rims. The felt is read a
     // pixel off on some frames; a pixel moves which step turns a ball, so a
     // reading this close is the same table.
     void placeGameLines(TableModel& model, const cv::Rect& felt)
     {
         constexpr float X = 190.0f, Y = 638.0f, W = 698.0f, H = 1360.0f;
-        constexpr float LEFT = 226.45f, RIGHT = 851.05f, TOP = 672.0f, BOTTOM = 1958.2f;
+        constexpr float LEFT = 226.61f, RIGHT = 851.12f, TOP = 672.1f, BOTTOM = 1958.31f;
         const float w = static_cast<float>(felt.width), h = static_cast<float>(felt.height);
         if (std::abs(h / w - H / W) > 0.05f * H / W)
             return;

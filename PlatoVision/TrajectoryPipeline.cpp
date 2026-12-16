@@ -582,7 +582,9 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     // depends on it; the aim and the drawn guide never do.
     if (mediaTime)
     {
-        stats.turn = readTurnBadge(frame).owner;
+        const auto reading = readTurnBadge(frame);
+        stats.turn = reading.owner;
+        stats.turnBox = reading.box;
         if (calibration_)
             calibration_->observeTurn(std::chrono::duration<double>(*mediaTime).count(), stats.turn);
     }
@@ -658,6 +660,7 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
             if (motion.moving && motion.velocity)
             {
                 previewDial_ = {};
+                struckHolds_ = true;
                 restingCue_.reset();
                 aimHold_.reset();
                 placedBalls_.clear();
@@ -828,6 +831,7 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
             aimHold_.reset();
             placedBalls_.clear();
             previewDial_ = {};
+            struckHolds_ = true;    // the next stroke's line is judged anew
             if (stats.motion.velocity)
             {
                 lastTrackTime_ = *mediaTime;
@@ -960,7 +964,7 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     stats.aimSteady = aim.stick.valid || cv::norm(aim.end - aim.start) >= 15.0f * refinedCue.radius ||
         (aim.error > 0.0f && aim.error <= 0.1f);
     // Once faint, the struck ball's line turns full only when it clearly holds.
-    struckHolds_ = !stats.powerAdvice.valid || stats.powerAdvice.steady >= (struckHolds_ ? 0.8f : 0.9f);
+    struckHolds_ = !stats.powerAdvice.valid || stats.powerAdvice.steady >= (struckHolds_ ? PowerAdvisor::holds : PowerAdvisor::holdsAgain);
     stats.struckHolds = struckHolds_;
     stats.predictionValid = drawPrediction(frame, stats.tableRect, predictionTable, prediction, stats.aimSteady,
         struckHolds_);

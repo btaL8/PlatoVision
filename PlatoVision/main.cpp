@@ -20,6 +20,8 @@
 #include <opencv2/opencv.hpp>
 #include "TrajectoryPipeline.h"
 #include "LiveLearning.h"
+#include "LiveView.h"
+#include "TurnIndicator.h"
 #include "TrajectoryValidator.h"
 #include "TrajectoryErrorAnalyzer.h"
 #include "LivePhysicsCalibrator.h"
@@ -120,81 +122,6 @@ static int readTimedScrcpyPacket(AVIOContext* input, AVPacket* packet,
     }
 }
 
-// The live values over the top of one half of the window: the shot, its last
-// rail against the law and what play has taught, and the learning so far. With
-// lines played in the game's own steps nothing is learned: the rail as
-// measured, and the chance of the pot at the charge now held.
-static void drawLivePanel(cv::Mat& half, const LiveLearningView& view, bool gameSteps, const PowerAdvice& advice)
-{
-    const double scale = half.cols / 720.0;
-    const int line = std::max(14, cvRound(30 * scale));
-    const auto percent = [](double v) { return std::to_string(std::lround(100.0 * v)) + "%"; };
-    const auto fixed = [](double v, int digits)
-        {
-            char text[32];
-            std::snprintf(text, sizeof text, "%+.*f", digits, v);
-            return std::string(text);
-        };
-    const auto plain = [](double v, int digits)
-        {
-            char text[32];
-            std::snprintf(text, sizeof text, "%.*f", digits, v);
-            return std::string(text);
-        };
-
-    std::vector<std::pair<std::string, cv::Scalar>> rows;
-    const cv::Scalar white(255, 255, 255), green(120, 230, 120), amber(80, 200, 255), grey(190, 190, 190);
-    rows.push_back({(view.moving ? "Shot " + std::to_string(view.shot) + " moving" : std::string("Aiming"))
-        + "  Power " + (view.power ? percent(*view.power) : std::string("--"))
-        + "  Spin " + fixed(view.spin, 2), white});
-    if (view.moving || view.shot > 0)
-        rows.push_back({"Speed " + plain(view.speed, 2) + " H/s  Travel " + plain(view.travelled, 2)
-            + " H  Rails " + std::to_string(view.contactsThisShot) + (view.afterBall ? "  ball hit" : "")
-            + "  Turn " + turnName(view.turn), white});
-    if (view.lastContact)
-    {
-        const auto& c = *view.lastContact;
-        rows.push_back({"Rail " + std::to_string(c.index + 1) + " " + c.rail + "  in " + plain(c.angleIn, 1)
-            + "  out " + fixed(c.measured, 1) + "  speed kept " + percent(c.speedKept), white});
-        if (gameSteps)
-            ;
-        else if (view.turn != TurnOwner::Mine)
-            rows.push_back({std::string("turn ") + turnName(view.turn) + ": not learned", grey});
-        else if (c.afterBall)
-            rows.push_back({"after a ball: not learned", grey});
-        else if (c.firstRailMissed)
-            rows.push_back({"first rail not seen: not learned", grey});
-        else
-            rows.push_back({"law " + fixed(c.law, 1) + " (" + fixed(c.measured - c.law, 1) + ")  learned "
-                + fixed(c.learned, 1) + " (" + fixed(c.measured - c.learned, 1) + ")",
-                std::abs(c.measured - c.learned) <= std::abs(c.measured - c.law) ? green : amber});
-    }
-    if (gameSteps)
-    {
-        if (!view.moving && advice.valid && advice.current.chance >= 0.0f)
-            rows.push_back({"Pot chance " + percent(advice.current.chance)
-                + (advice.best ? "  best charge " + percent(*advice.best) : std::string()),
-                advice.current.chance >= PowerAdvisor::confidentChance ? green : amber});
-        if (!view.moving && advice.valid)
-            rows.push_back({"Line holds " + percent(advice.steady), advice.steady >= 0.8f ? green : amber});
-        rows.push_back({"Lines: the game's own steps", grey});
-    }
-    else
-        rows.push_back({view.learnedContacts == 0 ? std::string("Learning: waiting for clean rail contacts")
-        : "Learning " + std::to_string(view.learnedContacts) + " rails: law " + plain(view.lawError, 2)
-            + " -> learned " + plain(view.learnedError, 2) + " deg, " + std::to_string(view.activeCells) + " cells",
-        view.learnedError <= view.lawError ? green : amber});
-
-    const int height = line * static_cast<int>(rows.size()) + line / 2;
-    cv::Mat band = half(cv::Rect(0, 0, half.cols, std::min(height, half.rows)));
-    band *= 0.35;
-    const double font = 0.62 * scale;
-    const int thickness = std::max(1, cvRound(1.6 * scale));
-    for (std::size_t i = 0; i < rows.size(); ++i)
-        cv::putText(half, rows[i].first, {cvRound(10 * scale), line * static_cast<int>(i + 1)},
-            cv::FONT_HERSHEY_SIMPLEX, font, rows[i].second, thickness, cv::LINE_AA);
-}
-
 // The size of one half of the window's image area for a frame of `frame`
 // size: the window's current height (790 before it is shown or when it
 // reports none), never larger than the frame, at the frame's aspect.
@@ -217,11 +144,11 @@ static cv::Size displayHalfSize(const char* window, cv::Size frame)
 
 // Independent capture, analysis and UI.
 static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutput = nullptr,
-    const char* recordingPath = nullptr)
+    const char* recordingPath = nullptr, bool myTurnOnly = true)
 {
     using Clock = std::chrono::steady_clock;
-    // One window: the analyzed frame with the drawn lines on the left, the
-    // live frame with nothing drawn on the right, the live values over both.
+    // One window (LiveView.h). The helps are hidden, not skipped, outside the
+    // owner's turn: every frame is analyzed, logged and recorded the same.
     constexpr const char* window = "PlatoVision";
     constexpr const char* url = "tcp://127.0.0.1:27184";
 
@@ -231,6 +158,13 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
         std::uint64_t sequence = 0;
         Clock::time_point received{};
         std::optional<std::chrono::microseconds> mediaTime;
+        TurnGate turn;          // of an analyzed frame
+        // Capture time where the stream carries it.
+        double seconds() const
+        {
+            return std::chrono::duration<double>(mediaTime ? std::chrono::duration<double>(*mediaTime)
+                : std::chrono::duration<double>(received.time_since_epoch())).count();
+        }
     };
 
     // Keep timestamps for training even if analysis misses an image. Capture
@@ -576,6 +510,7 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
         cv::resizeWindow(window, 700, 790);
         cv::moveWindow(window, 30, 40);
         std::cout << "Left: lines and live values. Right: the clean game and live values."
+            << (myTurnOnly ? "\nHelps show on your own turn only (T: every turn)." : "\nHelps show on every turn (T: your own turn only).")
             << "\nLines are played in the game's own steps on the recorded table shape; on another shape every clean rail contact teaches the next rebound (R forgets it).\n";
 
         std::unique_ptr<LivePhysicsCalibrator> calibration;
@@ -621,6 +556,7 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                     LiveShotLearner learner;
                     trajectoryPipeline.setReboundLearning(&learner.rebounds());
                     std::uint64_t lastSequence = 0;
+                    TurnGate turnGate;
                     std::ofstream timing;
                     std::vector<CaptureStamp> stamps;
                     std::uint64_t lastFlush = 0;
@@ -673,6 +609,9 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                             learner.reset();
                         auto stats = trajectoryPipeline.process(output, source.received, source.mediaTime);
                         learner.observe(stats, source.mediaTime);
+                        // A stream without capture times is not read for the turn.
+                        turnGate.observe(source.seconds(), source.mediaTime ? TurnReading{stats.turn, 0, stats.turnBox}
+                            : readTurnBadge(source.image));
                         double ms = std::chrono::duration<double, std::milli>(
                             Clock::now() - start).count();
 
@@ -721,6 +660,7 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                             annotated.sequence = source.sequence;
                             annotated.received = source.received;
                             annotated.mediaTime = source.mediaTime;
+                            annotated.turn = turnGate;
                             latestStats = stats;
                             latestLearning = learner.view();
                             if (stats.motion.contact)
@@ -747,8 +687,10 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
         std::uint64_t shownLive = 0, shownAnalysis = 0;
         std::optional<double> shownContact;
         std::uint64_t displayCount = 0;
-        cv::Mat scaledLines;
-        std::uint64_t scaledAnalysis = 0;
+        LiveView view;
+        bool helpShown = false;
+        TurnReading newest;                 // of the frame `newestRead`, shown before its analysis
+        std::uint64_t newestRead = 0;
         std::uint64_t lastDecoded = 0, lastAnalyzed = 0, lastDisplayed = 0;
         std::uint64_t lastPublishedSequence = 0, lastChanged = 0;
         std::optional<std::chrono::microseconds> previousMediaTime;
@@ -777,33 +719,27 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
             // analysis on the exact frame it analyzed. Both halves are copied
             // into one new image, so nothing is drawn on the frames the
             // analysis reads.
-            if ((live.sequence != shownLive || result.sequence != shownAnalysis) && !live.image.empty())
+            // Whose turn it is goes by the newest frame: the analysis may be
+            // frames behind, and a phone whose picture stands still sends none.
+            bool showHelp = !myTurnOnly;
+            if (myTurnOnly && live.sequence == result.sequence)
+                showHelp = result.turn.mineAfter(std::chrono::duration<double>(Clock::now() - result.received).count());
+            else if (myTurnOnly && !live.image.empty() && result.turn.mineAfter(live.seconds() - result.seconds()))
             {
-                // Both halves are scaled to the height the window shows before
-                // they are joined, instead of joining two full phone frames
-                // (2160 x 2460) and leaving the window to shrink them: on an
-                // idle laptop a displayed frame took 19.3 ms that way and
-                // 15.7 ms this way, with imshow itself 4.0 ms -> 0.3 ms. In
-                // live play the display ran near 27 FPS against analysis near
-                // 38. INTER_AREA keeps one-pixel overlay lines visible; the
-                // analyzed half is scaled once per result.
-                const cv::Size half = displayHalfSize(window, live.image.size());
-                const bool linesMatch = result.image.size() == live.image.size();
-                if (!linesMatch || result.sequence != scaledAnalysis || scaledLines.size() != half)
+                if (live.sequence != newestRead)
                 {
-                    cv::resize(linesMatch ? result.image : live.image, scaledLines, half, 0, 0, cv::INTER_AREA);
-                    scaledAnalysis = linesMatch ? result.sequence : 0;
+                    newest = readTurnBadge(live.image);
+                    newestRead = live.sequence;
                 }
-                cv::Mat scaledLive;
-                cv::resize(live.image, scaledLive, half, 0, 0, cv::INTER_AREA);
-                cv::Mat view;
-                cv::hconcat(scaledLines, scaledLive, view);
-                auto left = view(cv::Rect(0, 0, half.width, half.height));
-                auto right = view(cv::Rect(half.width, 0, half.width, half.height));
-                drawLivePanel(left, learning, stats.gameSteps, stats.powerAdvice);
-                drawLivePanel(right, learning, stats.gameSteps, stats.powerAdvice);
-                cv::line(view, {half.width, 0}, {half.width, view.rows - 1}, {40, 40, 40}, 2);
-                cv::imshow(window, view);
+                showHelp = result.turn.mineAt(live.seconds(), newest);
+            }
+            if ((live.sequence != shownLive || result.sequence != shownAnalysis || showHelp != helpShown) &&
+                !live.image.empty())
+            {
+                const LiveHelp help{learning, stats.gameSteps, stats.powerAdvice, stats.struckHolds};
+                cv::imshow(window, view.compose(live.image, result.image, result.sequence,
+                    displayHalfSize(window, live.image.size()), showHelp ? &help : nullptr));
+                helpShown = showHelp;
                 if (live.sequence != shownLive)
                     ++displayCount;
                 shownLive = live.sequence;
@@ -920,6 +856,12 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                 std::cout << "Match " << matchInRun++ << " of this run ended; its folder is written "
                     "when PlatoVision closes.\n";
             }
+            if (key == 't' || key == 'T')
+            {
+                myTurnOnly = !myTurnOnly;
+                shownLive = shownAnalysis = 0;  // redraw now, also while the phone sends nothing new
+                std::cout << (myTurnOnly ? "Helps on my turn only.\n" : "Helps on every turn.\n");
+            }
             if (key == 'r' || key == 'R')
             {
                 resetLearning = true;
@@ -966,6 +908,7 @@ static void printUsage()
         "  PlatoVision --scrcpy-timed          live preview using scrcpy capture timestamps\n"
         "  PlatoVision --scrcpy-timed --live-calibrate <directory>\n"
         "  Add --record <file.mp4> to a live mode to save the received video without re-encoding.\n"
+        "  Add --all-turns to a live mode to show the helps on every turn, not only your own (key T).\n"
         "  PlatoVision --validate-trajectories predicted.csv observed.csv"
         " [max_endpoint_error_px max_direction_error_deg]\n"
         "  PlatoVision --analyze-cue-replays replay.csv [--live-profile path]\n"
@@ -1052,6 +995,7 @@ int main(int argc, char* argv[])
     bool timed = false, valid = true;
     const char* calibrationOutput = nullptr;
     const char* recordingPath = nullptr;
+    bool myTurnOnly = true;
     for (int i = 1; i < argc; ++i)
     {
         const std::string_view option = argv[i];
@@ -1061,12 +1005,14 @@ int main(int argc, char* argv[])
             calibrationOutput = argv[++i];
         else if (option == "--record" && i + 1 < argc)
             recordingPath = argv[++i];
+        else if (option == "--all-turns")
+            myTurnOnly = false;
         else
             valid = false;
     }
     // Calibration needs the capture timestamps.
     if (valid && (timed || !calibrationOutput))
-        return runThreadedLivePreview(timed, calibrationOutput, recordingPath);
+        return runThreadedLivePreview(timed, calibrationOutput, recordingPath, myTurnOnly);
 
     printUsage();
     return command == "--help" || command == "-h" ? 0 : 2;
