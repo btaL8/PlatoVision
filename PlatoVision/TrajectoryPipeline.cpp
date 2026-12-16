@@ -12,6 +12,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <span>
 
 TrajectoryPipeline::PowerBar TrajectoryPipeline::powerBar(const cv::Rect& tableRect)
@@ -594,6 +595,8 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     {
         previewDial_ = {};
         dialTable_ = stats.tableRect;
+        aimHold_.reset();
+        placedBalls_.clear();
     }
     if (stats.tableRect.empty())
     {
@@ -656,6 +659,8 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
             {
                 previewDial_ = {};
                 restingCue_.reset();
+                aimHold_.reset();
+                placedBalls_.clear();
                 motionTracker_ = std::move(tracker);
                 movingCue_ = cue;
                 lastTrackTime_ = *mediaTime;
@@ -820,6 +825,8 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
         {
             restingCue_.reset();
             steadyAim_.reset();
+            aimHold_.reset();
+            placedBalls_.clear();
             previewDial_ = {};
             if (stats.motion.velocity)
             {
@@ -933,12 +940,11 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     }
     stats.previewSideSpin = sideSpin;
     stats.previewVerticalSpin = verticalSpin;
-    // The engine starts the cue ball from the center of its outline.
+    // The engine starts the cue ball from the center of its outline, and takes
+    // the aim and every ball's center where the game draws them.
     auto engineCue = refinedCue;
     engineCue.center = resting ? resting->outline : foundOutline;
-    for (auto& ball : balls)
-        if (ball.isCueBall)
-            ball.center = engineCue.center;
+    readPrecisely(frame, detectedAim, aim, balls, engineCue, table, sampleTime, power.has_value());
     auto prediction = predictCue(stats.tableRect, predictionTable, balls, engineCue, aim,
         power, sampleTime, profile.get(), sideSpin, verticalSpin);
     if (calibration_ && mediaTime)
@@ -951,7 +957,8 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     clock.mark(PipelineStage::Prediction);
     // On recorded games a guide of 15 radii or more is read to 0.1 degree at
     // the 90th percentile, like the stick; shorter guides alone drift more.
-    stats.aimSteady = aim.stick.valid || cv::norm(aim.end - aim.start) >= 15.0f * refinedCue.radius;
+    stats.aimSteady = aim.stick.valid || cv::norm(aim.end - aim.start) >= 15.0f * refinedCue.radius ||
+        (aim.error > 0.0f && aim.error <= 0.1f);
     // Once faint, the struck ball's line turns full only when it clearly holds.
     struckHolds_ = !stats.powerAdvice.valid || stats.powerAdvice.steady >= (struckHolds_ ? 0.8f : 0.9f);
     stats.struckHolds = struckHolds_;
@@ -962,6 +969,130 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     clock.mark(PipelineStage::Drawing);
     stats.prediction = std::move(prediction);
     return stats;
+}
+
+TrajectoryPipeline::PlacedBall TrajectoryPipeline::placeBall(const cv::Mat& frame, cv::Point2f found, float radius, bool cueBall,
+    Clock::time_point time, std::span<const PreciseAim::CoveredArc> covered, int& readsLeft)
+{
+    // The detector finds a resting ball at whole or half pixels, up to two
+    // pixels apart from frame to frame. Once balls have moved all are read anew.
+    auto known = std::find_if(placedBalls_.begin(), placedBalls_.end(), [&](const PlacedBall& ball)
+        { return ball.cueBall == cueBall && cv::norm(ball.found - found) <= 0.15f * radius; });
+    const bool isNew = known == placedBalls_.end();
+    if (isNew)
+    {
+        placedBalls_.push_back({found, std::nullopt, time, time, cueBall});
+        known = std::prev(placedBalls_.end());
+    }
+    known->seen = time;
+    const auto again = known->center ? std::chrono::milliseconds(1000) : std::chrono::milliseconds(400);
+    if ((isNew || time - known->read >= again) && readsLeft > 0)
+    {
+        --readsLeft;
+        known->read = time;
+        known->tried = true;
+        // What is drawn over the rim now may not have been before: an earlier
+        // center is kept when this frame shows none.
+        if (const auto center = PreciseAim::ballCenter(frame, found, radius, cueBall, covered))
+        {
+            const bool same = known->center && cv::norm(*known->center - *center) <= 0.02f * radius;
+            known->reads = same ? (std::min)(known->reads + 1, 8) : 1;
+            known->center = same ? *known->center + (*center - *known->center) / static_cast<float>(known->reads) : *center;
+        }
+    }
+    else if (isNew)
+        known->read = time - again;
+    return *known;
+}
+
+void TrajectoryPipeline::readPrecisely(const cv::Mat& frame, const DetectedAim& detected, DetectedAim& aim,
+    std::vector<DetectedBall>& balls, DetectedBall& cue, const TableModel& table, Clock::time_point time, bool charged)
+{
+    const auto placeCue = [&]
+    {
+        for (auto& ball : balls)
+            if (ball.isCueBall)
+                ball.center = cue.center;
+    };
+    placeCue();
+    if (frame.type() != CV_8UC3)
+        return;
+    const float radius = table.ballRadius;
+    std::erase_if(placedBalls_, [&](const PlacedBall& ball)
+        { return time < ball.seen || time - ball.seen > std::chrono::milliseconds(1500); });
+    int readsLeft = 3;
+    const DetectedAim& hint = detected.valid ? detected : aim;
+    const PreciseAim::CoveredArc guide{std::atan2(hint.direction.y, hint.direction.x), 0.3f};
+    cue.center = placeBall(frame, cue.center, radius, true, time, {&guide, 1}, readsLeft).center.value_or(cue.center);
+    placeCue();
+
+    auto reading = aimHold_.unlooked(cue.center, hint.direction, radius, time, charged);
+    if (!reading)
+        reading = aimHold_.take(PreciseAim::read(frame, cue.center, radius, hint.direction), cue.center, aim.direction,
+            radius, time, charged);
+    const auto ring = reading ? reading->ring : std::nullopt;
+
+    const float length = static_cast<float>(cv::norm(aim.end - aim.start));
+    if (reading)
+    {
+        aim.direction = reading->direction;
+        aim.angle = static_cast<float>(std::atan2(aim.direction.y, aim.direction.x) * 180.0 / CV_PI);
+        aim.error = reading->error;
+    }
+    aim.start = cue.center;
+    aim.end = aim.start + aim.direction * length;
+
+    // Felt beside the ring, between the stick and a ball, or the stick on the
+    // cushion, is found as a ball with no rim of its own (قيم-0048 #15,
+    // قيم-0049 #6, and eight strokes of قيم-0004..0020). What may be such is
+    // looked at first, and taken away only once no rim was found.
+    std::vector<std::uint8_t> stands(balls.size(), true), rimless(balls.size());
+    const auto suspect = [&](const DetectedBall& ball)
+    {
+        float toPocket = (std::numeric_limits<float>::max)();
+        for (const auto& pocket : table.pockets)
+            toPocket = (std::min)(toPocket, static_cast<float>(cv::norm(ball.center - pocket.center)));
+        return !ball.isCueBall && (PreciseAim::isArtifactInRail(ball.center, table.bounds, toPocket, radius) ||
+            (ring && PreciseAim::isArtifactBeside(ball.center, ball.confidence, *ring, radius)) ||
+            std::any_of(balls.begin(), balls.end(), [&](const DetectedBall& other)
+                { return &other != &ball && !other.isCueBall && stands[&other - balls.data()] &&
+                    PreciseAim::isArtifactBeside(ball.center, ball.confidence, other.center, radius); }));
+    };
+    std::vector<std::size_t> order;
+    for (const bool first : {true, false})
+        for (std::size_t i = 0; i < balls.size(); ++i)
+            if (!balls[i].isCueBall && suspect(balls[i]) == first)
+                order.push_back(i);
+    for (const std::size_t i : order)
+    {
+        // The ghost ball's ring touches the ball aimed at, and that ball's own
+        // guide leaves it on the far side.
+        std::array<PreciseAim::CoveredArc, 2> covered;
+        std::size_t arcs = 0;
+        auto& ball = balls[i];
+        const cv::Point2f found = ball.center;
+        if (ring && cv::norm(*ring - found) < 3.0f * radius)
+        {
+            const cv::Point2f toRing = *ring - found;
+            const float angle = std::atan2(toRing.y, toRing.x);
+            covered = {{{angle, 0.75f}, {angle + static_cast<float>(CV_PI), 0.5f}}};
+            arcs = 2;
+        }
+        const auto place = placeBall(frame, found, radius, false, time, {covered.data(), arcs}, readsLeft);
+        // The ring's own dark edge is no ball's rim.
+        stands[i] = place.center && !(ring && cv::norm(*ring - *place.center) < radius);
+        rimless[i] = place.tried && !stands[i];
+        if (stands[i])
+            ball.center = *place.center;
+    }
+    std::vector<std::uint8_t> artifact(balls.size());
+    for (const std::size_t i : order)
+        artifact[i] = rimless[i] && suspect(balls[i]);
+    std::size_t kept = 0;
+    for (std::size_t i = 0; i < balls.size(); ++i)
+        if (!artifact[i])
+            balls[kept++] = balls[i];
+    balls.resize(kept);
 }
 
 PhysicsResult TrajectoryPipeline::predictCue(
@@ -992,8 +1123,9 @@ PhysicsResult TrajectoryPipeline::predictCue(
         return current;
 
     // A stick-steadied aim moves under 0.02 degrees per frame at the 90th
-    // percentile on recorded games, so averaging it only adds lag.
-    if (aim.stick.valid)
+    // percentile on recorded games, so averaging it only adds lag. So does
+    // averaging one read to a fraction of a pixel.
+    if (aim.stick.valid || (aim.error > 0.0f && aim.error <= 0.1f))
         return current;
 
     // This is the rounded 95th percentile of adjacent static-guide changes on

@@ -481,6 +481,82 @@ TEST(cue_stick_axis_lies_on_the_aim)
     }
 }
 
+// قيم-0049: a short guide's ends are on whole pixels and turn it; the ghost
+// ball's ring is placed to a twentieth of one. The line starts along the ring,
+// and stays there when a later frame shows less.
+TEST(the_drawn_line_follows_the_ghost_ring_and_holds)
+{
+    const cv::Point2f cue(540.4f, 1100.7f);
+    auto scene = renderScene(cue, 17.0f, {300, 1900}, true, {8.0f, 0.4f});
+    auto ringless = scene.frame.clone();
+    // The middle of its white is 17.5 px from the center in the game.
+    drawGhostRing(scene.frame, cue + scene.aim * (8.87f * scene.radius),
+        0.986f * TableGeometry::drawnBallRadius(referenceRect()));
+    const auto start = TrajectoryPipeline::Clock::now();
+    TrajectoryPipeline pipeline;
+    const auto drawn = [&](cv::Mat& frame, int milliseconds)
+    {
+        const auto stats = pipeline.process(frame, start + std::chrono::milliseconds(milliseconds),
+            std::chrono::milliseconds(milliseconds));
+        CHECK(stats.predictionValid);
+        const auto& path = stats.prediction.cuePath;
+        return path.empty() ? 180.0 : angleBetween(path.front().end - path.front().start, scene.aim);
+    };
+    CHECK_NEAR(drawn(scene.frame, 0), 0.0, 0.1);
+    CHECK_NEAR(drawn(ringless, 30), 0.0, 0.1);
+}
+
+// A cue ball put down by hand again, a pixel or two on, is not where it was
+// last read to a fraction of a pixel.
+TEST(the_line_starts_at_the_cue_ball_after_a_small_move_by_hand)
+{
+    const auto start = TrajectoryPipeline::Clock::now();
+    TrajectoryPipeline pipeline;
+    int milliseconds = 0;
+    for (const cv::Point2f cue : {cv::Point2f(540.4f, 1100.7f), cv::Point2f(541.6f, 1100.7f), cv::Point2f(543.6f, 1100.7f)})
+    {
+        const auto scene = renderScene(cue, 17.0f, {300, 1900}, true, {8.0f, 0.0f});
+        cv::Point2f from{};
+        for (int i = 0; i < 8; ++i, milliseconds += 50)
+        {
+            auto frame = scene.frame.clone();
+            const auto stats = pipeline.process(frame, start + std::chrono::milliseconds(milliseconds),
+                std::chrono::milliseconds(milliseconds));
+            if (!stats.prediction.cuePath.empty())
+                from = stats.prediction.cuePath.front().start;
+        }
+        CHECK_NEAR(cv::norm(from - cue), 0.0, 0.7);
+    }
+}
+
+// Let go of, the stroke hides guide, ring and stick until the ball moves, up
+// to 0.37 s later. The line then stays on the aim as it was read, also when its
+// best reading, with the stick still on the felt, was long before that.
+TEST(the_read_aim_holds_from_its_best_reading_to_the_stroke)
+{
+    const cv::Point2f cue(540.4f, 1100.7f);
+    auto scene = renderScene(cue, 17.0f, {300, 1900}, true, {16.0f, 0.15f});
+    auto withStick = renderScene(cue, 17.0f, {300, 1900}, true, {16.0f, 0.15f, true});
+    for (auto* frame : {&scene.frame, &withStick.frame})
+        drawGhostRing(*frame, cue + scene.aim * (16.87f * scene.radius),
+            0.986f * TableGeometry::drawnBallRadius(referenceRect()));
+    const auto bare = renderScene(cue, 17.0f, {300, 1900}, false).frame;
+    const auto start = TrajectoryPipeline::Clock::now();
+    TrajectoryPipeline pipeline;
+    double off = 0.0;
+    for (int milliseconds = 0; milliseconds <= 1200; milliseconds += 50)
+    {
+        auto frame = (milliseconds <= 100 ? withStick.frame : milliseconds <= 900 ? scene.frame : bare).clone();
+        const auto stats = pipeline.process(frame, start + std::chrono::milliseconds(milliseconds),
+            std::chrono::milliseconds(milliseconds));
+        CHECK(stats.predictionValid);
+        const auto& path = stats.prediction.cuePath;
+        if (!path.empty())
+            off = (std::max)(off, angleBetween(path.front().end - path.front().start, scene.aim));
+    }
+    CHECK_NEAR(off, 0.0, 0.05);
+}
+
 // The dancing preview in the recorded games came from short guides: a pixel
 // of edge error turns a guide a few radii long by most of a degree. The long
 // cue stick behind the ball must hold the aim on the shot line.

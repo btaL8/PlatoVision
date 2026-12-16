@@ -46,6 +46,10 @@ struct DetectedAim
 
     // The cue stick that steadied `direction`; invalid when the guide alone set it.
     CueStickAxis stick;
+
+    // What `direction` is expected to miss by, in degrees, when it was read to
+    // a fraction of a pixel (PreciseAim.h); 0 when it was not.
+    float error = 0.0f;
 };
 
 class AimDetector
