@@ -1,0 +1,49 @@
+{
+  "task": "week-release-final",
+  "model": "gpt-6.3-astra",
+  "effort": "max",
+  "resume": "01a27f4a-00ee-7991-9933-ed4fe11d76a7",
+  "git_head": "149b31e",
+  "git_dirty": true,
+  "ok": true,
+  "started": "2026-12-16_182744",
+  "exit_code": 0,
+  "thread_id": "01a27f4a-00ee-7991-9933-ed4fe11d76a7",
+  "usage": {
+    "input_tokens": 1898650,
+    "cached_input_tokens": 1775364,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 18733,
+    "reasoning_output_tokens": 6218
+  },
+  "commands": [
+    "\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command '$srcs=@('\"'docs/collab/SHARED-MEMORY.md','PlatoVision/main.cpp','PlatoVision/TrajectoryPipeline.cpp','PlatoVision/TrajectoryPipeline.h','PlatoVision/PowerAdvisor.cpp','PlatoVision/PowerAdvisor.h','PlatoVision/GameSimulation.cpp','PlatoVision/TurnIndicator.cpp','PlatoVision/LiveView.cpp','tests/PowerAdvisorTests.cpp'); foreach(\"'$f in $srcs){ \"---FILE---$f\"; $i=0; Get-Content -LiteralPath $f -Encoding UTF8 | ForEach-Object { $i++; if($f -like '\"'*.md' -or (\"'$f -like '\"'*/main.cpp' -and ((\"'$i -ge 532 -and $i -le 873) -or $_ -match '\"'sequence|annotated|mutex|mediaTime|latest\\\\.|myTurn')) -or (\"'$f -like '\"'*/TrajectoryPipeline.cpp' -and ((\"'$i -ge 886 -and $i -le 992) -or $_ -match '\"'struckHolds|fullCharge|gameSteps|powerAdvisor|sideSpin|verticalSpin|charge|Spin|powerAdvice|\\\\.predict\\\\(')) -or (\"'$f -like '\"'*/TrajectoryPipeline.h' -and \"'$_ -match '\"'struckHolds|gameSteps|powerA|power|reset') -or (\"'$f -like '\"'*/PowerAdvisor.cpp') -or (\"'$f -like '\"'*/PowerAdvisor.h' -and (\"'$i -ge 45)) -or ($f -like '\"'*/GameSimulation.cpp' -and ((\"'$i -ge 113 -and $i -le 137) -or $_ -match '\"'DIAL_|launch|push|sideSpin|verticalSpin|straight')) -or (\"'$f -like '\"'*/TurnIndicator.cpp') -or (\"'$f -like '\"'*/LiveView.cpp' -and \"'$i -ge 63) -or ($f -like '\"'*/PowerAdvisorTests.cpp' -and \"'$_ -match '\"'steady|fullCharge|std::nullopt|no_charge|missing|no_power')){\\\"\"'$i $_\"} } }'",
+    "\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command 'foreach($f in '\"'PlatoVision/TrajectoryPipeline.cpp','tests/GameSimulationTests.cpp','tests/PowerAdvisorTests.cpp','PlatoVision/main.cpp','PlatoVision/TableGeometry.cpp'){ \"'$i=0; \"$f\"; Get-Content -LiteralPath $f -Encoding UTF8 | ForEach-Object { $i++; if(($f -like '\"'*/TrajectoryPipeline.cpp' -and ((\"'$i -ge 1105 -and $i -le 1155) -or ($i -ge 1195 -and $i -le 1249) -or $_ -match '\"'readShotPower|0\\\\.9[78]|\\\\.reset\\\\(|return stats|stats.motion.moving|stats.shotPower |gameLines|\"'^'\"\\\\w.*TrajectoryPipeline::reset')) -or (\"'$f -like '\"'*/GameSimulationTests.cpp' -and \"'$_ -match '\"'nullopt|charge|default|no_power|power|0\\\\.98|before|\"'^TEST'\"\\\\(') -or (\"'$f -like '\"'*/PowerAdvisorTests.cpp' -and \"'$i -ge 174 -and $i -le 194) -or ($f -like '\"'*/main.cpp' -and \"'$i -ge 323 -and $i -le 357) -or ($f -like '\"'*/TableGeometry.cpp' -and \"'$_ -match '\"'gameLines|gameScale|placeGameLines')){\\\"\"'$i $_\"} } }'",
+    "\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command 'foreach($f in '\"'tests/GameSimulationTests.cpp','PlatoVision/TrajectoryPipeline.cpp','PlatoVision/PowerAdvisor.h','PlatoVision/TurnIndicator.h'){ \"'$i=0; \"$f\"; Get-Content -LiteralPath $f -Encoding UTF8 | ForEach-Object { $i++; if(($f -like '\"'*/GameSimulationTests.cpp' -and ((\"'$i -ge 206 -and $i -le 215) -or ($i -ge 260 -and $i -le 270))) -or ($f -like '\"'*/TrajectoryPipeline.cpp' -and ((\"'$i -ge 33 -and $i -le 102) -or ($i -ge 659 -and $i -le 678) -or ($i -ge 824 -and $i -le 842))) -or ($f -like '\"'*/PowerAdvisor.h' -and ((\"'$i -ge 82 -and $i -le 91) -or ($i -ge 15 -and $i -le 27))) -or ($f -like '\"'*/TurnIndicator.h' -and \"'$_ -match '\"'settleSeconds|settleReadings|coveredSeconds')){\\\"\"'$i $_\"} } }'"
+  ],
+  "error": null,
+  "rollout": "C:\\Users\\User\\.codex\\sessions\\2026\\12\\16\\rollout-2026-12-16T17-38-06-01a27f4a-00ee-7991-9933-ed4fe11d76a7.jsonl",
+  "quota": {
+    "plan": "plus",
+    "five_hour_percent": [
+      15.0,
+      20.0
+    ],
+    "weekly_percent": [
+      62.0,
+      63.0
+    ]
+  },
+  "verified": {
+    "models": [
+      "gpt-6.3-astra"
+    ],
+    "effort": [
+      "max"
+    ],
+    "sandbox": [
+      "read-only"
+    ]
+  },
+  "seconds": 195.8
+}
