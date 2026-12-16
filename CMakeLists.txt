@@ -21,6 +21,8 @@ set(PLATOVISION_SOURCES
     PlatoVision/LivePhysicsCalibrator.cpp
     PlatoVision/LiveLearning.cpp
     PlatoVision/FastHough.cpp
+    PlatoVision/GameSimulation.cpp
+    PlatoVision/StrokePredictions.cpp
     PlatoVision/MotionLog.cpp
     PlatoVision/MotionTracker.cpp
     PlatoVision/PhysicsEngine.cpp
@@ -139,7 +141,7 @@ if(PLATOVISION_BUILD_TESTS)
     add_executable(platovision_tests tests/main.cpp tests/PhysicsTests.cpp tests/VisionTests.cpp
         tests/SpinIndicatorTests.cpp tests/LiveRecorderTests.cpp
         tests/ShotCoverageTests.cpp tests/BallPhysicsTests.cpp tests/MatchLogTests.cpp
-        tests/TurnIndicatorTests.cpp tests/PowerAdvisorTests.cpp)
+        tests/TurnIndicatorTests.cpp tests/PowerAdvisorTests.cpp tests/GameSimulationTests.cpp)
     target_link_libraries(platovision_tests PRIVATE platovision_core)
     add_test(NAME platovision_tests COMMAND platovision_tests)
 
@@ -156,6 +158,9 @@ if(PLATOVISION_BUILD_TESTS)
         add_test(NAME accuracy_eval
             COMMAND Python3::Interpreter -I -m unittest discover
                 -s ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests -p test_accuracy_eval.py)
+        add_test(NAME shot_diagnosis
+            COMMAND Python3::Interpreter -I -m unittest discover
+                -s ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests -p test_shot_diagnosis.py)
     endif()
     if(PLATOVISION_BUILD_APP AND Python3_Interpreter_FOUND)
         add_test(NAME reference_shot_predictions

@@ -146,7 +146,9 @@ TEST(an_entry_is_confident_only_where_the_recorded_strokes_mostly_went_in)
 
 TEST(power_advice_with_spin_on_the_dial_is_low_confidence)
 {
-    const auto table = referenceTable();
+    // On a table whose game lines are unknown: the older laws drew spin badly.
+    auto table = referenceTable();
+    table.gameLines = {};
     const auto shot = straightPot(260.0f, 150.0f);
     PowerAdvisor advisor;
     const auto& advice = advisor.advise(table, shot.balls, shot.aim, 0.5f, nullptr, 0.58f);
@@ -200,6 +202,141 @@ TEST(power_advice_asks_to_adjust_the_aim_when_no_charge_pots)
     CHECK(advice.valid);
     CHECK(advice.adjustAim);
     CHECK(!advice.best.has_value());
+}
+
+namespace
+{
+    // How often the struck ball goes into `pocket` when the aim and the
+    // charge come out a little off, worked out apart from the advisor.
+    double sharePotted(const TableModel& table, const StraightPot& shot, float charge, int pocket, float chargeSlip)
+    {
+        int in = 0, all = 0;
+        for (const float degrees : {-0.07f, -0.035f, 0.0f, 0.035f, 0.07f})
+            for (const float slip : {-1.0f, -0.5f, 0.0f, 0.5f, 1.0f})
+            {
+                const double a = degrees * CV_PI / 180.0;
+                const auto d = shot.aim.direction;
+                const cv::Point2f way(static_cast<float>(d.x * std::cos(a) - d.y * std::sin(a)),
+                    static_cast<float>(d.x * std::sin(a) + d.y * std::cos(a)));
+                const float p = charge >= PowerAdvisor::fullCharge ? charge
+                    : (std::min)(charge + slip * chargeSlip, PowerAdvisor::fullCharge);
+                const auto r = PhysicsEngine{}.predict(table, shot.balls, aimAlong(shot.aim.start, way), p,
+                    PredictionScope::CueAndObject);
+                const auto entry = pocketEntry(r, table, pocket);
+                in += entry.entered;
+                ++all;
+            }
+        return static_cast<double>(in) / all;
+    }
+
+    // Off the left rail into a ball that stands before the top-right pocket.
+    StraightPot bankPot(float y)
+    {
+        const cv::Point2f cue(520.0f, y), object(700.0f, 900.0f);
+        return {{ball(cue, true), ball(object)}, aimAlong(cue, {-1.0f, -0.42f})};
+    }
+}
+
+TEST(power_advice_tells_a_safe_entry_from_one_that_hangs_on_the_last_tenth_of_a_degree)
+{
+    const auto table = referenceTable();
+    PowerAdvisor advisor;
+    const auto safe = straightPot(260.0f, 150.0f);
+    CHECK(advisor.advise(table, safe.balls, safe.aim, 0.5f).current.chance >= 0.95f);
+    // The same pot aimed off until the struck ball just grazes the jaw.
+    auto graze = safe;
+    float least = 1.0f, most = 0.0f;
+    bool between = false;
+    for (float degrees = 0.0f; degrees < 4.0f; degrees += 0.05f)
+    {
+        const double a = degrees * CV_PI / 180.0;
+        const auto d = safe.aim.direction;
+        graze.aim = aimAlong(safe.aim.start, {static_cast<float>(d.x * std::cos(a) - d.y * std::sin(a)),
+            static_cast<float>(d.x * std::sin(a) + d.y * std::cos(a))});
+        const auto& advice = advisor.advise(table, graze.balls, graze.aim, 0.5f);
+        if (!advice.valid || advice.pocket != topRight)
+            continue;
+        least = (std::min)(least, advice.current.chance);
+        most = (std::max)(most, advice.current.chance);
+        if (advice.current.chance > 0.2f && advice.current.chance < 0.6f)
+        {
+            between = true;
+            CHECK(!confidentEntry(advice.current, radius));
+        }
+    }
+    CHECK(between && least < 0.2f && most > 0.95f);
+}
+
+TEST(power_advice_tells_a_line_that_holds_from_one_the_next_step_turns)
+{
+    const auto table = referenceTable();
+    PowerAdvisor advisor;
+    // Near and straight: every slip of the readings keeps the line.
+    const auto near = straightPot(260.0f, 150.0f);
+    CHECK(advisor.advise(table, near.balls, near.aim, 0.5f).steady >= 0.95f);
+    // After a rail the share is what playing the slipped readings gives, also
+    // where no charge puts the ball into a pocket.
+    float least = 1.0f;
+    bool withoutPocket = false;
+    for (float y = 1000.0f; y <= 1500.0f; y += 2.5f)
+    {
+        const auto shot = bankPot(y);
+        PowerAdvisor fresh;
+        const auto& advice = fresh.advise(table, shot.balls, shot.aim, 0.6f);
+        if (!advice.valid)
+            continue;
+        CHECK(advice.steady >= 0.0f && advice.steady <= 1.0f);
+        least = (std::min)(least, advice.steady);
+        withoutPocket = withoutPocket || advice.adjustAim;
+    }
+    CHECK(least < 0.8f);
+    CHECK(withoutPocket);
+}
+
+TEST(power_advice_after_a_rail_holds_when_the_aim_and_the_charge_slip)
+{
+    const auto table = referenceTable();
+    int confident = 0;
+    for (float y = 1000.0f; y <= 1500.0f; y += 2.5f)
+    {
+        const auto shot = bankPot(y);
+        PowerAdvisor advisor;
+        const auto& advice = advisor.advise(table, shot.balls, shot.aim, 0.6f);
+        if (!advice.valid || !advice.best || advice.lowConfidence)
+            continue;
+        ++confident;
+        CHECK(sharePotted(table, shot, *advice.best, advice.pocket, 0.02f) >= 0.5);
+    }
+    CHECK(confident >= 3);
+}
+
+TEST(power_advice_compares_only_charges_the_bar_can_give)
+{
+    const auto table = referenceTable();
+    const auto shot = straightPot(260.0f, 150.0f);
+    PowerAdvisor advisor;
+    const auto& advice = advisor.advise(table, shot.balls, shot.aim, 0.5f);
+    CHECK_NEAR(advice.samples.back().power, 0.9805, 0.0001);
+    for (std::size_t i = 1; i < advice.samples.size(); ++i)
+        CHECK(advice.samples[i].power > advice.samples[i - 1].power);
+}
+
+TEST(power_advice_stays_while_the_aim_only_trembles)
+{
+    const auto table = referenceTable();
+    const auto shot = bankPot(1200.0f);
+    PowerAdvisor advisor;
+    const auto first = advisor.advise(table, shot.balls, shot.aim, 0.6f);
+    for (const float degrees : {0.01f, -0.015f, 0.02f, -0.02f, 0.005f})
+    {
+        const double a = degrees * CV_PI / 180.0;
+        const auto d = shot.aim.direction;
+        const auto& now = advisor.advise(table, shot.balls, aimAlong(shot.aim.start,
+            {static_cast<float>(d.x * std::cos(a) - d.y * std::sin(a)), static_cast<float>(d.x * std::sin(a) + d.y * std::cos(a))}), 0.6f);
+        CHECK(now.samples.size() == first.samples.size());
+        for (std::size_t i = 0; i < now.samples.size(); ++i)
+            CHECK(now.samples[i].chance == first.samples[i].chance);
+    }
 }
 
 TEST(power_advice_follows_a_new_aim)
@@ -263,7 +400,10 @@ TEST(power_advice_follows_what_the_live_learning_has_learned)
     // degrees towards the top-right pocket. Once the learning turns that
     // rail's rebounds by 0.83 degrees the struck ball goes elsewhere, and the
     // advice for the same aim and charge is worked out again.
-    const auto table = referenceTable();
+    // (On a table whose game lines are unknown: the game's own laws are
+    // not bent by what was learned, see the next test.)
+    auto table = referenceTable();
+    table.gameLines = {};
     const cv::Point2f way = unit({-1.0f, 1.0f});
     const cv::Point2f object = table.pockets[topRight].center + way * 300.0f;
     const cv::Point2f cue(300.0f, object.y + 2.0f * radius * way.y);
@@ -279,6 +419,25 @@ TEST(power_advice_follows_what_the_live_learning_has_learned)
     const auto& direct = fresh.advise(table, balls, aim, 0.9f, nullptr, 0.0f, &learning);
     CHECK(anyEntryMoved(before, direct.samples));
     CHECK(sameAdvice(kept, direct));
+}
+
+TEST(learning_does_not_bend_the_games_own_laws)
+{
+    // The same stroke on the recorded table: the engine plays the game's own
+    // steps, and corrections learned against the older laws are left out.
+    const auto table = referenceTable();
+    const cv::Point2f cue(300.0f, 1500.0f);
+    const std::vector<DetectedBall> balls{ball(cue, true)};
+    const auto aim = aimAlong(cue, {-1.0f, 0.3f});
+    ReboundLearning learning;
+    const ReboundLearning::Contact contact{0, {1, 0}, 16.7, ReboundLearning::Spin::None};
+    for (int i = 0; i < 20; ++i)
+        learning.learn(contact, 2.0);
+    const auto plain = PhysicsEngine{}.predict(table, balls, aim, 0.9f, PredictionScope::CueAndObject);
+    const auto taught = PhysicsEngine{}.predict(table, balls, aim, 0.9f, PredictionScope::CueAndObject, nullptr, 0.0f, &learning);
+    CHECK(plain.cuePath.size() >= 2 && plain.cuePath.size() == taught.cuePath.size());
+    for (std::size_t i = 0; i < plain.cuePath.size(); ++i)
+        CHECK(plain.cuePath[i].end == taught.cuePath[i].end);
 }
 
 TEST(power_advice_keeps_the_profile_it_was_worked_out_with)

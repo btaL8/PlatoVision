@@ -23,6 +23,10 @@ struct PocketEntry
     bool bank = false;            // a rail before the pocket
     int cueRails = 0;             // rails the cue ball met before the struck ball
     bool spin = false;            // the stroke carries side or vertical spin from the dial
+    // The share of slightly different aims, charges and ball positions, as far
+    // off as the readings are, that put the struck ball into this pocket;
+    // below 0: not worked out.
+    float chance = -1.0f;
 };
 
 // The struck ball's path against `pocket`, or against the pocket it ends in
@@ -38,12 +42,16 @@ PocketEntry pocketEntry(const PhysicsResult& prediction, const TableModel& table
 // Without spin on the dial: lines drawn into a pocket with spin went in 5 of
 // 22 times in قيم-0001..0025, without 54 of 91 (0026..0037 had 2 with spin).
 // The limits were read from the same strokes.
+// Where the game's own steps are played (GameSimulation.h) the chance decides
+// instead: of 279 owner strokes, the struck ball went into the pocket in 98 of
+// 121 at 0.6 or more, 13 of 33 from 0.2 to 0.6 and 7 of 35 under 0.2.
 bool confidentEntry(const PocketEntry& entry, float ballRadius);
 
 struct PowerSample
 {
     float power = 0.0f;
-    PocketEntry entry;
+    PocketEntry entry;          // with the aim a little off, a different way for each sample
+    float chance = 0.0f;        // the share of the charges within 0.025 that go into the advice's pocket
 };
 
 struct PowerAdvice
@@ -52,21 +60,30 @@ struct PowerAdvice
     int pocket = -1;              // the pocket the advice is for
     std::vector<PowerSample> samples;
     PocketEntry current;          // the struck ball at the charge now held, against `pocket`
-    std::optional<float> best;    // the charge with the most room into `pocket`
-    float low = 0.0f, high = 0.0f; // the charges around `best` that keep at least 1 degree of room
+    std::optional<float> best;    // the charge most likely to send the ball into `pocket`
+    float low = 0.0f, high = 0.0f; // the charges around `best` that still mostly go in
     bool adjustAim = false;       // no charge puts the struck ball in a pocket
     bool lowConfidence = false;   // the best charge is not a confident entry
+    // The share of slightly different aims, charges and ball positions, as far
+    // off as the readings are, that send the struck ball within 3 degrees of
+    // the drawn line. Of 283 owner strokes the line was over 10 degrees off in
+    // 12 of 61 under 0.8 and in 12 of 222 above.
+    float steady = 1.0f;
 };
 
-// Compares the charges of the bar on the same aim and spin: where the struck
-// ball crosses each pocket's mouth, the charge with the most room from the
-// jaws and the range around it. The comparison is kept while the aim, spin,
-// balls, pockets and what the live learning has learned stay the same, so
-// pulling the charge costs one prediction.
+// Compares the charges of the bar on the same aim and spin. The game turns a
+// ball at the end of a step, so after a rail a charge 0.3 % apart can send the
+// struck ball elsewhere: a charge is judged with those around it, each played
+// with the aim a little off, and the best one is in the middle of the widest
+// run that goes in most often. The comparison is kept while the aim trembles
+// by no more than its reading does and all else stays the same, so pulling
+// the charge costs the predictions of the charge now held.
 class PowerAdvisor
 {
 public:
-    static constexpr float step = 0.025f;   // compared charges: step, 2 step, ..., 1
+    static constexpr float step = 0.0125f;        // compared charges: from 4 steps up, and the full pull
+    static constexpr float fullCharge = 0.9805f;  // where the bar ends
+    static constexpr float confidentChance = 0.6f;
 
     const PowerAdvice& advise(
         const TableModel& table,
@@ -92,10 +109,16 @@ private:
         const ReboundLearning* learned = nullptr;
         std::uint64_t learnedRevision = 0;
         bool operator==(const Inputs&) const = default;
+        // The same but for an aim within its reading's tremble.
+        bool near(const Inputs& other) const;
     };
 
     PhysicsEngine engine_;
     std::optional<Inputs> inputs_;
+    std::optional<Inputs> heldInputs_;
     std::optional<std::optional<float>> current_;
+    std::vector<int> fullPockets_;    // where the struck ball goes at full pull, the aim off each way
+    std::optional<PowerSample> checked_;   // the best charge, played again with every reading off
+    int checkedPocket_ = -1;
     PowerAdvice advice_;
 };

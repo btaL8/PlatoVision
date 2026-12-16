@@ -1,0 +1,48 @@
+{
+  "task": "final-review-game-steps",
+  "model": "gpt-6.3-astra",
+  "effort": "high",
+  "resume": "01a27bd2-4350-7a41-9037-553a28f5c6ef",
+  "git_head": "e947799",
+  "git_dirty": true,
+  "ok": true,
+  "started": "2026-12-16_023623",
+  "exit_code": 0,
+  "thread_id": "01a27bd2-4350-7a41-9037-553a28f5c6ef",
+  "usage": {
+    "input_tokens": 5220053,
+    "cached_input_tokens": 5061648,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 32284,
+    "reasoning_output_tokens": 3600
+  },
+  "commands": [
+    "\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -NoProfile -Command \"Get-Content -Raw -Encoding UTF8 -LiteralPath 'C:\\\\Users\\\\User\\\\PlatoVision-data\\\\work-2026-12-16\\\\astra\\\\final_strokes.csv'; '===MEM==='; Get-Content -Raw -Encoding UTF8 -LiteralPath 'docs/collab/SHARED-MEMORY.md'\"",
+    "\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -NoProfile -Command \"Select-String -LiteralPath 'PlatoVision/GameSimulation.cpp','PlatoVision/PowerAdvisor.cpp','tools/shot_diagnosis.py' -Pattern 'stroke.straight|cue.at \\\\+= cue.step|ball->at \\\\+=|object.moving =|quietSteps|floor\\\\(|step > stroke|slow\\\\(\\\\*ball|onCushion\\\\(line, along\\\\)|const double along = line.normal|const auto pocket =|finish\\\\(\\\\*ball, into|cue.side =|ball.side \\\\*=|const auto enters|if \\\\(pocket\\\\)|const double keep|const double scale|gap < least|if \\\\(cue.moving && struck|ball.side \\\\+=|ball->step.dot|cue.done &&|fingerSlip|slips\\\\{\\\\{|sampleSlips|Inputs inputs|sameShot|advice_.best =|advice_.lowConfidence =|in \\\\+= entry|advice_.steady = along|samples\\\\[i\\\\].chance|checked_ = Power|checked_->power|heldInputs_ =|def cause_of|def observed|def stroke_row|near < 110|target = \\\\(seen|def struck_error|return 0.0 if seen|def numbers\\\\(|pots =|old.get\\\\(|HELD_OUT =|ml.discover|def first_deviation|\"'^AIMS|''^CHARGES|''^EDGE_SIZE|''^AIM_SIGMA|''^def classes|''^def is_wrong|''^def quantile|''^def moved_charge|def measure'\"\\\\(' | ForEach-Object { \\\"\"'$($_.Filename) $($_.LineNumber) $($_.Line.Trim())\" }'"
+  ],
+  "error": null,
+  "rollout": "C:\\Users\\User\\.codex\\sessions\\2026\\12\\16\\rollout-2026-12-16T01-28-27-01a27bd2-4350-7a41-9037-553a28f5c6ef.jsonl",
+  "quota": {
+    "plan": "plus",
+    "five_hour_percent": [
+      41.0,
+      46.0
+    ],
+    "weekly_percent": [
+      48.0,
+      49.0
+    ]
+  },
+  "verified": {
+    "models": [
+      "gpt-6.3-astra"
+    ],
+    "effort": [
+      "high"
+    ],
+    "sandbox": [
+      "read-only"
+    ]
+  },
+  "seconds": 110.5
+}

@@ -150,6 +150,9 @@ class Motion:
     predicted_age: float
     outcome: str
     predicted: list = field(default_factory=list)
+    # Every row of the drawn line: `predicted`, and where the line bends and
+    # the cue ball's way on after the ball ("after").
+    drawn: list = field(default_factory=list)
     walls: list = field(default_factory=list)
     points: list = field(default_factory=list)
     # Whose turn the "دورك" badge settled in the second before the motion:
@@ -636,6 +639,13 @@ def pick_replay(sessions, recording):
     return min(candidates, key=lambda s: (LOCATIONS.index(s.location), -int(s.id.split("-")[0])))
 
 
+def late_tracks(n, out, data, info):
+    """The balls' paths were exported after the match was archived without them."""
+    folder = out / f"{PREFIX}{n:04d}"
+    return (folder.is_dir() and not (folder / TRACKS / "tracks.csv").exists() and
+            (data / "tracks" / f"{Path(info['recording']).stem}.csv").exists())
+
+
 def archive(data, out, recordings=None, engine=None):
     """Build the folders of every match not archived yet; returns their paths."""
     data, out = Path(data), Path(out)
@@ -655,11 +665,13 @@ def archive(data, out, recordings=None, engine=None):
             coverage_text = coverage(engine, data)
         return coverage_text
 
-    # A match archived while its recording waited for a replay is rebuilt in
-    # place once the replay exists.
+    # A match archived while its recording waited for a replay, or for the
+    # balls' paths, is rebuilt in place once they exist.
     for n, info in sorted(known.items()):
         live_info = info.get("live")
-        if info.get("replay") or not live_info or not info.get("recording"):
+        if not live_info or not info.get("recording"):
+            continue
+        if info.get("replay") and not late_tracks(n, out, data, info):
             continue
         live = next((s for s in sessions if s.id == live_info["session"]), None)
         replay = pick_replay(sessions, info["recording"])
@@ -791,7 +803,10 @@ def parse_motions(text):
                                         number(f[5]), number(f[6]), number(f[7]), number(f[8]), f[9],
                                         number(f[10]), number(f[11]), f[12])
         elif kind == "predicted" and int(f[0]) in motions:
-            motions[int(f[0])].predicted.append((f[1], int(f[2]), f[3], int(f[4]), float(f[5]), float(f[6])))
+            row = (f[1], int(f[2]), f[3], int(f[4]), float(f[5]), float(f[6]))
+            motions[int(f[0])].drawn.append(row)
+            if f[1] != "after" and f[3] != "bend":
+                motions[int(f[0])].predicted.append(row)
         elif kind == "wall" and int(f[0]) in motions:
             motions[int(f[0])].walls.append((int(f[1]), int(f[2]), float(f[3]), float(f[4]), float(f[5])))
         elif kind == "point":

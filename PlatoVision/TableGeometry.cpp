@@ -5,6 +5,28 @@
 #include <cmath>
 #include <array>
 
+namespace
+{
+    // The felt of every recorded game, and the lines on it where the game
+    // turns a ball's center: between the step ends of tracked cue balls that
+    // turned and those that went on (305 owner strokes). The felt is read a
+    // pixel off on some frames; a pixel moves which step turns a ball, so a
+    // reading this close is the same table.
+    void placeGameLines(TableModel& model, const cv::Rect& felt)
+    {
+        constexpr float X = 190.0f, Y = 638.0f, W = 698.0f, H = 1360.0f;
+        constexpr float LEFT = 226.45f, RIGHT = 851.05f, TOP = 672.0f, BOTTOM = 1958.2f;
+        const float w = static_cast<float>(felt.width), h = static_cast<float>(felt.height);
+        if (std::abs(h / w - H / W) > 0.05f * H / W)
+            return;
+        float scale = h / H, x = felt.x + 0.5f * (w - W * scale), y = static_cast<float>(felt.y);
+        if (std::abs(felt.x - X) <= 2.0f && std::abs(y - Y) <= 2.0f && std::abs(w - W) <= 3.0f && std::abs(h - H) <= 3.0f)
+            scale = 1.0f, x = X, y = Y;
+        model.gameScale = scale;
+        model.gameLines = {x + (LEFT - X) * scale, y + (TOP - Y) * scale, (RIGHT - LEFT) * scale, (BOTTOM - TOP) * scale};
+    }
+}
+
 float TableGeometry::drawnBallRadius(const cv::Rect& felt)
 {
     // The touching balls of the four opening racks in the recorded games
@@ -44,6 +66,7 @@ TableModel TableGeometry::build(
 
     model.ballRadius = ballRadius;
     model.pockets = pockets;
+    placeGameLines(model, tableRect);
     auto addRail = [&](cv::Point2f a, cv::Point2f b,
         cv::Point2f normal)
         {

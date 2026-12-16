@@ -2,7 +2,9 @@
 #include "LiveLearning.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <numeric>
 
 namespace
 {
@@ -13,6 +15,36 @@ namespace
     constexpr int confidentCueRails = 2;
     // The dial reads 0 or about 0.58 on recorded owner strokes.
     constexpr float spinReading = 0.15f;
+
+    // How far the readings before a stroke are from the stroke played: the aim
+    // in degrees, the charge between the rows of the bar, a ball's center in
+    // pixels of the reference table (246 tracked strokes; one sigma).
+    constexpr double aimSlip = 0.045;
+    constexpr float chargeSlip = 0.0012f, ballSlip = 0.35f;
+    constexpr float fingerSlip = 0.01f;     // how far off a charge is pulled; not measured
+    // Six ways of being off, each played both ways, in sigmas: normal
+    // quantiles, shuffled so that no two readings slip together.
+    struct Slip { float aim, charge, x, y; };
+    constexpr std::array<Slip, 6> slips{{{0.10f, 1.15f, -0.81f, 0.55f}, {0.32f, -0.32f, 1.73f, -0.81f},
+        {0.55f, 0.81f, 0.10f, -1.73f}, {0.81f, -1.73f, 0.55f, 0.32f}, {1.15f, 0.55f, -0.32f, 1.15f},
+        {1.73f, -0.10f, 1.15f, 0.10f}}};
+    // The aims of neighbouring charges, so that the charges around one tell
+    // what a slip of either does.
+    constexpr std::array<float, 5> sampleSlips{0.0f, 1.28f, -0.52f, 0.52f, -1.28f};
+    constexpr int reachOfChance = 2;    // samples on either side of a charge
+    constexpr double sameLineDegrees = 3.0;
+
+    cv::Point2f turned(cv::Point2f way, double degrees)
+    {
+        const double a = degrees / degreesPerRadian;
+        return {static_cast<float>(way.x * std::cos(a) - way.y * std::sin(a)),
+            static_cast<float>(way.x * std::sin(a) + way.y * std::cos(a))};
+    }
+
+    double degreesBetween(cv::Point2f a, cv::Point2f b)
+    {
+        return std::abs(std::atan2(static_cast<double>(a.x) * b.y - static_cast<double>(a.y) * b.x, a.dot(b))) * degreesPerRadian;
+    }
 
     float length(const TrajectorySegment& leg)
     {
@@ -109,9 +141,28 @@ PocketEntry pocketEntry(const PhysicsResult& prediction, const TableModel& table
 
 bool confidentEntry(const PocketEntry& entry, float ballRadius)
 {
+    if (entry.chance >= 0.0f)
+        return entry.chance >= PowerAdvisor::confidentChance;
     return entry.entered && entry.marginDegrees >= confidentDegrees &&
         entry.pathLength <= confidentRadii * ballRadius && !entry.bank && entry.cueRails <= confidentCueRails &&
         !entry.spin;
+}
+
+bool PowerAdvisor::Inputs::near(const Inputs& other) const
+{
+    const auto close = [&](cv::Point2f a, cv::Point2f b) { return cv::norm(a - b) <= ballSlip * ballRadius / 20.4f; };
+    const double turn = std::atan2(direction.x * other.direction.y - direction.y * other.direction.x,
+        direction.dot(other.direction)) * degreesPerRadian;
+    if (!close(start, other.start) || std::abs(turn) > aimSlip || balls.size() != other.balls.size())
+        return false;
+    for (std::size_t i = 0; i < balls.size(); ++i)
+        if (balls[i][2] != other.balls[i][2] || !close({balls[i][0], balls[i][1]}, {other.balls[i][0], other.balls[i][1]}))
+            return false;
+    Inputs moved = other;
+    moved.balls = balls;
+    moved.start = start;
+    moved.direction = direction;
+    return *this == moved;
 }
 
 const PowerAdvice& PowerAdvisor::advise(
@@ -132,9 +183,13 @@ const PowerAdvice& PowerAdvisor::advise(
     inputs.balls.reserve(balls.size());
     for (const auto& ball : balls)
         inputs.balls.emplace_back(ball.center.x, ball.center.y, ball.isCueBall ? 1.0f : 0.0f);
-    const auto predictAt = [&](std::optional<float> power)
+    const bool gameSteps = table.gameLines.width > 0.0f;
+    const auto predictAt = [&](std::optional<float> power, double off, const std::vector<DetectedBall>& placed)
     {
-        return engine_.predict(table, balls, aim, power, PredictionScope::CueAndObject, profile.get(), sideSpin, learned,
+        DetectedAim way = aim;
+        if (off != 0.0)
+            way.direction = turned(aim.direction, off);
+        return engine_.predict(table, placed, way, power, PredictionScope::Object, profile.get(), sideSpin, learned,
             verticalSpin);
     };
     const bool spin = std::abs(sideSpin) > spinReading || std::abs(verticalSpin) > spinReading;
@@ -144,23 +199,32 @@ const PowerAdvice& PowerAdvisor::advise(
         entry.spin = spin;
         return entry;
     };
-    const bool sameShot = inputs_ && *inputs_ == inputs;
-    if (sameShot && current_ && *current_ == current)
+    const bool sameShot = inputs_ && inputs_->near(inputs);
+    if (sameShot && heldInputs_ && *heldInputs_ == inputs && current_ && *current_ == current)
         return advice_;
     if (!sameShot)
     {
         advice_ = {};
         inputs_ = inputs;
-        const int count = static_cast<int>(std::lround(1.0f / step));
-        advice_.samples.reserve(count);
-        for (int i = 1; i <= count; ++i)
+        checked_.reset();
+        const int count = static_cast<int>(std::lround(0.975f / step));
+        for (int i = 4; i <= count + 1; ++i)
         {
-            const float power = (std::min)(1.0f, i * step);
-            const auto prediction = predictAt(power);
+            const float power = i <= count ? i * step : fullCharge;
+            const auto prediction = predictAt(power, i <= count ? aimSlip * sampleSlips[i % sampleSlips.size()] : 0.0, balls);
             advice_.valid = advice_.valid || (prediction.valid && !prediction.objectPath.empty());
             advice_.samples.push_back({power, entryOf(prediction)});
         }
+        // A full pull always gives the same charge: only the aim slips.
+        fullPockets_.clear();
+        for (const float slip : sampleSlips)
+        {
+            const auto entry = slip == 0.0f ? advice_.samples.back().entry
+                : entryOf(predictAt(fullCharge, aimSlip * slip, balls));
+            fullPockets_.push_back(entry.entered ? entry.pocket : -1);
+        }
     }
+    heldInputs_ = inputs;
     current_ = current;
     advice_.best.reset();
     advice_.pocket = -1;
@@ -172,67 +236,117 @@ const PowerAdvice& PowerAdvisor::advise(
         return advice_;
 
     // The pocket: the one the held charge goes into, else the one most
-    // charges go into, the roomier on a tie.
-    const auto now = predictAt(current);
+    // charges go into.
+    const auto now = predictAt(current, 0.0, balls);
     const auto held = entryOf(now);
     int pocket = held.entered ? held.pocket : -1;
     if (pocket < 0)
     {
         std::vector<int> counts(table.pockets.size(), 0);
-        std::vector<float> room(table.pockets.size(), -1e9f);
         for (const auto& sample : advice_.samples)
             if (sample.entry.entered)
-            {
                 ++counts[sample.entry.pocket];
-                room[sample.entry.pocket] = (std::max)(room[sample.entry.pocket], sample.entry.marginDegrees);
-            }
         for (int i = 0; i < static_cast<int>(counts.size()); ++i)
-            if (counts[i] > 0 && (pocket < 0 || counts[i] > counts[pocket] ||
-                (counts[i] == counts[pocket] && room[i] > room[pocket])))
+            if (counts[i] > 0 && (pocket < 0 || counts[i] > counts[pocket]))
                 pocket = i;
+    }
+    advice_.pocket = pocket;
+    advice_.current = held.entered || pocket < 0 ? held : entryOf(now, pocket);
+    advice_.steady = 1.0f;
+    if (gameSteps && !now.objectPath.empty())
+    {
+        // The charge now held, with every reading a little off.
+        const int struck = static_cast<int>(std::min_element(balls.begin(), balls.end(), [&](const auto& a, const auto& b)
+            {
+                const auto from = now.objectPath.front().start;
+                return (a.isCueBall ? 1e9 : cv::norm(a.center - from)) < (b.isCueBall ? 1e9 : cv::norm(b.center - from));
+            }) - balls.begin());
+        const cv::Point2f drawn = now.objectPath.front().end - now.objectPath.front().start;
+        int in = held.entered, along = 1;
+        auto placed = balls;
+        for (const auto& slip : slips)
+            for (const float side : {1.0f, -1.0f})
+            {
+                placed[struck].center = balls[struck].center +
+                    cv::Point2f(slip.x, slip.y) * (side * ballSlip * table.ballRadius / 20.4f);
+                auto charge = current;
+                if (charge && *charge < 0.975f)
+                    *charge += side * slip.charge * chargeSlip;
+                const auto slipped = predictAt(charge, side * slip.aim * aimSlip, placed);
+                const auto entry = pocketEntry(slipped, table);
+                in += entry.entered && entry.pocket == pocket;
+                along += !slipped.objectPath.empty() &&
+                    cv::norm(slipped.objectPath.front().start - placed[struck].center) < table.ballRadius &&
+                    degreesBetween(drawn, slipped.objectPath.front().end - slipped.objectPath.front().start) <= sameLineDegrees;
+            }
+        const float plays = static_cast<float>(1 + 2 * slips.size());
+        advice_.steady = along / plays;
+        if (pocket >= 0)
+            advice_.current.chance = in / plays;
     }
     if (pocket < 0)
     {
         advice_.adjustAim = true;
-        advice_.current = held;
         return advice_;
     }
-    advice_.pocket = pocket;
-    advice_.current = held.entered ? held : entryOf(now, pocket);
 
-    const auto& samples = advice_.samples;
+    auto& samples = advice_.samples;
     const auto into = [&](std::size_t i)
     { return samples[i].entry.entered && samples[i].entry.pocket == pocket; };
-    std::optional<std::size_t> best;
-    for (std::size_t i = 0; i < samples.size(); ++i)
-        if (into(i) && (!best || samples[i].entry.marginDegrees > samples[*best].entry.marginDegrees))
-            best = i;
-    if (!best)
+    const std::size_t full = samples.size() - 1;
+    for (std::size_t i = 0; i < full; ++i)
+    {
+        const std::size_t from = i < reachOfChance ? 0 : i - reachOfChance, to = (std::min)(full - 1, i + reachOfChance);
+        int in = 0;
+        for (std::size_t k = from; k <= to; ++k)
+            in += into(k);
+        samples[i].chance = static_cast<float>(in) / (to - from + 1);
+    }
+    samples[full].chance = static_cast<float>(std::count(fullPockets_.begin(), fullPockets_.end(), pocket)) / fullPockets_.size();
+    const auto top = std::max_element(samples.begin(), samples.end(),
+        [](const auto& a, const auto& b) { return a.chance < b.chance; })->chance;
+    if (top <= 0.0f)
     {
         advice_.adjustAim = true;
         return advice_;
     }
-    // Among charges within 0.05 degrees of the most room, the middle one.
-    const float top = samples[*best].entry.marginDegrees;
-    std::vector<std::size_t> roomiest;
-    for (std::size_t i = 0; i < samples.size(); ++i)
-        if (into(i) && samples[i].entry.marginDegrees >= top - 0.05f)
-            roomiest.push_back(i);
-    // Keep the middle of the run that holds the first roomiest charge.
-    std::size_t first = roomiest.front(), last = first;
-    while (last + 1 < samples.size() && std::find(roomiest.begin(), roomiest.end(), last + 1) != roomiest.end())
-        ++last;
+    // The middle of the widest run of charges that go in most often.
+    std::size_t first = 0, last = 0, widest = 0;
+    for (std::size_t i = 0; i < samples.size();)
+    {
+        std::size_t end = i;
+        while (end < samples.size() && samples[end].chance >= top)
+            ++end;
+        if (end - i > widest)
+            widest = end - i, first = i, last = end - 1;
+        i = (std::max)(end, i + 1);
+    }
     const std::size_t chosen = (first + last) / 2;
     advice_.best = samples[chosen].power;
-    advice_.lowConfidence = !confidentEntry(samples[chosen].entry, table.ballRadius);
-    std::size_t lo = chosen, hi = chosen;
-    if (samples[chosen].entry.marginDegrees >= confidentDegrees)
+    // Five samples can agree by luck: the chosen charge is played twelve more
+    // times, the charge off by as much as a finger misses it.
+    if (gameSteps && (!checked_ || checked_->power != samples[chosen].power || checkedPocket_ != pocket))
     {
-        while (lo > 0 && into(lo - 1) && samples[lo - 1].entry.marginDegrees >= confidentDegrees)
-            --lo;
-        while (hi + 1 < samples.size() && into(hi + 1) && samples[hi + 1].entry.marginDegrees >= confidentDegrees)
-            ++hi;
+        int in = 0;
+        for (const auto& slip : slips)
+            for (const float side : {1.0f, -1.0f})
+            {
+                const float charge = chosen == full ? fullCharge
+                    : samples[chosen].power + side * slip.charge * fingerSlip;
+                const auto entry = entryOf(predictAt((std::min)(charge, fullCharge), side * slip.aim * aimSlip, balls));
+                in += entry.entered && entry.pocket == pocket;
+            }
+        checked_ = PowerSample{samples[chosen].power, samples[chosen].entry, static_cast<float>(in) / (2 * slips.size())};
+        checkedPocket_ = pocket;
     }
+    advice_.lowConfidence = gameSteps ? (std::min)(samples[chosen].chance, checked_->chance) < confidentChance
+        : samples[chosen].chance < confidentChance || spin || samples[chosen].entry.bank;
+    std::size_t lo = chosen, hi = chosen;
+    const float enough = (std::min)(confidentChance, samples[chosen].chance);
+    while (lo > 0 && samples[lo - 1].chance >= enough)
+        --lo;
+    while (hi + 1 < samples.size() && samples[hi + 1].chance >= enough)
+        ++hi;
     advice_.low = samples[lo].power;
     advice_.high = samples[hi].power;
     return advice_;

@@ -263,6 +263,16 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(info["replay"]["session"], "1800000000000008-8")
         self.assertEqual(match_logs.archive(self.tree.data, self.tree.out), [])
 
+    def test_tracks_finished_after_the_archive_are_added_to_the_match(self):
+        self.test_late_replay_completes_match()
+        tracks = self.tree.data / "tracks"
+        tracks.mkdir()
+        (tracks / "r7.csv").write_text("kind,values...\nshot,1,5.0,190,638,698,1360,20.4\n", encoding="utf-8")
+        made = match_logs.archive(self.tree.data, self.tree.out)
+        self.assertEqual([p.name for p in made], ["قيم-0001"])
+        self.assertTrue((made[0] / "مسارات" / "tracks.csv").exists())
+        self.assertEqual(match_logs.archive(self.tree.data, self.tree.out), [])
+
 
 class AnalyseTests(unittest.TestCase):
     def setUp(self):
@@ -327,6 +337,21 @@ class AnalyseTests(unittest.TestCase):
         write_motions(replay, [motion(1, 4.9, 6.0, "saved 1")])
         match_logs.archive(self.tree.data, self.tree.out)
         self.assertEqual(match_logs.analyse(self.tree.out)["changed"], [1])
+
+    def test_bends_and_the_way_on_after_the_ball_are_not_rails_of_the_line(self):
+        # The line is logged whole: where follow or draw bends it, and the cue
+        # ball's way on after the ball. Rails are still counted to the ball.
+        text = "plato-motions-v1\n" + "\n".join(motion(1, 4.9, 6.0, "saved 1")[:1] + [
+            "predicted,1,cue,0,start,-1,540.00,1000.00",
+            "predicted,1,cue,1,wall,1,700.00,960.00",
+            "predicted,1,cue,2,bend,-1,650.00,900.00",
+            "predicted,1,cue,3,ball,-1,600.00,700.00",
+            "predicted,1,after,0,start,-1,600.00,700.00",
+            "predicted,1,after,1,wall,0,300.00,700.00"])
+        m = match_logs.parse_motions(text)[0]
+        self.assertEqual([(p[0], p[2]) for p in m.predicted], [("cue", "start"), ("cue", "wall"), ("cue", "ball")])
+        self.assertEqual([(p[0], p[2]) for p in m.drawn], [("cue", "start"), ("cue", "wall"), ("cue", "bend"),
+                                                           ("cue", "ball"), ("after", "start"), ("after", "wall")])
 
     def test_wrong_wall_is_explicit_failure(self):
         # Drawn: right rail, then top. The ball went from the right rail to

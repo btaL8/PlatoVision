@@ -49,6 +49,7 @@ struct LiveAnalysisStats
     // preview is drawn fainter, since a short guide alone can be off by most
     // of a degree.
     bool aimSteady = false;
+    bool struckHolds = true;    // the struck ball keeps its line when the readings slip (PowerAdvice::steady)
     // No steady aim was read on this frame; the last one, read moments ago
     // with the ball at this spot, is drawn (the game hides its guide and
     // stick between the release and the stroke).
@@ -57,6 +58,9 @@ struct LiveAnalysisStats
     float cueRadius = 0.0f;
     bool localCueTrack = false;
     bool geometryValid = false;
+    // The lines are played in the game's own steps (GameSimulation.h): neither
+    // the live learning nor a calibration profile changes them.
+    bool gameSteps = false;
     bool predictionValid = false;
     // The aim was computed in parallel with ball detection from the previous
     // frame's cue ball, which this frame matched exactly.
@@ -148,7 +152,8 @@ private:
         const cv::Rect& tableRect,
         const TableModel& table,
         const PhysicsResult& prediction,
-        bool steadyAim);
+        bool steadyAim,
+        bool struckHolds);
 
     bool drawPath(
         cv::Mat& frame,
@@ -216,6 +221,7 @@ private:
     cv::Mat opacityMask_;
     cv::Mat haloMask_;
     PowerAdvisor powerAdvisor_;
+    bool struckHolds_ = true;
     // Rendered labels by text and height.
     std::map<std::pair<std::wstring, int>, cv::Mat> labels_;
 };

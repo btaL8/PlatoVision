@@ -366,6 +366,37 @@ TEST(motion_carries_every_rail_of_the_drawn_cue_path)
     std::filesystem::remove_all(session.parent_path().parent_path());
 }
 
+TEST(motion_carries_both_balls_drawn_paths_to_their_ends)
+{
+    // All that was drawn can be held against the tracks after the match: the
+    // struck ball past its third rail, and the cue ball's way on after the
+    // ball, under a name of its own.
+    PhysicsResult drawn;
+    drawn.valid = true;
+    const cv::Point2f a(540.0f, 1000.0f), b(600.0f, 900.0f), c(700.0f, 800.0f), d(500.0f, 700.0f);
+    drawn.cuePath.push_back({a, b, CollisionType::Bend, {}});
+    drawn.cuePath.push_back({b, c, CollisionType::Ball, {}});
+    drawn.cuePath.push_back({c, d, CollisionType::Cushion, {0.0f, 1.0f}});
+    drawn.cuePath.push_back({d, a, CollisionType::Rest, {}});
+    for (int i = 0; i < 4; ++i)
+        drawn.objectPath.push_back({i % 2 ? c : d, i % 2 ? d : c, CollisionType::Cushion, {1.0f, 0.0f}});
+    drawn.objectPath.push_back({d, b, CollisionType::Pocket, {}});
+    const auto session = aimedStroke("platovision-motion-whole-line-test", 0.40, std::nullopt,
+        [&](LivePhysicsCalibrator& calibrator, double t, bool shown)
+        {
+            if (shown)
+                calibrator.notePrediction(t, drawn);
+        });
+    std::vector<std::string> kinds;
+    for (const auto& row : readMotions(session).predicted)
+        if (row.size() > 4)
+            kinds.push_back(row[2] + row[3] + row[4]);
+    const std::vector<std::string> expected{"cue0start", "cue1bend", "cue2ball", "after0start", "after1wall",
+        "after2rest", "object0start", "object1wall", "object2wall", "object3wall", "object4wall", "object5pocket"};
+    CHECK(kinds == expected);
+    std::filesystem::remove_all(session.parent_path().parent_path());
+}
+
 TEST(motion_leaves_out_an_aim_older_than_the_arm_window)
 {
     // A guide line at rest until 0.10 s, then the cue moves at 1.00 s:

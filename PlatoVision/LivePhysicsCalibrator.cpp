@@ -890,13 +890,14 @@ namespace
         case CollisionType::Ball: return "ball";
         case CollisionType::Pocket: return "pocket";
         case CollisionType::Rest: return "rest";
+        case CollisionType::Bend: return "bend";
         default: return "end";
         }
     }
 
     // The path's start as order 0, then one event per segment end. The cue
     // path is kept as drawn: up to four rails and the leg after the fourth
-    // (PhysicsEngine), ending at the first ball or pocket. It used to stop
+    // (PhysicsEngine); after the first ball it goes on as "after". It used to stop
     // at the third rail, so the third rail's exit and the fourth rail could
     // not be compared with the measured path. The object path keeps its
     // first three events.
@@ -912,9 +913,14 @@ namespace
             const bool wall = segment.endType == CollisionType::Cushion;
             events.push_back({path, ++order, eventKind(segment.endType),
                 wall ? wallIndex(segment.contactNormal) : -1, segment.end});
-            if (cue ? segment.endType == CollisionType::Ball || segment.endType == CollisionType::Pocket
-                : order >= 3)
-                break;
+            if (cue && segment.endType == CollisionType::Ball && &segment != &segments.back())
+            {
+                // The way on after the ball is a path of its own.
+                path = "after";
+                order = 0;
+                cue = false;
+                events.push_back({path, 0, "start", -1, segment.end});
+            }
         }
     }
 }

@@ -81,7 +81,47 @@ std::optional<float> TrajectoryPipeline::readShotPower(const cv::Mat& frame, con
     if (yellowRows < 48 || redRows < 51 || markerStart < 0)
         return std::nullopt;
 
-    return static_cast<float>(markerStart) / (barRows - 1);
+    const float byRow = static_cast<float>(markerStart) / (barRows - 1);
+    // The bar's end, where a full pull always stops.
+    constexpr int fullRow = 301;
+    if (markerStart >= fullRow)
+        return byRow;
+
+    // Between the rows: where the column's blue rises half way from the bar's
+    // to the marker's, to a fraction of a pixel. Against the launch speeds of
+    // 98 tracked strokes the spread falls from 0.19 % to 0.15 % (median).
+    const auto blue = [&](int y)
+    {
+        const auto* pixels = frame.ptr<cv::Vec3b>(y);
+        int sum = 0;
+        for (int x = left; x <= right; ++x)
+            sum += pixels[x][0];
+        return static_cast<float>(sum) / (right - left + 1);
+    };
+    const int start = cvRound(topY + markerStart * scaleY);
+    const int above = cvRound(4.0f * scaleY), before = cvRound(2.0f * scaleY);
+    if (start - above < 0 || start + before >= frame.rows)
+        return byRow;
+    const float dark = (blue(start - above) + blue(start - above + 1) + blue(start - above + 2)) / 3.0f;
+    float bright = 0.0f;
+    for (int y = start; y <= start + before; ++y)
+        bright = (std::max)(bright, blue(y));
+    const float half = 0.5f * (dark + bright);
+    if (bright - dark < 40.0f)
+        return byRow;
+    for (int y = start + before; y > start - above; --y)
+    {
+        const float here = blue(y), previous = blue(y - 1);
+        if (here < half || previous >= half)
+            continue;
+        // Where the bar reads as the launch law takes it: 113 strokes'
+        // tracked speeds, and the struck ball of 194 (flat within 0.15 row).
+        constexpr float rowsAfterEdge = 0.37f;
+        const float edge = y - 1 + (half - previous) / (here - previous);
+        const float power = ((edge - topY) / scaleY + rowsAfterEdge) / (barRows - 1);
+        return std::abs(power - byRow) <= 2.0f / (barRows - 1) ? power : byRow;
+    }
+    return byRow;
 }
 
 namespace
@@ -747,6 +787,7 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     measuredCue.radius = TableGeometry::drawnBallRadius(stats.tableRect);
     const auto table = tableGeometry_.build(stats.tableRect, pockets, measuredCue.radius);
     stats.geometryValid = table.valid;
+    stats.gameSteps = table.valid && table.gameLines.width > 0.0f;
     clock.mark(PipelineStage::CueRefine);
     if (!table.valid)
     {
@@ -911,7 +952,11 @@ LiveAnalysisStats TrajectoryPipeline::process(cv::Mat& frame, Clock::time_point 
     // On recorded games a guide of 15 radii or more is read to 0.1 degree at
     // the 90th percentile, like the stick; shorter guides alone drift more.
     stats.aimSteady = aim.stick.valid || cv::norm(aim.end - aim.start) >= 15.0f * refinedCue.radius;
-    stats.predictionValid = drawPrediction(frame, stats.tableRect, predictionTable, prediction, stats.aimSteady);
+    // Once faint, the struck ball's line turns full only when it clearly holds.
+    struckHolds_ = !stats.powerAdvice.valid || stats.powerAdvice.steady >= (struckHolds_ ? 0.8f : 0.9f);
+    stats.struckHolds = struckHolds_;
+    stats.predictionValid = drawPrediction(frame, stats.tableRect, predictionTable, prediction, stats.aimSteady,
+        struckHolds_);
     if (stats.predictionValid && stats.powerAdvice.valid)
         drawPowerAdvice(frame, stats.tableRect, predictionTable, stats.powerAdvice);
     clock.mark(PipelineStage::Drawing);
@@ -975,12 +1020,13 @@ bool TrajectoryPipeline::drawPrediction(
     const cv::Rect& tableRect,
     const TableModel& table,
     const PhysicsResult& prediction,
-    bool steadyAim)
+    bool steadyAim,
+    bool struckHolds)
 {
     if (!prediction.valid)
         return false;
 
-    const bool targetDrawn = drawPath(frame, tableRect, table, prediction.objectPath, true, steadyAim);
+    const bool targetDrawn = drawPath(frame, tableRect, table, prediction.objectPath, true, steadyAim && struckHolds);
     const bool cueDrawn = drawPath(frame, tableRect, table, prediction.cuePath, false, steadyAim);
     // Mark the pocket a drawn path ends in: green when the target goes in,
     // red when the cue ball would follow it (a scratch).
@@ -1178,8 +1224,9 @@ bool TrajectoryPipeline::drawPath(
     std::size_t legIndex = 0;
     for (const auto& leg : legs)
     {
-        // An unsteady aim draws at 60%, so the player can tell at a glance
-        // that the reading is less sure.
+        // An unsteady aim, and a struck ball the smallest slip would turn
+        // (PowerAdvice::steady), draw at 60%, so the player can tell at a
+        // glance that the line is less sure.
         const int full = opacity[(std::min)(legIndex, opacity.size() - 1)];
         const int alpha = steadyAim ? full : full * 3 / 5;
         strokes.emplace_back(&leg, alpha);

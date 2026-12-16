@@ -1192,6 +1192,38 @@ namespace
     }
 }
 
+TEST(charge_is_read_between_the_rows_of_the_bar)
+{
+    // A row of the bar is 2.13 px, 0.5 % of a half charge's launch speed. The
+    // marker's edge lies between pixels on the video; its brightness says
+    // where. Full pull is the bar's end and reads 0.9805 as before.
+    const auto rect = referenceRect();
+    const auto bar = TrajectoryPipeline::powerBar(rect);
+    const auto readAt = [&](float edge)
+    {
+        cv::Mat frame(2400, 1080, CV_8UC3, cv::Scalar(10, 12, 14));
+        drawPowerBar(frame, rect, 0.99f);
+        const int from = cvRound(bar.centerX - 3.0f * bar.scaleX) - 1, to = cvRound(bar.centerX + 3.0f * bar.scaleX) + 1;
+        for (int y = cvRound(bar.topY); y < cvRound(bar.y(1.0f)); ++y)
+        {
+            // How much of this pixel row the marker and all below it cover.
+            const float share = std::clamp(static_cast<float>(y) + 0.5f - edge, 0.0f, 1.0f);
+            cv::line(frame, {from, y}, {to, y}, cv::Scalar(20 + 145 * share, 130 + 40 * share, 232 - 55 * share), 1);
+        }
+        return TrajectoryPipeline::readShotPower(frame, rect);
+    };
+    std::vector<float> read;
+    for (int i = 0; i < 16; ++i)
+    {
+        const auto power = readAt(1700.0f + 0.25f * i);
+        CHECK(power.has_value());
+        read.push_back(power.value_or(0.0f));
+    }
+    for (std::size_t i = 1; i < read.size(); ++i)
+        CHECK_NEAR(read[i] - read[i - 1], 0.25 / (307.0 * bar.scaleY), 0.0002);
+    CHECK_NEAR(read[0], (1700.0 - bar.topY) / (307.0 * bar.scaleY), 0.0025);
+}
+
 TEST(the_line_holds_from_the_release_until_the_ball_moves)
 {
     TrajectoryPipeline pipeline;

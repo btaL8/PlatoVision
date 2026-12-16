@@ -22,6 +22,11 @@ struct TableModel
     float ballRadius = 0.0f;
     bool valid = false;
     cv::Rect2f powerReferenceBounds{};
+    // Where the game turns a ball's center at each cushion, and how many
+    // pixels one pixel of the 698 x 1360 reference table is here
+    // (GameSimulation); empty on a table of another shape.
+    cv::Rect2f gameLines{};
+    float gameScale = 0.0f;
 };
 
 class TableGeometry

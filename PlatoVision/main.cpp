@@ -25,6 +25,7 @@
 #include "LivePhysicsCalibrator.h"
 #include "ShotCoverage.h"
 #include "StreamRecorder.h"
+#include "StrokePredictions.h"
 #include "VideoReplay.h"
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -120,8 +121,10 @@ static int readTimedScrcpyPacket(AVIOContext* input, AVPacket* packet,
 }
 
 // The live values over the top of one half of the window: the shot, its last
-// rail against the law and what play has taught, and the learning so far.
-static void drawLivePanel(cv::Mat& half, const LiveLearningView& view)
+// rail against the law and what play has taught, and the learning so far. With
+// lines played in the game's own steps nothing is learned: the rail as
+// measured, and the chance of the pot at the charge now held.
+static void drawLivePanel(cv::Mat& half, const LiveLearningView& view, bool gameSteps, const PowerAdvice& advice)
 {
     const double scale = half.cols / 720.0;
     const int line = std::max(14, cvRound(30 * scale));
@@ -153,7 +156,9 @@ static void drawLivePanel(cv::Mat& half, const LiveLearningView& view)
         const auto& c = *view.lastContact;
         rows.push_back({"Rail " + std::to_string(c.index + 1) + " " + c.rail + "  in " + plain(c.angleIn, 1)
             + "  out " + fixed(c.measured, 1) + "  speed kept " + percent(c.speedKept), white});
-        if (view.turn != TurnOwner::Mine)
+        if (gameSteps)
+            ;
+        else if (view.turn != TurnOwner::Mine)
             rows.push_back({std::string("turn ") + turnName(view.turn) + ": not learned", grey});
         else if (c.afterBall)
             rows.push_back({"after a ball: not learned", grey});
@@ -164,7 +169,18 @@ static void drawLivePanel(cv::Mat& half, const LiveLearningView& view)
                 + fixed(c.learned, 1) + " (" + fixed(c.measured - c.learned, 1) + ")",
                 std::abs(c.measured - c.learned) <= std::abs(c.measured - c.law) ? green : amber});
     }
-    rows.push_back({view.learnedContacts == 0 ? std::string("Learning: waiting for clean rail contacts")
+    if (gameSteps)
+    {
+        if (!view.moving && advice.valid && advice.current.chance >= 0.0f)
+            rows.push_back({"Pot chance " + percent(advice.current.chance)
+                + (advice.best ? "  best charge " + percent(*advice.best) : std::string()),
+                advice.current.chance >= PowerAdvisor::confidentChance ? green : amber});
+        if (!view.moving && advice.valid)
+            rows.push_back({"Line holds " + percent(advice.steady), advice.steady >= 0.8f ? green : amber});
+        rows.push_back({"Lines: the game's own steps", grey});
+    }
+    else
+        rows.push_back({view.learnedContacts == 0 ? std::string("Learning: waiting for clean rail contacts")
         : "Learning " + std::to_string(view.learnedContacts) + " rails: law " + plain(view.lawError, 2)
             + " -> learned " + plain(view.learnedError, 2) + " deg, " + std::to_string(view.activeCells) + " cells",
         view.learnedError <= view.lawError ? green : amber});
@@ -560,7 +576,7 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
         cv::resizeWindow(window, 700, 790);
         cv::moveWindow(window, 30, 40);
         std::cout << "Left: lines and live values. Right: the clean game and live values."
-            << "\nEvery clean rail contact teaches the next shot's rebound. Press R to forget what was learned.\n";
+            << "\nLines are played in the game's own steps on the recorded table shape; on another shape every clean rail contact teaches the next rebound (R forgets it).\n";
 
         std::unique_ptr<LivePhysicsCalibrator> calibration;
         int matchInRun = 1;
@@ -784,8 +800,8 @@ static int runThreadedLivePreview(bool timedScrcpy, const char* calibrationOutpu
                 cv::hconcat(scaledLines, scaledLive, view);
                 auto left = view(cv::Rect(0, 0, half.width, half.height));
                 auto right = view(cv::Rect(half.width, 0, half.width, half.height));
-                drawLivePanel(left, learning);
-                drawLivePanel(right, learning);
+                drawLivePanel(left, learning, stats.gameSteps, stats.powerAdvice);
+                drawLivePanel(right, learning, stats.gameSteps, stats.powerAdvice);
                 cv::line(view, {half.width, 0}, {half.width, view.rows - 1}, {40, 40, 40}, 2);
                 cv::imshow(window, view);
                 if (live.sequence != shownLive)
@@ -953,6 +969,7 @@ static void printUsage()
         "  PlatoVision --validate-trajectories predicted.csv observed.csv"
         " [max_endpoint_error_px max_direction_error_deg]\n"
         "  PlatoVision --analyze-cue-replays replay.csv [--live-profile path]\n"
+        "  PlatoVision --predict-strokes <in.csv> <out.csv>\n"
         "  PlatoVision --replay <recording.mp4> <directory> [--show] [--no-learning]\n"
         "                                      analyze every frame of a recorded game into <directory>/sessions\n"
         "                                      and learn its rebounds as live play does; --no-learning draws\n"
@@ -1001,6 +1018,14 @@ int main(int argc, char* argv[])
             std::cout << coverage.table();
             return 0;
         }
+        printUsage();
+        return 2;
+    }
+
+    if (command == "--predict-strokes")
+    {
+        if (argc == 4)
+            return predictStrokes(argv[2], argv[3]);
         printUsage();
         return 2;
     }

@@ -1,0 +1,53 @@
+{
+  "task": "game-motion-independent",
+  "model": "gpt-6.3-astra",
+  "effort": "high",
+  "resume": null,
+  "git_head": "7b417e9",
+  "git_dirty": true,
+  "ok": true,
+  "started": "2026-12-16_012826",
+  "exit_code": 0,
+  "thread_id": "01a27bd2-4350-7a41-9037-553a28f5c6ef",
+  "usage": {
+    "input_tokens": 4160058,
+    "cached_input_tokens": 4046860,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 27961,
+    "reasoning_output_tokens": 3160
+  },
+  "commands": [
+    "\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command \"@'\nimport numpy as np,csv\nfrom numpy.linalg import norm\npath=r'C:\\\\Users\\\\User\\\\PlatoVision-data\\\\work-2026-12-16\\\\astra'\nS=np.genfromtxt(path+'/strokes.csv',delimiter=',',skip_header=1)[:,1:]\nq,s,v=S[:,:3].T;X=S[:,3:5];U=S[:,5:7];U/=norm(U,axis=1)[:,None];B=S[:,7:]\np=list(csv.reader(open(path+'/points.csv')))[1:]\nC,T=([np.array([r[2:] for r in p if int(r[0])==i and r[1]==b],float).reshape(-1,3) for i in range(20)] for b in ['cue','struck'])\nnp.set_printoptions(precision=4,suppress=True)\nend=[18,13,15,18,8,12,14,18,20,15,16,8,14,7,21,5,7,4,28,22]\ndef F(n,r):return (1-r**n)/(1-r)\ndef inv(d,h,r):return np.log1p(-d*(1-r)/h)/np.log(r)\ndef J(u):return np.array([-u[1],u[0]])\ndef ang(u,w):return np.degrees(np.arctan2(J(u)@w,u@w))\ndef line(x):\n m=x.mean(0);u=np.linalg.svd(x-m,full_matrices=False)[2][0];return m,u*np.sign(u@(x[-1]-x[0]))\n\nprint(len(p),len(S),sum(map(len,C)))\nfor i,z in enumerate(C):\n d=norm(z[:end[i],1:]-X[i],axis=1)\n r=.993;h=q[i]*26\n n=np.rint(inv(d,h,r)); print(i,round(ang(U[i],line(z[:end[i],1:])[1]),4),n.astype(int),np.round(d/F(n,r),3)[::4])\n\n'@ | python -B -\"",
+    "\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command 'Get-Command py,python3 -ErrorAction SilentlyContinue; Get-ChildItem -Path \"$HOME'\"\\\\AppData\\\\Local\\\\Programs\\\\Python\\\\*\\\\python.exe\\\",\\\"\"'$HOME'\"\\\\.cache\\\\codex-runtimes\\\\*\\\\dependencies\\\\python\\\\python.exe\\\",\\\"C:\\\\Python*\\\\python.exe\\\",\\\"\"'$HOME'\"\\\\AppData\\\\Local\\\\Python\\\\*\\\\python.exe\\\" -ErrorAction SilentlyContinue | Select-Object FullName; Get-Item 'C:\\\\Users\\\\User\\\\PlatoVision-data\\\\work-2026-12-16\\\\astra\\\\points.csv' | Select-Object Length\"",
+    "\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -NoProfile -Command \"@'\nimport numpy as np,csv\nfrom numpy.linalg import norm\npath=r'C:\\\\Users\\\\User\\\\PlatoVision-data\\\\work-2026-12-16\\\\astra'\nS=np.genfromtxt(path+'/strokes.csv',delimiter=',',skip_header=1)[:,1:]\nq,s,v=S[:,:3].T;X=S[:,3:5];U=S[:,5:7];U/=norm(U,axis=1)[:,None];B=S[:,7:]\np=list(csv.reader(open(path+'/points.csv')))[1:]\nC,T=([np.array([r[2:] for r in p if int(r[0])==i and r[1]==b],float).reshape(-1,3) for i in range(20)] for b in ['cue','struck'])\nnp.set_printoptions(precision=4,suppress=True)\nend=[18,13,15,18,8,12,14,18,20,15,16,8,14,7,21,5,7,4,28,22]\ndef F(n,r):return (1-r**n)/(1-r)\ndef inv(d,h,r):return np.log1p(-d*(1-r)/h)/np.log(r)\ndef J(u):return np.array([-u[1],u[0]])\ndef ang(u,w):return np.degrees(np.arctan2(J(u)@w,u@w))\ndef line(x):\n m=x.mean(0);u=np.linalg.svd(x-m,full_matrices=False)[2][0];return m,u*np.sign(u@(x[-1]-x[0]))\n\nprint(len(p),len(S),sum(map(len,C)))\nfor i,z in enumerate(C):\n d=norm(z[:end[i],1:]-X[i],axis=1)\n r=.993;h=q[i]*26\n n=np.rint(inv(d,h,r)); print(i,round(ang(U[i],line(z[:end[i],1:])[1]),4),n.astype(int),np.round(d/F(n,r),3)[::4])\n\n'@ | py -3 -B -\"",
+    "\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -NoProfile -Command 'py -0p; Get-ChildItem -Path \"$HOME'\"\\\\.cache\\\\codex-runtimes\\\",\\\"\"'$HOME'\"\\\\.local\\\\share\\\\uv\\\\python\\\",\\\"\"'$HOME'\"\\\\AppData\\\\Local\\\\Programs\\\\Python\\\",\\\"C:\\\\Program Files\\\\Python*\\\" -ErrorAction SilentlyContinue | Select-Object FullName\"",
+    "\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -NoProfile -Command \"Get-Content -Raw -LiteralPath 'C:\\\\Users\\\\User\\\\PlatoVision-data\\\\work-2026-12-16\\\\astra\\\\strokes.csv','C:\\\\Users\\\\User\\\\PlatoVision-data\\\\work-2026-12-16\\\\astra\\\\points.csv'\"",
+    "\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -NoProfile -Command '$n=0; Get-Content -LiteralPath '\"'docs/collab/SHARED-MEMORY.md' -Encoding UTF8 | ForEach-Object { \"'$n++; \"$n $_\" }'",
+    "\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -NoProfile -Command '$a=Get-Content -LiteralPath '\"'docs/collab/SHARED-MEMORY.md' -Encoding UTF8; 71..164 | ForEach-Object { \\\"\"'$_ \"+$a[$_-1] }'"
+  ],
+  "error": null,
+  "rollout": "C:\\Users\\User\\.codex\\sessions\\2026\\12\\16\\rollout-2026-12-16T01-28-27-01a27bd2-4350-7a41-9037-553a28f5c6ef.jsonl",
+  "quota": {
+    "plan": "plus",
+    "five_hour_percent": [
+      18.0,
+      36.0
+    ],
+    "weekly_percent": [
+      45.0,
+      47.0
+    ]
+  },
+  "verified": {
+    "models": [
+      "gpt-6.3-astra"
+    ],
+    "effort": [
+      "high"
+    ],
+    "sandbox": [
+      "read-only"
+    ]
+  },
+  "seconds": 725.3
+}

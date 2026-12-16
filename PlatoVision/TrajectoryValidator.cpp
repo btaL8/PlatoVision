@@ -155,12 +155,15 @@ namespace TrajectoryValidator
             return 0;
 
         const auto& bounds = table.bounds;
+        // A ball turns where a step of the game ends, up to one step (25.5 px
+        // on the reference table) past the line, and starts as close to it.
+        const float margin = (std::max)(ballRadius, 30.0f * table.gameScale);
         const auto insideBounds = [&](const cv::Point2f& point)
         {
-            return point.x >= bounds.x - ballRadius &&
-                point.x <= bounds.x + bounds.width + ballRadius &&
-                point.y >= bounds.y - ballRadius &&
-                point.y <= bounds.y + bounds.height + ballRadius;
+            return point.x >= bounds.x - margin &&
+                point.x <= bounds.x + bounds.width + margin &&
+                point.y >= bounds.y - margin &&
+                point.y <= bounds.y + bounds.height + margin;
         };
         const auto insidePocket = [&](const cv::Point2f& point)
         {

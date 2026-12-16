@@ -14,7 +14,8 @@ enum class CollisionType
     Ball,
     Cushion,
     Pocket,
-    Rest
+    Rest,
+    Bend        // the path curves on here (follow, draw); nothing is met
 };
 
 struct PhysicsCollision
@@ -50,7 +51,8 @@ enum class PredictionScope
     Full,
     CueCushions,
     CueBall,
-    CueAndObject
+    CueAndObject,
+    Object          // CueAndObject, with the cue ball's way only up to the ball it strikes
 };
 
 class ReboundLearning;
