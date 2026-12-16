@@ -7,18 +7,23 @@
 
 namespace
 {
-    // Pixels on the reference table, per step of 1/90 s. Fitted on the cue
-    // ball's tracks (305 owner strokes) with the launch of each stroke free;
-    // fitting on 0001-0038 or on 0040-0047 alone gives the same numbers to
-    // the digits that matter (restitution 0.9464 and 0.9469, friction 0.1942
-    // and 0.1944, couplings 1.789/1.626 and 1.787/1.624).
-    constexpr double RESTITUTION = 0.94643;
-    constexpr double FRICTION = 0.19424;
-    constexpr double GRIP = 1.79618;             // what stops the surface sliding, against the ball's own turn
-    constexpr double SPIN_GRIP = 1.6261;         // what the rubbing takes from the side spin
-    constexpr double SIDE_SPIN_PER_DIAL = -1.37227;
-    constexpr double DIAL_ZERO = 0.0105;
+    // Pixels on the reference table, per step of 1/90 s. First fitted on the
+    // cue ball's tracks with the launch of each stroke free, which hid a
+    // launch 0.15 % too fast. Fitted since on where the struck balls of 294
+    // owner strokes went, each played 48 times with its readings off by what
+    // they are off, so that no single step decides. Matches left out of the
+    // fit gained: 1.00 to 0.89 degrees, 3.52 to 2.55 after three rails
+    // (docs/collab/meetings/2026-12-16-week-release.md).
+    constexpr double RESTITUTION = 0.94665;
+    constexpr double FRICTION = 0.19589;
+    constexpr double GRIP = 1.78118;             // what stops the surface sliding, against the ball's own turn
+    constexpr double SPIN_GRIP = 1.59985;        // what the rubbing takes from the side spin
+    constexpr double SIDE_SPIN_PER_DIAL = -1.36612;
+    constexpr double DIAL_ZERO = 0.0105, DIAL_LEVEL = -0.0068;  // the marker in the middle reads this
     constexpr double DIAL_NOISE = 0.025, DIAL_EASE = 0.055;
+    // The marker stops this far from the middle. Read from 0.585 to 0.597 in
+    // 111 of 121 strokes with spin; none between 0.46 and 0.585.
+    constexpr double DIAL_EDGE = 0.590, DIAL_NEAR_EDGE = 0.57;
     constexpr double BALL_RESTITUTION = 0.992;
     // Centers at the touch. The game's own ring stands this far from the ball
     // aimed at (47 strokes), and the struck balls of 53 straight strokes leave
@@ -112,7 +117,7 @@ namespace
 float GameSimulation::launchStep(float charge)
 {
     const double p = std::clamp(static_cast<double>(charge), 0.0, 1.0);
-    return static_cast<float>((std::max)(0.0, -0.991 + 26.883 * p + 0.528 * p * (1.0 - p)));
+    return static_cast<float>((std::max)(0.0, -0.991 + 26.856 * p + 0.581 * p * (1.0 - p)));
 }
 
 bool GameSimulation::covers(const TableModel& table, std::optional<float> charge)
@@ -189,10 +194,12 @@ GameSimulation::Stroke GameSimulation::play(const TableModel& table, const std::
 
     const double launch = launchStep(charge) * scale * (stroke.straight ? 1.0 + STRAIGHT_GAIN : 1.0);
     cue.step = way * launch;
-    const double dial = std::clamp(static_cast<double>(std::isfinite(sideSpin) ? sideSpin : 0.0f), -1.0, 1.0) - DIAL_ZERO;
+    const double vertical = std::isfinite(verticalSpin) ? std::clamp(static_cast<double>(verticalSpin), -1.0, 1.0) : 0.0;
+    double dial = std::clamp(static_cast<double>(std::isfinite(sideSpin) ? sideSpin : 0.0f), -1.0, 1.0) - DIAL_ZERO;
+    if (const double out = std::hypot(dial, vertical - DIAL_LEVEL); out > DIAL_NEAR_EDGE)
+        dial *= DIAL_EDGE / out;
     cue.side = SIDE_SPIN_PER_DIAL * dial * launch *
         std::clamp((std::abs(dial) - DIAL_NOISE) / DIAL_EASE, 0.0, 1.0);
-    const double vertical = std::isfinite(verticalSpin) ? std::clamp(static_cast<double>(verticalSpin), -1.0, 1.0) : 0.0;
     if (std::abs(vertical) > DIAL_NOISE + DIAL_EASE)
         cue.push = cue.step * vertical;
     cue.drawn = way;

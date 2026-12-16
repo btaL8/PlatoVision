@@ -44,7 +44,7 @@ AIMS = (0.0, 0.03, -0.03, 0.06, -0.06, 0.1, -0.1, 0.15, -0.15, 0.2, -0.2, 0.3, -
 CHARGES = (0.0, 0.15, -0.15, 0.3, -0.3, 0.5, -0.5, 0.8, -0.8, 1.2, -1.2, 2.0, -2.0)
 POCKETS = [(199.43, 644.34), (878.00, 644.35), (199.45, 1988.26), (878.03, 1988.29), (180.65, 1316.22), (896.82, 1316.15)]
 FELT = (190, 638, 698, 1360)
-LINES = (226.45, 851.05, 672.0, 1958.2)   # left, right, top, bottom
+LINES = (226.61, 851.12, 672.1, 1958.31)  # left, right, top, bottom
 KINDS = {0: "start", 1: "ball", 2: "wall", 3: "pocket", 4: "rest", 5: "bend"}
 CUTS = ("كاملة <15°", "متوسطة 15-45°", "رفيعة 45-65°", "رفيعة جدًا >65°", ml.UNKNOWN)
 CAUSES = {
@@ -395,14 +395,14 @@ def measure(line, seen):
 # ---- the engine ----
 
 def launch_speed(p):
-    return -0.991 + 26.883 * p + 0.528 * p * (1.0 - p)      # GameSimulation::launchStep
+    return -0.991 + 26.856 * p + 0.581 * p * (1.0 - p)      # GameSimulation::launchStep
 
 
 def moved_charge(p, percent):
     """The charge whose launch speed is `percent` more."""
     if percent == 0.0:
         return p
-    return p + launch_speed(p) * percent / 100.0 / (26.883 + 0.528 * (1.0 - 2.0 * p))
+    return p + launch_speed(p) * percent / 100.0 / (26.856 + 0.581 * (1.0 - 2.0 * p))
 
 
 def parse_legs(text):

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "TableGeometry.h"
 #include "PocketDetector.h"
 
 #include <opencv2/opencv.hpp>
@@ -94,4 +95,16 @@ namespace testing
             cv::Scalar(245, 245, 245), cv::FILLED, cv::LINE_AA, shift);
         return scene;
     }
+}
+
+// The felt and pockets of every recorded game.
+inline TableModel recordedTable(cv::Rect felt = {190, 638, 698, 1360})
+{
+    const float s = felt.height / 1360.0f, x = static_cast<float>(felt.x) - 190.0f * s, y = felt.y - 638.0f * s;
+    std::vector<DetectedPocket> pockets;
+    for (const auto& p : std::vector<cv::Vec3f>{{199.43f, 644.34f, 40.83f}, {878.00f, 644.35f, 40.84f},
+            {199.45f, 1988.26f, 40.78f}, {878.03f, 1988.29f, 40.86f}, {180.65f, 1316.22f, 34.76f},
+            {896.82f, 1316.15f, 34.85f}})
+        pockets.push_back({{x + p[0] * s, y + p[1] * s}, p[2] * s, 1.0f});
+    return TableGeometry{}.build(felt, pockets, 20.4f * s);
 }

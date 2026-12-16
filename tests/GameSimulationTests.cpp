@@ -13,17 +13,6 @@
 
 namespace
 {
-    TableModel recordedTable(cv::Rect felt = {190, 638, 698, 1360})
-    {
-        const float s = felt.height / 1360.0f, x = static_cast<float>(felt.x) - 190.0f * s, y = felt.y - 638.0f * s;
-        std::vector<DetectedPocket> pockets;
-        for (const auto& p : std::vector<cv::Vec3f>{{199.43f, 644.34f, 40.83f}, {878.00f, 644.35f, 40.84f},
-                {199.45f, 1988.26f, 40.78f}, {878.03f, 1988.29f, 40.86f}, {180.65f, 1316.22f, 34.76f},
-                {896.82f, 1316.15f, 34.85f}})
-            pockets.push_back({{x + p[0] * s, y + p[1] * s}, p[2] * s, 1.0f});
-        return TableGeometry{}.build(felt, pockets, 20.4f * s);
-    }
-
     DetectedBall ballAt(float x, float y, bool cue = false, float radius = 20.4f)
     {
         DetectedBall ball;
@@ -84,10 +73,10 @@ TEST(game_three_rails_with_side_spin_follow_the_tracked_ball)
         cv::Point2f left;
     };
     const std::vector<Recorded> strokes{
-        {"0019 762.42 s", {354.87f, 1864.10f}, {-135.73f, 27.61f}, {708.5f, 1689.5f}, 0.9805f, -0.5788f, -0.0047f,
+        {"0019 762.42 s", {355.64f, 1864.46f}, {-0.97980f, 0.19998f}, {707.98f, 1689.02f}, 0.9805f, -0.5788f, -0.0047f,
             {{209.1f, 1894.0f}, {383.8f, 1950.8f}, {556.2f, 1876.0f}, {718.4f, 1805.4f}, {823.6f, 1728.0f}, {747.5f, 1684.4f}},
             {-0.8911f, 0.4539f}},
-        {"0040 267.00 s", {662.89f, 1285.28f}, {193.79f, 252.04f}, {694.5f, 1034.5f}, 0.9805f, 0.6011f, -0.0079f,
+        {"0040 267.00 s", {662.65f, 1285.36f}, {0.60993f, 0.79246f}, {693.93f, 1035.58f}, 0.9805f, 0.6011f, -0.0079f,
             {{803.0f, 1609.7f}, {615.3f, 1868.7f}, {278.7f, 1659.6f}, {313.2f, 1492.0f}, {556.9f, 1208.8f}, {666.9f, 1080.4f}},
             {0.4232f, -0.9060f}},
         {"0024 673.70 s", {469.17f, 1589.98f}, {387.01f, 192.35f}, {448.5f, 1522.5f}, 0.7134f, 0.6007f, -0.0079f,
@@ -188,13 +177,13 @@ TEST(game_pocket_mouths_are_as_wide_as_the_tracked_balls_found_them)
 {
     struct Crossing { cv::Point2f at, way; bool in; };
     const std::vector<Crossing> crossings{
-        {{226.4f, 701.9f}, {-0.39f, -0.92f}, true},     // 58 px down the left rail from the top left pocket
-        {{851.0f, 700.8f}, {0.44f, -0.90f}, true},      // 56 px
-        {{226.4f, 711.0f}, {-0.16f, -0.987f}, true},    // 67 px, steep along the rail
-        {{851.0f, 716.0f}, {0.67f, -0.74f}, false},     // 72 px
-        {{226.4f, 1281.0f}, {-0.966f, 0.26f}, true},    // the side pocket, 35 px before its center
-        {{226.4f, 1362.2f}, {-0.997f, 0.08f}, false},   // 46 px after it
-        {{851.0f, 1356.3f}, {1.0f, 0.0f}, false}};      // 40 px after it, square on
+        {{226.56f, 701.9f}, {-0.39f, -0.92f}, true},     // 58 px down the left rail from the top left pocket
+        {{851.07f, 700.8f}, {0.44f, -0.90f}, true},      // 56 px
+        {{226.56f, 711.0f}, {-0.16f, -0.987f}, true},    // 67 px, steep along the rail
+        {{851.07f, 716.0f}, {0.67f, -0.74f}, false},     // 72 px
+        {{226.56f, 1281.0f}, {-0.966f, 0.26f}, true},    // the side pocket, 35 px before its center
+        {{226.56f, 1362.2f}, {-0.997f, 0.08f}, false},   // 46 px after it
+        {{851.07f, 1356.3f}, {1.0f, 0.0f}, false}};      // 40 px after it, square on
     for (const auto& c : crossings)
     {
         const cv::Point2f way = c.way * (1.0f / static_cast<float>(cv::norm(c.way)));
@@ -253,6 +242,31 @@ TEST(game_path_stops_at_a_third_ball)
     CHECK(r.objectPath.size() == 1);
     CHECK(r.objectPath.back().endType == CollisionType::Ball);
     CHECK_NEAR(r.objectPath.back().end.y, 1230.0, 18.0);
+}
+
+// The dial's marker at its edge is one spin, however it is read: 105 of 121
+// owner strokes with side spin, read from 0.585 to 0.597 from the middle.
+TEST(game_dial_at_its_edge_gives_one_spin)
+{
+    const auto table = recordedTable();
+    for (const float sign : {1.0f, -1.0f})
+    {
+        // The same stroke to either side of the table.
+        const auto across = [&](float x) { return 538.86f + sign * (x - 538.86f); };
+        const std::vector<DetectedBall> balls{ballAt(across(662.89f), 1285.28f, true), ballAt(across(250.0f), 1034.5f)};
+        const auto end = [&](float side, float up)
+        {
+            return GameSimulation::play(table, balls, 0, {sign * 0.6095f, 0.7928f}, 0.9805f, 0.0105f + sign * side,
+                up - 0.0068f, 4).cue.events.back().position;
+        };
+        const cv::Point2f edge = end(0.590f, 0.0f);
+        for (const float read : {0.585f, 0.597f})
+            CHECK_NEAR(cv::norm(end(read, 0.0f) - edge), 0.0, 0.01);
+        // Short of the edge the marker counts as read, and off the level only
+        // the level part of it is side spin.
+        CHECK(cv::norm(end(0.55f, 0.0f) - edge) > 1.0);
+        CHECK(cv::norm(end(0.50f, 0.313f) - edge) > 1.0);
+    }
 }
 
 TEST(game_lines_hold_when_the_felt_is_read_a_pixel_off)
